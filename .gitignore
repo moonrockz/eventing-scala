@@ -1,0 +1,21 @@
+# sbt / Scala / JVM
+target/
+project/target/
+project/project/
+*.class
+*.log
+hs_err_pid*
+replay_pid*
+
+# Metals / BSP / IDEs
+.bsp/
+.metals/
+.bloop/
+.scala-build/
+.idea/
+*.iml
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db
