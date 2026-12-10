@@ -53,6 +53,22 @@ Stream Version, Global Position, recorded time, correlation identifier, causatio
 optional custom metadata.
 _Avoid_: Record, Wrapper, Message (use Event Envelope when the payload and its data are together)
 
+**Payload**:
+The serialized data of one event: a structured JSON value, or bytes with a content type. A store
+keeps the Payload with the event type name and does not read it.
+_Avoid_: Body, Blob (use Payload for the data and Event Envelope for the data with its coordinates)
+
+**Proposed Event**:
+An event that the caller wrote and that a store did not record yet. It has an event identifier, an
+event type name, a schema version, a Payload and metadata, and no Stream Version or Global
+Position.
+_Avoid_: New event, Pending event (use Proposed Event for the type)
+
+**Stored Event**:
+An event that a store recorded, with the coordinates that the store gave it: stream identifier,
+Stream Version, Global Position and recorded time. Its data is a Payload or a decoded domain event.
+_Avoid_: Persisted event, Recorded event (use Stored Event for the type)
+
 **Event Codec**:
 A translator at the boundary that works in two directions. It encodes domain events into a wire or
 storage form (such as JSON, or bytes with an explicit event type name). It decodes a stored form

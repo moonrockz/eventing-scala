@@ -164,7 +164,7 @@ behavior.
 - Handle alternatives with exhaustive pattern matching. `-Werror` turns a missing case into a
   compile error. Do not add a wildcard case that hides a new variant.
 - Use typestate when operations depend on lifecycle or order, for example an unrecorded
-  `PendingEvent` and a persisted `RecordedEvent` that carries `StreamVersion` and `GlobalPosition`.
+  `ProposedEvent` and a persisted `StoredEvent` that carries `StreamVersion` and `GlobalPosition`.
   Give each state a distinct type and expose only valid transitions.
 
 ### Workflows as pipelines

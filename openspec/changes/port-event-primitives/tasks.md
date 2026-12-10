@@ -1,0 +1,73 @@
+# Tasks
+
+Bead: `eventing-scala-9gj.1.1`
+
+Each task follows `CODING_STANDARDS.md` (functional Scala, DMMF and algebraic data types) and the
+[design](design.md). Port each source test with its code: the source files are in `pkgs/eventing`
+and `tests/core-laws` at the commit pinned in `PORTING.md`.
+
+## 1. Tracer bullet: StreamId and JsonValue on three targets
+
+Bead: `eventing-scala-9gj.1.1`
+
+- [ ] 1.1 Add `kyo-data` to `eventing-core` with `kyo("kyo-data")` in `build.sbt` (the only runtime
+  dependency). Verify that `checkKyoDependencies` passes.
+- [ ] 1.2 Add `IdentifierKind`, `IdentifierRule`, `IdentifierError`, the private rule function
+  (PRIM-1, PRIM-2) and `StreamId` with `parse`, `value` and `Ordering`.
+- [ ] 1.3 Add `JsonValue` (PRIM-5) and a test that a `JsonValue.Number` with a 20-digit `BigDecimal`
+  keeps its exact value.
+- [ ] 1.4 Add `StreamIdTest` (each rule, with values on each side of the 256 limit, and the full
+  whitespace set) and the `JsonValue` test. Run `mise run test` and read the `kyo-test:` count line
+  of the JVM, Scala.js and Scala Native.
+
+## 2. Identifier primitives
+
+- [ ] 2.1 Add `StreamType`, `EventId`, `EventType`, `CorrelationId`, `CausationId` and
+  `ProjectionName` with the shared rule function.
+- [ ] 2.2 Add `ContentType` with the format rule after the shared rules.
+- [ ] 2.3 Port `identifiers_test.mbt` to `IdentifiersTest`: each rule for each kind, the rule order,
+  and the `ContentType` format cases.
+
+## 3. Numeric primitives and Timestamp
+
+- [ ] 3.1 Add `NumericKind`, `NonPositiveError`, `OverflowError`, and `StreamVersion`,
+  `GlobalPosition`, `SnapshotVersion` (`Long`), `SchemaVersion` and `BatchSize` (`Int`) with
+  `parse`, `first`, `next` and `Ordering` (PRIM-3).
+- [ ] 3.2 Add `TimestampError` and `Timestamp` with `parse`, `zero` and `addMillis`.
+- [ ] 3.3 Port `versions_test.mbt` and `time_test.mbt`: zero, negative, first, next, the maximum
+  value, and both `Timestamp` overflow directions.
+
+## 4. ExpectedVersion and Payload
+
+- [ ] 4.1 Add `ExpectedVersion` with `matches(current: Maybe[StreamVersion])` (PRIM-4).
+- [ ] 4.2 Add `PayloadKind` and `Payload` with `kind` (PRIM-5).
+- [ ] 4.3 Add tests: each `ExpectedVersion` case against an absent stream and streams at versions
+  1 and N; payload kind and payload equality.
+
+## 5. Metadata and event typestate
+
+- [ ] 5.1 Add `EventMetadata` with a private constructor, `empty`, the `apply` that copies a
+  caller's map, `entries` in key order, `get`, `contains` and the `with*` and `without*` updates
+  (PRIM-6).
+- [ ] 5.2 Add `ProposedEvent` and `StoredEvent[+E]` with `map` (PRIM-7).
+- [ ] 5.3 Port `metadata_test.mbt` and `events_test.mbt`, with a test that changes a caller's
+  `mutable.Map` after construction.
+
+## 6. Property laws
+
+- [ ] 6.1 Add `PrimitivesLaws` (`PropertyTest`) with one law for each row of the laws table in the
+  design. Generate valid inputs by construction with `Gen` (no `Gen.filter` on a narrow rule).
+- [ ] 6.2 Add the purity law of the "Explicit Clock and IdGenerator dependencies" requirement: two
+  runs with the same `Timestamp` and `EventId` inputs give equal values.
+
+## 7. Parity and documentation
+
+- [ ] 7.1 Give each public item a Scaladoc comment in Simplified Technical English.
+- [ ] 7.2 Check each source requirement, public type, function and law against the Scala change or a
+  row of the differences table. Update the `event-primitives` row of `PORTING.md`, and record in
+  the wave B epic bead that `Clock`, `IdGenerator` and their law move to wave B.
+- [ ] 7.3 Run `mise run check` (Strict) on the integration branch of wave A.
+
+## Workflow follow-up
+
+- Follow `AGENTS.md` for the code review, the archive, the bead closure and the release.
