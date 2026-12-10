@@ -34,6 +34,11 @@ use `.agents/skills/adversarial-review/SKILL.md` instead.
 - A parse failure is an exception, an `Option` with no reason, or a `String` message, in place of a
   typed error that names the input and the rule.
 - Alternatives are flags, nullable fields or string codes, in place of an `enum` or a sealed type.
+- A domain concept (command, event, state, rejection, error, result) is not an ADT, or a type has
+  values that are not valid states (fields that can contradict each other, a status flag beside
+  data that only some states have).
+- A `sealed trait` is used where an `enum` states the same sum, with no reason in the Scaladoc, or
+  each case overrides a method in place of a function over the ADT.
 - A wildcard case hides a variant of a closed type.
 - A lifecycle is not typestate where operation order matters.
 - A wire or storage DTO is used as a core type, or a core type has SQL or encoding details.

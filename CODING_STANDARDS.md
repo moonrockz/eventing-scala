@@ -92,9 +92,32 @@ Apply *Domain Modeling Made Functional* (DMMF). No primitive obsession. Parse, d
 invalid states unrepresentable. These rules come before convenience, and the `code-reviewer` agent
 checks them first.
 
-The model has three kinds of type (DMMF): a simple type (one value with rules, an `opaque type`), a
-choice type (an `enum`) and a record type (a `final case class`). Behavior is a function from
-input types to output types. Compose larger types and workflows from these parts.
+### Algebraic data types
+
+Model the domain with algebraic data types (ADTs), the Scala form of the DMMF types (Owner request,
+2026-12-10). An ADT is data with no behavior that changes state. Functions over the ADT give the
+behavior.
+
+- **Three kinds of type.** A simple type is one value with rules (an `opaque type`). A sum type
+  (DMMF choice type) is one of a closed set of cases (an `enum`). A product type (DMMF record type)
+  is a set of fields that occur together (a `final case class`). Compose larger types from these
+  parts.
+- **Make the type count the valid states.** Choose sums and products so that each value of the type
+  is a valid state, and each valid state has one value. Replace two fields that can contradict each
+  other (a `Boolean` flag and a `Maybe` field, for example) with a sum type whose cases carry only
+  the data of their state.
+- **ADTs for each domain concept.** Model commands, events, states, rejections, errors and results
+  as ADTs. For example, the events of a Decider are the cases of one `enum`, and a state with a
+  lifecycle is an `enum` of its states, not a record with status flags.
+- **`enum` first.** Use an `enum` for a sum type. Use a `sealed trait` only when a case must also be
+  a type of its own elsewhere (typestate, or a case that is part of two sums), and give the reason in
+  the Scaladoc.
+- **Functions over ADTs.** Handle a sum with an exhaustive `match` or with a `fold` on the type.
+  Put the functions in the companion or in `extension` methods, not in methods that each case
+  overrides.
+- **Generic and recursive ADTs.** Use a type parameter when the shape is the same for many types,
+  for example a result of a decision over any event type. Use a recursive ADT for a tree or a chain,
+  and give it a fold.
 
 ### Ubiquitous language
 
@@ -135,8 +158,8 @@ input types to output types. Compose larger types and workflows from these parts
 
 ### Discriminated unions and typestate
 
-- Represent alternatives with `enum` (or `sealed trait` hierarchies), not with nullable fields or
-  boolean flags. Examples: `ExpectedVersion` (`NoStream`, `Any`, `StreamExists`,
+- Represent alternatives with a sum type (`enum`, see Algebraic data types), not with nullable
+  fields, boolean flags or string codes. Examples: `ExpectedVersion` (`NoStream`, `Any`, `StreamExists`,
   `Exact(StreamVersion)`), `ReadDirection` (`Forward`, `Backward`), `AppendResult`.
 - Handle alternatives with exhaustive pattern matching. `-Werror` turns a missing case into a
   compile error. Do not add a wildcard case that hides a new variant.

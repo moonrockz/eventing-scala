@@ -150,7 +150,8 @@ end EventingTest
 | --- | --- |
 | `fn Foo::Foo(...) -> Foo raise FooError` (smart constructor) | `object Foo: def parse(...): Either[FooError, Foo]` (core) |
 | Private struct fields | `opaque type` or `final case class Foo private (...)` |
-| `enum` with payloads | `enum` with parameters |
+| `enum` with payloads | `enum` with parameters (a sum type) |
+| `struct` | `final case class` (a product type) |
 | `suberror FooError` | `enum FooError` (core) or `Abort[FooError]` (shell) |
 | `async fn ... raise E` | `A < (Async & Abort[E])` |
 | `pub(open) trait` | `trait` |
