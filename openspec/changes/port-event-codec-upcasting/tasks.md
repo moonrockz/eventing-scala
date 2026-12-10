@@ -18,7 +18,8 @@ Bead: `eventing-scala-9gj.1.3`
 - [ ] 1.2 Add the bank account codec fixture of the source acceptance suite in `src/test/scala`, as a
   `given EventCodec`.
 - [ ] 1.3 Add the acceptance leaves "Encoded event round-trips through decode" and "Renamed internal
-  type retains wire compatibility" to `EventCodecUpcastingAcceptance`. Run `mise run test` and read
+  type retains wire compatibility" (with the renamed ledger codec of the source, which decodes the
+  encoded value) to `EventCodecUpcastingAcceptance`. Run `mise run test` and read
   the `kyo-test:` count line of the JVM, Scala.js and Scala Native.
 
 ## 2. Typed errors and stored events
@@ -26,7 +27,8 @@ Bead: `eventing-scala-9gj.1.3`
 - [ ] 2.1 Add the decode of each error case to the fixture, and the acceptance leaves for an unknown
   event type, an incompatible payload variant and a malformed payload.
 - [ ] 2.2 Add `decodeStored`, which keeps the stored `EventType` and `SchemaVersion` (CODEC-4).
-- [ ] 2.3 Port `codec_test.mbt`.
+- [ ] 2.3 Port the tests of `codec_test.mbt` that need no upcaster (`Payload::kind and
+  EncodedEvent ...`, `EventCodec round-trips ...`, `EventCodec reports typed CodecError ...`).
 
 ## 3. Upcasters
 
@@ -35,12 +37,15 @@ Bead: `eventing-scala-9gj.1.3`
 - [ ] 3.2 Add `withUpcaster` (CODEC-4).
 - [ ] 3.3 Add the acceptance leaves for an unmatched event, a multi-step chain, an empty pipeline,
   and the wave A part of "Historical v1 event decodes as current domain event".
+- [ ] 3.4 Port the tests of `codec_test.mbt` that need upcasters (`Upcaster identity ...`,
+  `Upcaster pipeline stops immediately ...`, `EventCodec::with_upcaster ...`), and add a test of a
+  50,000-step pipeline on the three targets.
 
 ## 4. Laws
 
 - [ ] 4.1 Add `CodecUpcasterLaws` (`PropertyTest`) with one law for each row of the laws table in the
-  design, and the scenarios "A failed step stops the pipeline" and "Encode is not changed by an
-  upcaster".
+  design, and the scenarios "A failed step stops the pipeline", "Encode is not changed by an
+  upcaster" and "Round trip through a codec with an upcaster".
 
 ## 5. Parity and documentation
 

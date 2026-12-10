@@ -20,7 +20,8 @@ This change ports the source capability `event-primitives` of
   `BatchSize` (1 or more), and `Timestamp` (0 or more epoch milliseconds), with total constructors
   for the first value and a typed error on overflow.
 - Add the sum types `ExpectedVersion`, `Payload`, `PayloadKind` and `JsonValue` (a recursive JSON
-  value, because the core cannot use a JSON library).
+  value, because the core cannot use a JSON library), and `JsonNumber`, which keeps the exact JSON
+  number text.
 - Add `EventMetadata`, `ProposedEvent` and `StoredEvent[E]` as immutable product types.
 - The core reads no clock and makes no identifiers. Each core operation that needs a time or an
   event identifier takes a `Timestamp` or an `EventId` from its caller. The `Clock` and

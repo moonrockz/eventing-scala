@@ -47,8 +47,12 @@ object StreamId:
   def parse(text: String): Either[IdentifierError, StreamId] =
     IdentifierText.check(IdentifierKind.StreamId, text)
   extension (id: StreamId) def value: String = id
-  given Ordering[StreamId] = Ordering.String
+  given Ordering[StreamId] = SourceStringOrdering
 ```
+
+`SourceStringOrdering` is the order of the MoonBit `String` compare: the shorter text (in UTF-16
+code units) comes first, and texts of equal length compare by UTF-16 code units. So `"z"` comes
+before `"aa"`. `Ordering.String` puts `"aa"` first, so the code does not use it.
 
 `StreamId.parse("account-42")` gives `Right(id)`, and `id.value == "account-42"`. The eight
 identifiers share one private, total rule function `IdentifierText.check`. It checks the rules in
@@ -105,14 +109,15 @@ same four cases, and the signature tells nothing more.
 
 ### PRIM-3. Numeric primitives and `Timestamp`
 
+
 `StreamVersion`, `GlobalPosition` and `SnapshotVersion` are opaque types over `Long` (the source
 `Int64`). `SchemaVersion` and `BatchSize` are opaque types over `Int` (the source `Int32`). Each
 has `parse(raw): Either[NonPositiveError, T]`, a total `first`, `next: Either[OverflowError, T]`,
 a value accessor (`toLong` or `toInt`), and a `given Ordering`.
 
 `Timestamp` is an opaque type over `Long` epoch milliseconds, 0 or more, with
-`parse(epochMillis): Either[TimestampError, Timestamp]`, a total `zero`, and
-`addMillis(delta): Either[TimestampError, Timestamp]`. The source uses epoch milliseconds, and
+`parse(epochMillis): Either[TimestampError, Timestamp]`, a total `zero`, the accessor
+`epochMillis`, a `given Ordering`, and `addMillis(delta): Either[TimestampError, Timestamp]`. The source uses epoch milliseconds, and
 `kyo.Instant` uses a different precision, so a conversion goes in the shell.
 
 ### PRIM-4. `ExpectedVersion` is a sum type with a total `matches`
@@ -134,10 +139,23 @@ An absent stream is `Maybe.empty`, as in the source `StreamVersion?`.
 ### PRIM-5. `Payload` and the recursive `JsonValue`
 
 ```scala
+opaque type JsonNumber = String  // valid JSON number text (RFC 8259 grammar)
+
+final case class JsonNumberError private[eventing] (input: String)  // not JSON number text
+
+object JsonNumber:
+  def parse(text: String): Either[JsonNumberError, JsonNumber]
+  def fromLong(value: Long): JsonNumber
+  def fromDouble(value: Double): Maybe[JsonNumber]  // empty for NaN and the infinities
+  extension (number: JsonNumber)
+    def text: String
+    def toDouble: Double
+    def toLong: Maybe[Long]
+
 enum JsonValue:
   case Null
   case Bool(value: Boolean)
-  case Number(value: BigDecimal)
+  case Number(value: JsonNumber)
   case Str(value: String)
   case Arr(items: Chunk[JsonValue])
   case Obj(fields: ListMap[String, JsonValue])
@@ -158,15 +176,21 @@ The source uses `@json.Json` of the MoonBit core library. The Scala core cannot 
 (section 1), so it has its own recursive ADT. `kyo-schema-json` has `kyo.Json`, but it brings
 `kyo-schema` and `kyo-system`, which are more than `kyo-data`.
 
-- `Number` holds a `BigDecimal`, so a number keeps its exact value (the scenario "no loss of number
-  precision"). The source keeps a `Double` and an optional text form for the same reason.
+- `Number` holds a `JsonNumber`: the JSON number text, checked against the JSON number grammar.
+  It keeps each value exactly, has no range limit, and is the same on the three targets. The
+  source keeps a `Double` and an optional text form (`Number(Double, repr~)`), and its equality
+  compares the `Double`, so `9007199254740992` and `9007199254740993` are equal in the source.
+  Here two numbers are equal only when their texts are equal. A `BigDecimal` was the alternative,
+  but it cannot hold every exponent of a JSON number (`1e9999999999999999999999999` fails on the
+  JVM, and `1e2147483648` fails on Scala.js and Scala Native), and its equality depends on scale.
 - `Obj` holds a `ListMap`: one value for each key, insertion order kept for a printer in wave C,
   and equality that does not depend on order.
 - `Binary` holds a `Chunk[Byte]`. A `Chunk` cannot change and has value equality. An
   `Array[Byte]` or `IArray[Byte]` has reference equality, so two equal payloads would not be equal.
 
-The source `Payload::clone` exists because a MoonBit `Bytes` or `Json` value can change. The Scala
-values cannot change, so there is no `clone`.
+The source `Payload::clone` makes a deep copy of the JSON arrays and objects, because a MoonBit
+`Json` array or object can change; it keeps the same `Bytes`. The Scala `JsonValue` cannot change,
+so there is no `clone`.
 
 In the example, the caller makes `Payload.Json(JsonValue.Obj(ListMap("owner" -> JsonValue.Str("Ada"))))`.
 
@@ -185,7 +209,8 @@ object EventMetadata:
             custom: collection.Map[String, String] = Map.empty): EventMetadata = ...
 ```
 
-The constructor copies the caller's map into an immutable `SortedMap`, so a later change to a
+The constructor copies the caller's map into an immutable `SortedMap` with `SourceStringOrdering`
+(PRIM-1), so a later change to a
 caller's mutable map has no effect, and `entries: Chunk[(String, String)]` is in key order (the
 source uses a `SortedMap` too). `withCorrelationId`, `withCausationId`, `withCustom`,
 `withoutCustom`, `get` and `contains` are total and give new values.
@@ -199,15 +224,21 @@ final case class ProposedEvent(
     payload: Payload, metadata: EventMetadata = EventMetadata.empty)
 
 final case class StoredEvent[+E](
-    eventId: EventId, streamId: StreamId, streamType: Maybe[StreamType],
+    eventId: EventId, streamId: StreamId, streamType: Maybe[StreamType] = Maybe.empty,
     streamVersion: StreamVersion, globalPosition: GlobalPosition, eventType: EventType,
-    schemaVersion: SchemaVersion, recordedAt: Timestamp, metadata: EventMetadata, data: E):
+    schemaVersion: SchemaVersion = SchemaVersion.first, recordedAt: Timestamp,
+    metadata: EventMetadata = EventMetadata.empty, data: E):
   def map[B](f: E => B): StoredEvent[B] = copy(data = f(data))
 ```
 
 Each field is a parsed domain value, so there is no rule across fields and the constructors are
 public. A `ProposedEvent` has no store coordinates, so a caller cannot make a recorded event by
 mistake. The source `map_data` is `map`, so a `for` or a `map` over events reads well.
+
+The defaults are those of the source constructor. `StoredEvent` holds `data` as given, so it is
+immutable only when `E` is immutable. Scala cannot check that for a type parameter, so the Scaladoc
+states it, the store adapters use `Payload` or immutable domain events, and the code review rejects
+an `E` with a mutable part (for example `Array`).
 
 `StoredEvent` is covariant in `E` because it only gives `data` out. This is the one variance
 annotation of the change (`CODING_STANDARDS.md` section 5 allows it when the API needs it: a
@@ -238,6 +269,8 @@ it hides a side effect in a pure module.
 | `OverflowError::MaxValueExceeded(type_name: String)` | `OverflowError(kind: NumericKind)` | A closed kind in place of a type name string | Call |
 | `NonPositive(value)` in five error types | `NonPositiveError(kind, value: Long)` | Same information, one type | Call |
 | `@json.Json` | `JsonValue` recursive ADT in the core | The core can use only `kyo-data` (PRIM-5) | Call |
+| `Json::Number(Double, repr~)`, equality by `Double` | `JsonNumber` text, equality by text | Exact on the three targets, no range limit (PRIM-5) | Call |
+| MoonBit `String` compare in `Compare` of identifiers and metadata keys | `SourceStringOrdering` (length, then UTF-16 code units) | Same order as the source; `Ordering.String` differs (PRIM-1) | Call |
 | `Bytes` | `Chunk[Byte]` | Immutable, value equality | Call |
 | `Payload::clone` | None | Scala payload values cannot change | Call |
 | `T?` (MoonBit option) | `Maybe[T]` of `kyo-data` | `Maybe` is the optional type of the standards | Call |
@@ -246,6 +279,7 @@ it hides a side effect in a pure module.
 | `StoredEvent::map_data` | `StoredEvent.map` | Scala name of a functor map | Call |
 | `Clock`, `IdGenerator` in the core | Wave B shell services; the core takes values | No hidden side effect in the core (PRIM-8) | Call |
 | Law "injected Clock and IdGenerator produce deterministic identical sequences" | Wave B (`testing-kits`) | It tests the wave B services | Call |
+| Four MoonBit targets (wasm, wasm-gc, js, native) | Three Scala targets (JVM, Scala.js, Scala Native) | Owner decision of 2026-12-10 (`PORTING.md`) | Owner |
 | `#derive(Show)` text forms | `value` accessors; no `Show` type class | Scala has no `Show` in the standard library; `toString` is not an API | Call |
 
 ## Laws and tests
@@ -272,7 +306,8 @@ rule, with values on each side of each limit.
 
 | Risk | Mitigation |
 | --- | --- |
-| `BigDecimal` behaves differently on Scala.js or Scala Native | The tracer bullet runs a `JsonValue.Number` round trip on the three targets before the other tasks |
+| A JSON number text check differs between targets | The check is a pure function over the characters; the tracer bullet runs the same numbers on the three targets |
+| A user puts mutable data in `StoredEvent[E]` | The Scaladoc states the rule; the code review checks it (PRIM-7) |
 | A whitespace or length rule differs between targets | The rule uses one explicit set and `String.length`; a law runs the full set on each target |
 | A shared `IdentifierError` lets a reader think that `InvalidContentTypeFormat` can occur for each kind | The constructor is private to the package; the Scaladoc says the rule occurs only for `ContentType` |
 | Wave B needs `Clock` and `IdGenerator` in a module that can use Kyo effects | Wave B decides the module; `PORTING.md` records the gap until then |

@@ -107,9 +107,20 @@ Each combinator is a total function that builds a new value from the functions o
 
 ### DVR-4. `scala.util.Either` in place of the source `Either`
 
-The source defines its own `Either[L, R]` with `fold`, `bimap`, `swap`, `map_left` and `map_right`,
-because the MoonBit core library has none. Scala has `scala.util.Either` with the same operations.
-So the source type and its laws are not ported.
+The source defines its own `Either[L, R]` with `fold`, `bimap`, `swap`, `map_left`, `map_right`,
+`left`, `right`, `is_left` and `is_right`, because the MoonBit core library has none. `combine`
+uses it only to tag commands, states and rejections. Scala has `scala.util.Either`, so `combine`
+uses it, and the source type is not ported. The Scala forms of its operations are:
+
+| Source | `scala.util.Either` |
+| --- | --- |
+| `fold(f, g)`, `swap()`, `is_left()`, `is_right()` | `fold(f, g)`, `swap`, `isLeft`, `isRight` |
+| `map_right(g)`, `map_left(f)` | `map(g)`, `left.map(f)` |
+| `bimap(f, g)` | No method: `left.map(f).map(g)` |
+| `left()`, `right()` | `left.toOption`, `toOption` (no `.get`) |
+
+The source unit tests (`either_test.mbt`) and the law for this type test a type that the port does
+not have, so they are not ported.
 
 ## Differences from the source
 
@@ -120,7 +131,11 @@ So the source type and its laws are not ported.
 | `(E2) -> E?` in `map_event` | `E2 => Maybe[E]` | `Maybe` is the optional type of the standards | Call |
 | Source `Either[L, R]` and its methods | `scala.util.Either` | The standard library has the same type (DVR-4) | Call |
 | Law "Either functor, swap involution, and branch predicate laws" | Not ported | It tests the source type, which is not ported | Call |
+| `ReadOnlyArray[E]` in `fold`, `fold_from`, `decide_from`, and `ReadOnlyArray[C]` from `react` | `Chunk[E]` and `Chunk[C]` | Immutable sequence of the standards | Call |
 | Methods on the struct | `extension` methods in the companion | Functions over data (section 1) | Call |
+| Private fields, no copy | Public case class fields, `copy`, `equals` and `unapply` | Each field is a function or a value with no rule across fields; `equals` compares function references only, so laws compare results (see Risks) | Call |
+| Source `either_test.mbt` unit tests | Not ported | They test the source `Either` type (DVR-4) | Call |
+| Four MoonBit targets (wasm, wasm-gc, js, native) | Three Scala targets (JVM, Scala.js, Scala Native) | Owner decision of 2026-12-10 (`PORTING.md`) | Owner |
 | `snake_case` names (`decide_from`, `map_command`) | `camelCase` names | Scala naming | Call |
 | Gherkin acceptance through `moonspec` | `kyo-test` acceptance suite with one leaf for each scenario | `kyo-test` is the only test framework (section 6) | Call |
 
@@ -135,8 +150,10 @@ So the source type and its laws are not ported.
 | Reactor monoid `combine` laws and `map_event` / `map_command` functor laws | Same laws |
 | Either functor, swap involution and branch predicate laws | Not ported (DVR-4) |
 
-The generators make valid bank account commands and events by construction (`Gen.oneOf` of the
-cases, with positive amounts from `Gen.int` mapped to a positive range).
+The generators follow the source generators: commands with amounts from -100 to 499, so the laws
+also cover the zero and negative amounts that the Decider rejects (`Deposit(0)`) or accepts
+(`Open(0)`), and events with positive amounts. They use `Gen.oneOf` of the cases and `Gen.int` in a
+range, with no `Gen.filter`.
 
 The 13 scenarios of the source acceptance feature "Pure Decider, View, and Reactor primitives"
 become leaves of `DeciderViewReactorAcceptance`, with the bank account domain of the source as a

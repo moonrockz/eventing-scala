@@ -10,15 +10,17 @@ and `tests/core-laws` at the commit pinned in `PORTING.md`.
 
 Bead: `eventing-scala-9gj.1.1`
 
-- [ ] 1.1 Add `kyo-data` to `eventing-core` with `kyo("kyo-data")` in `build.sbt` (the only runtime
-  dependency). Verify that `checkKyoDependencies` passes.
-- [ ] 1.2 Add `IdentifierKind`, `IdentifierRule`, `IdentifierError`, the private rule function
-  (PRIM-1, PRIM-2) and `StreamId` with `parse`, `value` and `Ordering`.
-- [ ] 1.3 Add `JsonValue` (PRIM-5) and a test that a `JsonValue.Number` with a 20-digit `BigDecimal`
-  keeps its exact value.
+- [ ] 1.1 Start from a base that has PR #3 (`kyo(...)` and `checkKyoDependencies`, bead
+  `eventing-scala-6kc`). Add `kyo-data` to `eventing-core` with `kyo("kyo-data")` in `build.sbt`
+  (the only runtime dependency). Verify that `checkKyoDependencies` passes.
+- [ ] 1.2 Add `IdentifierKind`, `IdentifierRule`, `IdentifierError`, the private rule function,
+  `SourceStringOrdering` (PRIM-1, PRIM-2) and `StreamId` with `parse`, `value` and `Ordering`.
+- [ ] 1.3 Add `JsonNumber` and `JsonValue` (PRIM-5), with tests for `1e9999999999999999999999999`,
+  for `9007199254740992` and `9007199254740993` (different), and for text that is not a JSON
+  number.
 - [ ] 1.4 Add `StreamIdTest` (each rule, with values on each side of the 256 limit, and the full
   whitespace set) and the `JsonValue` test. Run `mise run test` and read the `kyo-test:` count line
-  of the JVM, Scala.js and Scala Native.
+  of the JVM, Scala.js and Scala Native. Include `"z"` before `"aa"` in the ordering test.
 
 ## 2. Identifier primitives
 
@@ -33,7 +35,8 @@ Bead: `eventing-scala-9gj.1.1`
 - [ ] 3.1 Add `NumericKind`, `NonPositiveError`, `OverflowError`, and `StreamVersion`,
   `GlobalPosition`, `SnapshotVersion` (`Long`), `SchemaVersion` and `BatchSize` (`Int`) with
   `parse`, `first`, `next` and `Ordering` (PRIM-3).
-- [ ] 3.2 Add `TimestampError` and `Timestamp` with `parse`, `zero` and `addMillis`.
+- [ ] 3.2 Add `TimestampError` and `Timestamp` with `parse`, `zero`, `epochMillis`, `Ordering` and
+  `addMillis`.
 - [ ] 3.3 Port `versions_test.mbt` and `time_test.mbt`: zero, negative, first, next, the maximum
   value, and both `Timestamp` overflow directions.
 
@@ -49,9 +52,11 @@ Bead: `eventing-scala-9gj.1.1`
 - [ ] 5.1 Add `EventMetadata` with a private constructor, `empty`, the `apply` that copies a
   caller's map, `entries` in key order, `get`, `contains` and the `with*` and `without*` updates
   (PRIM-6).
-- [ ] 5.2 Add `ProposedEvent` and `StoredEvent[+E]` with `map` (PRIM-7).
+- [ ] 5.2 Add `ProposedEvent` and `StoredEvent[+E]` with the source defaults and `map` (PRIM-7).
+  The Scaladoc states that `E` must be immutable.
 - [ ] 5.3 Port `metadata_test.mbt` and `events_test.mbt`, with a test that changes a caller's
-  `mutable.Map` after construction.
+  `mutable.Map` after construction, a key order test with `"z"` and `"aa"`, and a `StoredEvent`
+  made with the defaults left out.
 
 ## 6. Property laws
 

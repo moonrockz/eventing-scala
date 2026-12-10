@@ -75,9 +75,12 @@ hand, as in the source. The type class form lets a store get the codec of its ev
 final case class EncodedEvent(
     eventType: EventType,
     schemaVersion: SchemaVersion = SchemaVersion.first,
-    payload: Payload):
-  def toProposedEvent(eventId: EventId,
-                      metadata: EventMetadata = EventMetadata.empty): ProposedEvent
+    payload: Payload)
+
+object EncodedEvent:
+  extension (encoded: EncodedEvent)
+    def toProposedEvent(eventId: EventId,
+                        metadata: EventMetadata = EventMetadata.empty): ProposedEvent
 
 enum CodecError:
   case UnknownEventType(eventType: EventType)
@@ -90,27 +93,33 @@ enum CodecError:
 The `reason` text is free text for a person, with no structural rules, so it stays a `String`
 (section 3). No caller matches on it.
 
-### CODEC-3. `Upcaster` is a value with monoid composition
+### CODEC-3. `Upcaster` is a sequence of steps with monoid composition
 
 ```scala
 type Upcast = (EventType, Payload) => Either[CodecError, (EventType, Payload)]
 
-final case class Upcaster(run: Upcast)
+final case class Upcaster private (steps: Chunk[Upcast])
 
 object Upcaster:
-  val identity: Upcaster = Upcaster((t, p) => Right((t, p)))
+  val identity: Upcaster = Upcaster(Chunk.empty)
+  def apply(step: Upcast): Upcaster = Upcaster(Chunk(step))
   def forEventType(target: EventType,
                    transform: Payload => Either[CodecError, (EventType, Payload)]): Upcaster
-  def pipeline(steps: Chunk[Upcaster]): Upcaster = steps.foldLeft(identity)(_ andThen _)
+  def pipeline(upcasters: Chunk[Upcaster]): Upcaster = Upcaster(upcasters.flatMap(_.steps))
 
   extension (self: Upcaster)
     def apply(eventType: EventType, payload: Payload): Either[CodecError, (EventType, Payload)]
-    def andThen(next: Upcaster): Upcaster  // a `for` over `Either`
+    def andThen(next: Upcaster): Upcaster = Upcaster(self.steps ++ next.steps)
 ```
 
-`andThen` runs the first upcaster and then the second one on its result, with a `for` over
-`Either`, so the first error stops the pipeline (the source `raise` does the same). `identity` and
-`andThen` make a monoid, and `pipeline` of an empty `Chunk` is `identity`.
+An `Upcaster` is data: the steps in order. `apply` runs the steps with a `@tailrec` loop over the
+`Chunk` and stops at the first `Left`, so a failed step stops the pipeline (the source `raise` does
+the same), and a pipeline of any length uses a fixed stack depth. A fold of nested closures
+(`steps.foldLeft(identity)(_.andThen(_))` over functions) makes one stack frame for each step, and
+50,000 steps overflow the JVM stack. `identity` (no steps) and `andThen` (concatenation) make a
+monoid, so the identity and associativity laws hold by construction. The constructor is private,
+so a caller makes an `Upcaster` only from `identity`, a step, `forEventType`, `pipeline` and
+`andThen`.
 
 In the example, `forEventType(depositedV1, payload => ...)` gives `("account.deposited.v2",
 payload with currency "USD")` for a `v1` event and returns each other event unchanged.
@@ -118,7 +127,10 @@ payload with currency "USD")` for a `v1` event and returns each other event unch
 ### CODEC-4. Read-time upcasting
 
 `codec.withUpcaster(u)` gives a codec whose `decode` first applies `u` and then the original
-`decode`, and whose `encode` is the original `encode`. `decodeStored(stored)` decodes the
+`decode`, and whose `encode` is the original `encode`. The round trip holds for this codec only when
+`u` leaves each current wire form unchanged: an upcaster that matches the current `EventType` and
+changes it to a form that the decoder does not know breaks it. The Scaladoc of `withUpcaster`
+states this, and a law decodes both a current and a historical event through the same codec. `decodeStored(stored)` decodes the
 `eventType` and the `data` of a `StoredEvent[Payload]` and returns `stored.map(_ => decoded)`.
 
 So, as in the source, the returned `StoredEvent[E]` keeps the stored `EventType` and
@@ -135,8 +147,11 @@ wave B.
 | `raise CodecError` | `Either[CodecError, A]` | Errors are values (section 1) | Call |
 | `(EventType, Payload) -> (EventType, Payload) raise CodecError` | `Upcast` type alias over `Either` | Named function shape (section 3) | Call |
 | `Upcaster::pipeline(ReadOnlyArray[Upcaster])` | `Upcaster.pipeline(Chunk[Upcaster])` | `Chunk` is the immutable sequence of the standards | Call |
+| `Upcaster` struct of one closure, `pipeline` a loop in one closure | `Upcaster` holds a `Chunk` of steps; a private constructor; `apply` is a `@tailrec` loop | Stack-safe for long pipelines; built only through the companion (CODEC-3) | Call |
+| `EncodedEvent` with private fields and no copy | Public case class fields, `copy` and `equals`; `toProposedEvent` as an `extension` | Each field is a parsed value with no rule across fields; functions over data (section 1) | Call |
 | "without relying on MoonBit internal type names" | "with no use of Scala class names or reflection" | The same rule for Scala | Call |
 | Acceptance scenario "Historical v1 event decodes as current domain event without mutating the store" | Wave A: decode of a `StoredEvent[Payload]` value; wave B: the in-memory store part | Wave A has no store (CODEC-4) | Call |
+| Four MoonBit targets (wasm, wasm-gc, js, native) | Three Scala targets (JVM, Scala.js, Scala Native) | Owner decision of 2026-12-10 (`PORTING.md`) | Owner |
 | Gherkin acceptance through `moonspec` | `kyo-test` acceptance suite with one leaf for each scenario | `kyo-test` is the only test framework (section 6) | Call |
 
 ## Laws and tests
@@ -158,7 +173,8 @@ unit tests of `codec_test.mbt` become a suite beside the code.
 
 | Risk | Mitigation |
 | --- | --- |
-| A user has two `given` codecs for one event type in scope | The compiler reports an ambiguous `given`; the Scaladoc of `EventCodec` says to define one `given` in the companion of the event type |
+| A user has two `given` codecs for one event type in scope | Scala selects the `given` of the nearest scope with no error. The Scaladoc of `EventCodec` says to define one `given` in the companion of the event type, and to pass a codec with an explicit `using` when the choice matters |
+| An upcaster changes a current wire form | The Scaladoc of `withUpcaster` states the rule; a law checks a current and a historical event through one codec (CODEC-4) |
 | The `StoredEvent[E]` from `decodeStored` keeps the old `EventType`, which can surprise a reader | The Scaladoc states it, and a law checks it; it is the source behavior |
 | A store needs a codec with an upcaster as its `given` | `withUpcaster` gives a value that the caller can make the `given`, or pass with `using` |
 

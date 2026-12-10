@@ -16,11 +16,11 @@ When raw text is parsed into an identifier primitive (`StreamId`, `StreamType`, 
 - **THEN** the parse returns a typed parse error for the empty input rule
 
 #### Scenario: Leading or trailing whitespace or control characters are rejected
-- **WHEN** a caller gives an identifier parser a string with leading whitespace, trailing whitespace, or an ASCII control character (U+0000 to U+001F, or U+007F)
+- **WHEN** a caller gives an identifier parser a string that is not empty or whitespace-only and has leading whitespace, trailing whitespace, or an ASCII control character (U+0000 to U+001F, or U+007F)
 - **THEN** the parse returns a typed parse error for the broken character rule, and does not change the value to make it valid
 
 #### Scenario: Whitespace has the same definition as the source
-- **WHEN** an identifier starts or ends with U+0085, U+00A0, U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F or U+3000, or with U+0009 to U+000D or U+0020
+- **WHEN** an identifier that has at least one non-whitespace character starts or ends with U+0085, U+00A0, U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F or U+3000, or with U+0009 to U+000D or U+0020
 - **THEN** the parse returns the surrounding whitespace error on the JVM, Scala.js and Scala Native
 
 #### Scenario: Overlong identifier is rejected
@@ -32,12 +32,16 @@ When raw text is parsed into an identifier primitive (`StreamId`, `StreamType`, 
 - **THEN** the error names the first broken rule in this order: empty, surrounding whitespace, control character, length, and (for `ContentType` only) format
 
 #### Scenario: ContentType requires a type and a subtype
-- **WHEN** a caller parses a `ContentType` that has no `/`, more than one `/`, an empty part before or after the `/`, or whitespace in it
+- **WHEN** a caller parses a `ContentType` that passes the earlier rules and has no `/`, more than one `/`, an empty part before or after the `/`, or whitespace inside it (for example `text/ plain`)
 - **THEN** the parse returns a typed parse error for the format rule, and `application/json` parses
 
 #### Scenario: Valid identifier round-trips to its canonical text
 - **WHEN** a caller parses a `StreamId` or `EventType` from a valid non-empty string within the length limit
 - **THEN** the parse returns the value, and its text accessor returns the exact accepted string
+
+#### Scenario: Identifiers order as in the source
+- **WHEN** two identifiers of the same kind are compared
+- **THEN** the shorter text (in UTF-16 code units) comes first, and texts of equal length compare by UTF-16 code units, so `"z"` comes before `"aa"` on the JVM, Scala.js and Scala Native
 
 ### Requirement: Monotonic version, position, and limit primitives
 When a raw integer is parsed into `StreamVersion`, `GlobalPosition`, `SchemaVersion`, `SnapshotVersion` or `BatchSize`, the system SHALL accept only values of 1 or more, SHALL return a typed parse error for zero or negative values, and SHALL give total constructors for known-valid initial values.
@@ -57,6 +61,10 @@ When a raw integer is parsed into `StreamVersion`, `GlobalPosition`, `SchemaVers
 #### Scenario: Timestamp represents a non-negative instant
 - **WHEN** a caller parses a `Timestamp` from a negative epoch millisecond value
 - **THEN** the parse returns a typed parse error, and `0` and positive epoch millisecond values parse
+
+#### Scenario: Timestamp round-trips and orders by epoch milliseconds
+- **WHEN** a caller parses a `Timestamp` from a value of `0` or more and reads it back, or compares two timestamps
+- **THEN** the accessor returns the same epoch milliseconds, and the ordering is the ordering of the epoch milliseconds
 
 #### Scenario: Timestamp addition stays in range
 - **WHEN** a caller adds milliseconds to a `Timestamp` and the result is more than the 64-bit maximum or less than `0`
@@ -82,7 +90,11 @@ The system SHALL represent a serialized event payload as the sum type `Payload` 
 
 #### Scenario: JSON payload preserves structured JSON data
 - **WHEN** a caller makes a `Payload.Json(value)` and reads it back
-- **THEN** the payload gives the exact structured JSON value (null, boolean, number, string, array or object), with no parse of text and no loss of number precision
+- **THEN** the payload gives the exact structured JSON value (null, boolean, number, string, array or object), with no parse of text
+
+#### Scenario: JSON numbers keep their exact text
+- **WHEN** a caller makes a JSON number from valid JSON number text, for example `9007199254740993` or `1e9999999999999999999999999`
+- **THEN** the number keeps that exact text on the JVM, Scala.js and Scala Native, and two numbers are equal only when their texts are equal, so `9007199254740992` and `9007199254740993` are different
 
 #### Scenario: Payload cannot change after construction
 - **WHEN** a caller makes a payload from bytes or nested JSON values
@@ -101,7 +113,7 @@ The system SHALL store tracing identifiers (`CorrelationId`, `CausationId`) and 
 
 #### Scenario: Entries do not depend on insertion order
 - **WHEN** two `EventMetadata` values get the same custom entries in different orders
-- **THEN** the values are equal, and each gives its entries in key order
+- **THEN** the values are equal, and each gives its entries in key order, with the identifier order of the source (shorter key first, then UTF-16 code units)
 
 ### Requirement: ProposedEvent and StoredEvent typestate separation
 The system SHALL keep unrecorded events (`ProposedEvent`) and persisted events (`StoredEvent[E]`) as separate immutable types, so that the store coordinates (`StreamId`, optional `StreamType`, `StreamVersion`, `GlobalPosition` and recorded `Timestamp`) exist only on `StoredEvent[E]`.
@@ -112,7 +124,7 @@ The system SHALL keep unrecorded events (`ProposedEvent`) and persisted events (
 
 #### Scenario: StoredEvent carries complete persistence coordinates
 - **WHEN** an event store records or loads an event as `StoredEvent[E]`
-- **THEN** the value gives the parsed `EventId`, `StreamId`, optional `StreamType`, `StreamVersion`, `GlobalPosition`, `EventType`, `SchemaVersion`, recorded `Timestamp`, `EventMetadata` and event data `E`
+- **THEN** the value gives the parsed `EventId`, `StreamId`, optional `StreamType`, `StreamVersion`, `GlobalPosition`, `EventType`, `SchemaVersion`, recorded `Timestamp`, `EventMetadata` and event data `E`, with no `StreamType`, the first `SchemaVersion` and empty metadata when the store gives none
 
 #### Scenario: Mapping StoredEvent data keeps the coordinates
 - **WHEN** a caller maps the data of a `StoredEvent[E]` with a function

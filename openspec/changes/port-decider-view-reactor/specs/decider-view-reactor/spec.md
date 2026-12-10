@@ -27,8 +27,8 @@ The system SHALL provide an immutable `Decider[C, S, E, R]` made of `initial: S`
 When a `Decider` accepts a command that needs no state change, `decide` SHALL return `Right` of an empty `Chunk` as an accepted idempotent no-op, not a rejection.
 
 #### Scenario: Idempotent command produces empty event list
-- **WHEN** a command for a state transition that already occurred is decided
-- **THEN** `decide` returns `Right` of an empty `Chunk`, and a fold of those events gives a state equal to the prior state
+- **WHEN** a command for a state transition that already occurred is decided against a prior state, for example a close command for an account that is already closed
+- **THEN** the Decider accepts the command, `decide` returns `Right` of an empty `Chunk`, and `foldFrom(priorState, events)` gives a state equal to the prior state
 
 ### Requirement: Deterministic Decider folding and decision from history
 The system SHALL provide `fold`, `foldFrom` and `decideFrom` on `Decider[C, S, E, R]`, which fold events from left to right with `evolve` (from `initial`, or from a given state) and evaluate a command against the result.
@@ -49,7 +49,7 @@ The system SHALL provide `fold`, `foldFrom` and `decideFrom` on `Decider[C, S, E
 The system SHALL provide `mapCommand`, `mapEvent`, `mapRejection` and `combine` on `Decider`, which change or compose Deciders, keep them pure, keep the terminal check, and obey the functor laws.
 
 #### Scenario: Mapping with identity preserves Decider behavior
-- **WHEN** `mapCommand`, `mapEvent` or `mapRejection` is applied with identity functions
+- **WHEN** `mapCommand` or `mapRejection` is applied with the identity function, or `mapEvent` is applied with the identity function and `e => Maybe.Present(e)`
 - **THEN** the new `Decider` gives the same folded states and decision results as the original
 
 #### Scenario: Mapping composes
@@ -62,7 +62,7 @@ The system SHALL provide `mapCommand`, `mapEvent`, `mapRejection` and `combine` 
 
 #### Scenario: Combining two Deciders routes commands and evolves product state
 - **WHEN** two deciders `d1` and `d2` are composed with `combine`
-- **THEN** a `Left` command decides only against the state of `d1`, gives events tagged `Left`, and does not change the state of `d2`; a `Left` rejection comes from `d1`; and `isTerminal` is true only when both states are terminal
+- **THEN** a `Left` command decides only against the state of `d1`, gives the events of `d1` tagged `Left` or its rejection tagged `Left`, and a `Left` event evolves only the state of `d1`; a `Right` command and a `Right` event do the same for `d2`; an accepted empty result of either side stays an accepted empty result; and `isTerminal` is true exactly when both states are terminal
 
 ### Requirement: Pure View primitive and combination
 The system SHALL provide an immutable `View[S, E]` made of `initial: S` and `evolve: (S, E) => S`, with `fold`, `foldFrom`, `mapEvent` and `combine`, to build read-side state with no commands and no side effects.

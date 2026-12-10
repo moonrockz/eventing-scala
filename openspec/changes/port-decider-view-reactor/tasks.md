@@ -10,6 +10,9 @@ Each task follows `CODING_STANDARDS.md` (functional Scala, DMMF and algebraic da
 
 Bead: `eventing-scala-9gj.1.2`
 
+Start after task 1.1 of `port-event-primitives`, which adds `kyo-data` (`Chunk`, `Maybe`) to
+`eventing-core` with `kyo("kyo-data")`.
+
 - [ ] 1.1 Add the `Decide` and `Evolve` type aliases, `Decider` with its default `isTerminal`, and
   `fold`, `foldFrom` and `decideFrom` (DVR-1, DVR-2).
 - [ ] 1.2 Add the bank account fixture of the source acceptance suite in `src/test/scala` (command,
@@ -23,7 +26,8 @@ Bead: `eventing-scala-9gj.1.2`
 
 - [ ] 2.1 Add `mapCommand`, `mapEvent` and `mapRejection` (DVR-3).
 - [ ] 2.2 Add `combine` with `Either` routing and product state (DVR-3).
-- [ ] 2.3 Port `decider_test.mbt`.
+- [ ] 2.3 Port `decider_test.mbt`, with the right branch cases of `combine` (success, rejection and
+  accepted empty result).
 
 ## 3. View and Reactor
 
