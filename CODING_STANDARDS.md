@@ -92,6 +92,18 @@ Apply *Domain Modeling Made Functional* (DMMF). No primitive obsession. Parse, d
 invalid states unrepresentable. These rules come before convenience, and the `code-reviewer` agent
 checks them first.
 
+The model has three kinds of type (DMMF): a simple type (one value with rules, an `opaque type`), a
+choice type (an `enum`) and a record type (a `final case class`). Behavior is a function from
+input types to output types. Compose larger types and workflows from these parts.
+
+### Ubiquitous language
+
+- Name types, cases, fields and functions with the terms of [CONTEXT.md](CONTEXT.md), the same
+  terms as the source of the port. Do not use a term of its `_Avoid_` lists. Add a new domain term to
+  `CONTEXT.md` in the same change.
+- Make the type signature tell the domain story. A reader must know the inputs, the output and each
+  failure of a workflow from its signature only.
+
 ### Domain types and smart constructors
 
 - When a value has rules, give it a dedicated type. Do not pass a raw `String`, `Int`, `Long`,
@@ -131,6 +143,30 @@ checks them first.
 - Use typestate when operations depend on lifecycle or order, for example an unrecorded
   `PendingEvent` and a persisted `RecordedEvent` that carries `StreamVersion` and `GlobalPosition`.
   Give each state a distinct type and expose only valid transitions.
+
+### Workflows as pipelines
+
+- Model each workflow as a function from a command or an input to events or an output, with a
+  typed error. Example: a Decider's `decide` is `(Command, State) => Either[Rejection, Chunk[Event]]`.
+  Give a function shape that occurs again a name with a type alias, for example
+  `type Evolve[S, E] = (S, E) => S`.
+- Build a workflow from small steps that compose. Chain the steps that can fail with a `for`
+  comprehension over `Either` or `Result` (railway-oriented programming). Do not nest `match`
+  expressions only to pass an error along.
+- Pass the dependencies of a workflow as function parameters or as fields of an immutable value. Do
+  not use a dependency injection framework, a service locator or a global object.
+- When a caller needs every failure, for example a parse of a DTO with many fields, collect all
+  failures in a non-empty collection of typed errors. When a step needs the result of the step
+  before it, stop at the first failure.
+
+### Errors in the domain
+
+- Keep three kinds of failure apart. A domain error is an expected result of a rule, and it is a
+  value (`Either`, `Result`). An infrastructure error is a failure of I/O, and it belongs to the
+  shell (`Abort[E]`). A defect is a bug, and only `assert` or `require` shows it.
+- Give each module its own closed error type. When a workflow combines steps with different error
+  types, map each error to the error type of the workflow. Inside a module, a Scala 3 union type
+  (`E1 | E2`) can combine them. A public API uses a named closed type.
 
 ### Boundary DTOs and core models
 
@@ -188,6 +224,36 @@ checks them first.
   range or a snapshot.
 - Write automation in Scala: an sbt task or a Scala CLI script. Do not add shell or PowerShell
   scripts with logic. A mise task can call one or two commands.
+
+### Scala 3 features for simple code
+
+Use the Scala 3 feature that states the domain with the least code. Simple code is the target: a
+reader must understand a type or a function without knowledge of an advanced language feature.
+
+| Need | Use |
+| --- | --- |
+| Choice type | `enum`, with parameters on a case when it has data |
+| Simple type with rules | `opaque type` with a companion `parse` and `extension` accessors (no runtime cost) |
+| Record type with rules | `final case class Foo private (...)` with one smart constructor |
+| Operations on a type | `extension` methods in the companion object |
+| Capability for a type | A type class: `trait`, `given` instance, `using` clause, and `derives` when a derivation exists |
+| Steps that can fail | `for` over `Either` or `Result` in the core, `for` over `A < S` in the shell |
+| Combined error types inside a module | Union type `E1 \| E2` |
+| Function shape with a domain name | Type alias, for example `type Evolve[S, E] = (S, E) => S` |
+| Optional parameters | Named arguments with default values, not a builder or overloads |
+| All cases handled | `match` with no wildcard on a closed type |
+
+Do not use these features, because they make the code harder to read and give no gain in this
+library. An accepted OpenSpec change can allow one, and must state the reason.
+
+- Implicit conversions (`Conversion`) and the Scala 2 `implicit` keyword.
+- Macros and `inline` metaprogramming.
+- Type class hierarchies over higher-kinded types (`Functor`, `Monad`) and tagless final. Kyo is
+  the effect system. Do not add Cats, ZIO or another effect library.
+- Type-level computation (match types, `compiletime` operations) for a rule that a smart
+  constructor can check.
+- Variance annotations and type bounds that the API does not need.
+- Operators with symbol names, unless the domain uses the symbol.
 
 ## 6. Testing: unit, property laws, acceptance and conformance
 

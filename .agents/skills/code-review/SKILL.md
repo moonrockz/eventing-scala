@@ -37,6 +37,14 @@ use `.agents/skills/adversarial-review/SKILL.md` instead.
 - A wildcard case hides a variant of a closed type.
 - A lifecycle is not typestate where operation order matters.
 - A wire or storage DTO is used as a core type, or a core type has SQL or encoding details.
+- A name is not a term of `CONTEXT.md`, uses a term of an `_Avoid_` list, or a new domain term is
+  not added to `CONTEXT.md`.
+- A workflow signature hides a failure (a failure that is not in the return type or the effect
+  row), or nested `match` expressions pass an error along in place of a `for` over `Either`.
+- A dependency comes from a global object, a service locator or a dependency injection framework, in
+  place of a parameter.
+- A domain error, an infrastructure error and a defect are mixed: a domain error in `Abort` of the
+  core, an I/O failure in a core type, or an exception for a domain rule.
 
 ### 2. Core purity and effects
 
@@ -93,6 +101,10 @@ use `.agents/skills/adversarial-review/SKILL.md` instead.
 ### 6. Build and conventions
 
 - A `@nowarn`, a weaker compiler option or an unpinned version without a comment with the reason.
+- A feature of the "do not use" list of CODING_STANDARDS.md section 5 (implicit conversions,
+  macros, higher-kinded type class hierarchies, tagless final, type-level computation for a domain
+  rule, variance or bounds with no need, symbol operators) with no accepted OpenSpec change that
+  allows it. A simpler Scala 3 feature of the table states the same thing.
 - A shell script with logic, in place of Scala or a one-line mise task.
 - A new sbt module that is not aggregated by the root project, or a new CI job that is not in the
   `needs` of `ci-ok`.

@@ -50,7 +50,9 @@ rules:
     - >-
       Describe each public API of eventing-core as immutable data and pure,
       total functions with typed errors, and name the laws of each combinator
-      and type class. Give the functional Scala form of each imperative idiom
+      and type class. Show the domain types (simple, choice and record types,
+      with the terms of CONTEXT.md) and the signature of each workflow with
+      its typed error, as Domain Modeling Made Functional does. Give the functional Scala form of each imperative idiom
       of the source (mutation, loops, raise), or say why it does not apply.
   tasks:
     - Group tasks into story-sized units. Each group names its beads issue ID on a `Bead:` line once one exists.
