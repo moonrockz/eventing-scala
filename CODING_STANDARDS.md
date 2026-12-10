@@ -1,0 +1,172 @@
+# Coding Standards
+
+These standards apply to all Scala modules, tests and build code in `moonrockz/eventing-scala`. This
+file is the single reference for how code is modeled, written, tested and reviewed.
+[AGENTS.md](AGENTS.md) describes the workflow and points here.
+
+The review checklist that enforces these rules is in
+[.agents/skills/code-review/SKILL.md](.agents/skills/code-review/SKILL.md). The testing workflow is
+in [.agents/skills/test-director/SKILL.md](.agents/skills/test-director/SKILL.md). Scala 3, sbt 2
+and Kyo idioms are in [.agents/skills/scala-kyo-guide/SKILL.md](.agents/skills/scala-kyo-guide/SKILL.md).
+
+These rules keep the rules of the MoonBit source
+([moonrockz/eventing CODING_STANDARDS.md](https://github.com/moonrockz/eventing/blob/main/CODING_STANDARDS.md))
+and state them for Scala. When a rule here and the source disagree, this file wins for this
+repository.
+
+## 1. Functional core, imperative shell
+
+- Put domain rules, Deciders, Views, Reactors, stream and version algebra, event envelope
+  invariants, codecs, upcasters and projection folds in pure functions. Keep I/O, databases, file
+  systems, network calls, clocks, ID generators and orchestration in a thin imperative shell.
+- Pass all dependencies and inputs explicitly, including `Clock`, `IdGenerator`, randomness and
+  configuration. Domain code must never read hidden global or process state.
+- Return values, domain events or command lists from the core for the shell to persist or execute.
+- The pure core module `eventing-core` (`modules/core`) has no I/O, no effect system and no
+  third-party runtime dependency. An accepted OpenSpec change can allow one, and must state the
+  reason. A change that adds a runtime dependency to `eventing-core` without that is a defect.
+- Local mutation inside a function is allowed for performance. Keep it encapsulated: no mutable
+  alias escapes, and the observable behavior stays pure.
+
+## 2. Effects with Kyo (imperative shell)
+
+Kyo is the effect library of the shell: EventStore adapters, subscriptions, projections, runners
+and test harnesses. The core does not import `kyo`.
+
+- Give each effectful operation a precise effect row: `A < (Async & Abort[StoreError])`, not a
+  wide row and not `Throwable`. The row is part of the public API.
+- Model expected failures as typed errors in `Abort[E]`, with `E` a closed domain error type
+  (`enum` or `sealed trait`). Do not use `Abort[Throwable]` or `Abort[String]` for domain failures.
+  Convert a library exception into a typed error at the boundary where it enters.
+- Discharge effects only at an edge: an application entry point, a test, or an adapter boundary
+  that states why. Do not call `.eval`, `Sync.Unsafe.*` or `AllowUnsafe` in library code. A use of
+  an unsafe API needs a comment with the reason and the condition to remove it.
+- Acquire and release resources (connections, files, fibers) with `Scope`, so release happens on
+  success, failure and interruption.
+- Read time through Kyo `Clock` or an explicit `Clock` input, never through `System.currentTimeMillis`
+  or `Instant.now`. Generate identifiers through an explicit `IdGenerator`.
+- Use the monadic style (`map`, `for`) by default. Use `kyo-direct` only where a dense suspension
+  graph makes the monadic form hard to read.
+
+## 3. Domain Modeling Made Functional
+
+Apply *Domain Modeling Made Functional* (DMMF). No primitive obsession. Parse, do not validate. Make
+invalid states unrepresentable. These rules come before convenience, and the `code-reviewer` agent
+checks them first.
+
+### Domain types and smart constructors
+
+- When a value has rules, give it a dedicated type. Do not pass a raw `String`, `Int`, `Long`,
+  `Seq` or `Map` for it. Examples: `StreamId`, `StreamCategory`, `StreamVersion`, `GlobalPosition`,
+  `EventId`, `EventType`, `SchemaVersion`, `CorrelationId`, `CausationId`, `ProjectionName`,
+  `SnapshotVersion` and `BatchSize`.
+- Use an `opaque type` for a single wrapped value, with its companion as the only way to make one:
+
+  ```scala
+  opaque type StreamId = String
+
+  object StreamId:
+    def parse(text: String): Either[StreamIdError, StreamId] = ...
+    extension (id: StreamId) def value: String = id
+  ```
+
+- Use `final case class Foo private (...)` for a product with rules. In Scala 3 a private
+  constructor also makes `apply` and `copy` private. Expose one smart constructor that returns
+  `Either[FooError, Foo]`.
+- Parse once at the boundary where raw input enters. After that, pass the domain type and do not
+  check the same rules again.
+- Do not write `isValid*` or `validate*` boolean helpers in place of parsing into a domain type.
+- Report each parse failure with a typed error that names the input and the rule it broke. Never
+  match on the text of an error message.
+- When a value is valid by construction, give a total constructor, such as a constant
+  (`StreamVersion.first`) or a total derivation from another valid domain value.
+- Free text or opaque payloads with no structural rules can stay `String` or a byte type. Say so in
+  the Scaladoc when it is not obvious.
+
+### Discriminated unions and typestate
+
+- Represent alternatives with `enum` (or `sealed trait` hierarchies), not with nullable fields or
+  boolean flags. Examples: `ExpectedVersion` (`NoStream`, `Any`, `StreamExists`,
+  `Exact(StreamVersion)`), `ReadDirection` (`Forward`, `Backward`), `AppendResult`.
+- Handle alternatives with exhaustive pattern matching. `-Werror` turns a missing case into a
+  compile error. Do not add a wildcard case that hides a new variant.
+- Use typestate when operations depend on lifecycle or order, for example an unrecorded
+  `PendingEvent` and a persisted `RecordedEvent` that carries `StreamVersion` and `GlobalPosition`.
+  Give each state a distinct type and expose only valid transitions.
+
+### Boundary DTOs and core models
+
+- Keep wire DTOs and persistence rows separate from core domain types when their representations or
+  rules differ. Connect them through explicit `EventCodec`, `Upcaster` and `toDomain` /
+  `fromDomain` functions.
+- Core types must not leak SQL schemas, wire encodings or storage assumptions.
+- Never persist a derived field that can contradict the event log.
+
+### Open-closed extensibility
+
+- Model pluggable store backends, codecs, upcasters, projections and checkpoint stores with traits
+  or function values, not with a `match` over backend names.
+
+### Immutability and null
+
+- Public values are immutable through their whole value graph. Use immutable collections
+  (`scala.collection.immutable` or Kyo `Chunk` in the shell). Never expose an `Array`, a mutable
+  collection or a `var`.
+- Do not use `null`. Use `Option` (core) or Kyo `Maybe` (shell). Convert a `null` from a Java API at
+  the boundary.
+- Express state changes as transitions that return new values.
+
+## 4. Modules and targets
+
+- Each module is an sbt project under `modules/<name>/`, with the artifact name `eventing-<name>`.
+  The root project only aggregates.
+- `eventing-core` is pure (section 1). Each storage adapter (in-memory, JSONL, SQLite, PostgreSQL,
+  IndexedDB) is its own module, so a user adds only the adapters that they need.
+- The JVM is the first target. Scala.js and Scala Native cross-builds are an Owner decision of the
+  port, recorded in [PORTING.md](PORTING.md). When a module cross-builds, it builds and tests on
+  each of its targets in CI.
+
+## 5. Scala language and build conventions
+
+- Use Scala 3 syntax: significant indentation, `enum`, `given`/`using`, `extension`, `opaque type`.
+  `scalafmt` rewrites to the new syntax (`.scalafmt.conf`).
+- Compiler options include `-Werror` and `-Wunused:all`. Do not add `@nowarn` or a weaker option
+  without a comment with the reason and the condition to remove it. Keep the scope as narrow as
+  possible.
+- Do not throw an exception for a fault that a caller or external input can cause. Use a typed
+  error. `require` and `assert` are only for programming errors that a test can show.
+- Give each public item a Scaladoc comment that agrees with its behavior. Write documentation,
+  comments, specs and commit messages in ASD-STE100 Simplified Technical English.
+- Run `mise run format` before you commit. `mise run lint`, `mise run validate` and `mise run test`
+  must pass.
+- Pin each library version in `build.sbt` (one `val` for each library family). Do not use a version
+  range or a snapshot.
+- Write automation in Scala: an sbt task or a Scala CLI script. Do not add shell or PowerShell
+  scripts with logic. A mise task can call one or two commands.
+
+## 6. Testing: unit, property laws, acceptance and conformance
+
+- **Unit and smart constructor tests:** Keep focused unit and regression tests beside each module
+  in `src/test/scala`. Test each rule of a smart constructor with values on each side of the limit.
+- **Assertions:** Assert on whole values where practical, so one failure shows the full difference.
+  Do not weaken an assertion to make a test pass.
+- **Property laws (`*Laws` suites):** State algebraic laws for Deciders, Views, Reactors, codecs,
+  upcasters and parsers. Generate valid domain inputs by construction, keep shrinking inside the
+  valid domain, and set explicit seeds and sizes so a failure is reproducible.
+- **Acceptance (`*Acceptance` suites):** Exercise public APIs and describe observable behavior.
+  Keep scenario state local to each test.
+- **EventStore conformance:** One shared contract suite covers append order, `ExpectedVersion`
+  optimistic concurrency, stream reads, global log reads, subscriptions and checkpoints, snapshots
+  and error semantics. Every `EventStore` implementation MUST pass the same suite. Keep the scenarios
+  in step with the source conformance suite (see [PORTING.md](PORTING.md)).
+- **Containers:** A suite that starts a container (for example PostgreSQL) states that it needs a
+  Docker Engine. When Docker is not available, it reports an explicit skip; when
+  `EVENTING_REQUIRE_DOCKER=true` (as in CI), it fails.
+- **Zero tests is a failure:** Never accept a module or test leg that ran zero tests as passing.
+- The test framework for each kind of suite (MUnit, ScalaCheck, `kyo-test`) is an Owner decision of
+  the first port change. Until then, use MUnit.
+
+## 7. Standards enforcement
+
+Every change is reviewed against this file and [AGENTS.md](AGENTS.md) before a pull request opens or
+merges, with the checklist in [.agents/skills/code-review/SKILL.md](.agents/skills/code-review/SKILL.md).

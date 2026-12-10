@@ -1,0 +1,43 @@
+name: Setup toolchain
+description: >-
+  Install mise and the tools pinned in .config/mise/config.toml, and restore
+  the dependency caches of sbt and Coursier.
+
+inputs:
+  github-token:
+    description: Token for mise to query GitHub releases without rate limits.
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Restore the caches of sbt, Coursier and mise
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cache/coursier
+          ~/.sbt
+          ~/.ivy2/local
+          ~/.local/share/mise/installs
+        key: >-
+          ${{ runner.os }}-build-${{ hashFiles('.config/mise/config.toml', 'project/build.properties',
+          'project/plugins.sbt', 'build.sbt') }}
+        restore-keys: |
+          ${{ runner.os }}-build-
+
+    - name: Install mise and the pinned tools
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        MISE_GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: |
+        set -euo pipefail
+        curl -fsSL https://mise.run | sh
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        echo "$HOME/.local/share/mise/shims" >> "$GITHUB_PATH"
+        export PATH="$HOME/.local/bin:$PATH"
+        mise --version
+        mise trust
+        mise install
+        mise exec -- java -version

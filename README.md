@@ -1,23 +1,60 @@
 # Eventing for Scala
 
-Pure functional Event Sourcing, Decider, View, Reactor, and EventStore primitives for Scala 3.
+Pure functional Event Sourcing, Decider, View, Reactor, and EventStore primitives for Scala 3, with
+[Kyo](https://github.com/getkyo/kyo) as the effect library of the imperative shell.
 
-This repository is a Scala 3.9 / sbt 2.x port of [moonrockz/eventing](https://github.com/moonrockz/eventing).
+This repository is a port of [moonrockz/eventing](https://github.com/moonrockz/eventing) (MoonBit).
+[PORTING.md](PORTING.md) has the pinned source, the capability map and the parity status.
+The port has not started yet: `eventing-core` is a placeholder module.
+
+## How this repository is built
+
+People and AI agents change this repository through a software factory with the conventions of
+[Mission Control](https://github.com/moonrockz/mission-control): OpenSpec requirements, Beads
+issues, shared skills and review agents, mise tasks, git hooks and one CI gate (`ci-ok`).
+
+| Read | For |
+| --- | --- |
+| [AGENTS.md](AGENTS.md) | Entry guidance for agents and people |
+| [SOFTWARE_FACTORY.md](SOFTWARE_FACTORY.md) | The parts of the factory and the delivery flows |
+| [CODING_STANDARDS.md](CODING_STANDARDS.md) | Architecture, domain types, effects and tests |
+| [CONTEXT.md](CONTEXT.md) | Domain terms |
+| [PORTING.md](PORTING.md) | The port of moonrockz/eventing |
 
 ## Layout
 
-- `modules/core` (`eventing-core`) — Zero-dependency pure functional core.
+| Path | Module | Purpose |
+| --- | --- | --- |
+| `modules/core` | `eventing-core` | The pure core: no I/O, no effects, no runtime dependency |
+| `openspec/` | | Requirements, change proposals and the `moonrockz-design` schema |
+| `.agents/skills/` | | Canonical agent skills (`.claude/skills/` links to them) |
+| `.config/mise/config.toml` | | Pinned tools and every task |
 
-## Development
+## Setup
 
-Requires JDK 21+ (tested with JDK 25) and [sbt](https://www.scala-sbt.org/) (configured for sbt `2.1.2` and Scala `3.9.0`).
+Install [mise](https://mise.jdx.dev/). It installs every other tool: Temurin JDK 25, sbt, Node.js,
+OpenSpec, the Mission Control CLIs, lefthook and yamllint.
 
 ```shell
-sbt compile
-sbt test
-sbt scalafmtCheckAll
-sbt scalafmtAll
+git clone https://github.com/moonrockz/eventing-scala.git
+cd eventing-scala
+mise trust
+mise install
+mise run hooks:install
+bd bootstrap            # Beads issues, if you use bd
 ```
+
+## Tasks
+
+```shell
+mise run check          # the Strict gate: lint, validate, build and test
+mise run format         # format the Scala sources and the sbt build
+mise run test           # run every test suite
+mise run openspec:validate
+mise tasks              # the full list
+```
+
+sbt 2 reads all its arguments as one command: use `sbt "compile; test"`.
 
 ## License
 

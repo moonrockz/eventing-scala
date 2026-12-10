@@ -1,0 +1,53 @@
+schema: moonrockz-design
+
+context: |
+  moonrockz/eventing-scala is a Scala 3 (3.9) sbt 2 build for pure functional
+  Event Sourcing, Decider, View, Reactor, and EventStore primitives.
+  It is a port of moonrockz/eventing (MoonBit). PORTING.md pins the source
+  revision and gives the port method. A ported capability keeps the
+  requirements of its source capability unless the change states each
+  difference and the reason for it.
+  The core module eventing-core (modules/core/) is pure: no I/O, no effect
+  system, and no third-party runtime dependency. Kyo is the effect library of
+  the imperative shell: EventStore adapters, subscriptions, projections and
+  runners. Kyo stays out of the pure core.
+  Use a functional core with an imperative shell for I/O, immutable public
+  values, strict Domain Modeling Made Functional (no primitive obsession; parse,
+  do not validate; smart constructors; typed errors), and explicit Clock,
+  IdGenerator, and I/O inputs.
+  Beads (bd) tracks implementation work. OpenSpec holds requirements and design
+  (design.md, not design.html).
+  Write all artifacts in ASD-STE100 Simplified Technical English.
+
+rules:
+  proposal:
+    - State what is out of scope.
+    - >-
+      Name each sbt module that the change affects and confirm whether
+      eventing-core stays free of I/O, effects and third-party runtime
+      dependencies.
+    - >-
+      For a ported capability, name the source capability in
+      moonrockz/eventing (openspec/specs/<capability>) and the pinned source
+      revision of PORTING.md.
+  specs:
+    - Write each requirement in EARS form, with SHALL in upper case.
+    - >-
+      For a ported capability, keep the source requirement names when the
+      behavior is the same, so that the parity table in PORTING.md can map
+      them.
+  design:
+    - >-
+      Label each decision as Owner (maintainer decision) or Call (author
+      call).
+    - >-
+      For a ported capability, list each place where the Scala design differs
+      from the MoonBit source (types, errors, effects, targets) and give the
+      reason.
+  tasks:
+    - Group tasks into story-sized units. Each group names its beads issue ID on a `Bead:` line once one exists.
+    - Make the first task group a tracer bullet through the slice.
+    - >-
+      Put unit tests beside each module in src/test/scala, property laws in a
+      *Laws suite, acceptance scenarios in a *Acceptance suite, and EventStore
+      conformance suites in the shared conformance module.

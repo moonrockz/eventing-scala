@@ -26,3 +26,15 @@ Thumbs.db
 .beads-credential-key
 .beads/proxieddb/
 *.gate.lock*
+
+# Mise and Lefthook local overrides
+.config/mise/config.local.toml
+mise.local.toml
+.mise.local.toml
+lefthook-local.yml
+
+# Node.js (OpenSpec)
+node_modules/
+
+# AI working documents (specs, plans, scratch, reference checkouts)
+.dev/
