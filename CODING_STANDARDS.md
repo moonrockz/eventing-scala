@@ -27,8 +27,43 @@ repository.
   Owner decision, 2026-12-10). It does not use the effects of `kyo-prelude` or `kyo-core`. An
   accepted OpenSpec change can allow another dependency, and must state the reason. A change that
   adds a runtime dependency to `eventing-core` without that is a defect.
-- Local mutation inside a function is allowed for performance. Keep it encapsulated: no mutable
-  alias escapes, and the observable behavior stays pure.
+- Local mutation inside a function is allowed only for a measured performance need. Give the reason
+  in a comment. Keep it encapsulated: no mutable alias escapes, and the observable behavior stays
+  pure.
+
+### Functional Scala
+
+Write functional Scala in the core and in the shell (Owner request, 2026-12-10). A port of
+MoonBit code that uses mutation, loops or `raise` becomes immutable values, folds and typed errors
+(see the port notes in the scala-kyo-guide skill). The code review checks these rules.
+
+- **Referential transparency.** A function gives the same result for the same inputs. A core
+  function has no side effect: it does not log, print, or read or write state outside its
+  arguments. You can replace a call with its result and the behavior does not change. In the shell,
+  a side effect is a Kyo effect in the effect row, not a hidden action.
+- **Total functions.** A function returns a value for each input of its type. Do not use partial
+  operations: `.head`, `.last`, `.tail`, `.reduce` or `.max` on a collection that can be empty;
+  `.get` on `Option`, `Maybe`, `Either` or `Try`; `apply` on a `Map` or an index that can be
+  absent; `asInstanceOf`. Use `headOption`, `Maybe`, `fold`, `getOrElse` or a pattern match. When an
+  input can be incorrect, make the input type narrower (section 3) or return a typed error.
+- **Errors are values.** The core returns `Either[E, A]` or `Result[E, A]` with a closed error type.
+  It does not use `throw`, `try`, `catch` or `Try`. The shell uses `Abort[E]` (section 2).
+- **Data and functions are separate.** Model data as `enum` and `final case class` values. Put
+  operations in companion objects, `extension` methods and pure functions. Do not use
+  implementation inheritance (an `abstract class`, or a `trait` method that a subclass overrides) to
+  change behavior. A `trait` is a port (open-closed, section 3) or a type class.
+- **Type classes.** When a capability depends on a type, for example the codec of an event type,
+  make it a type class (`trait EventCodec[E]`) with `given` instances, and ask for it with `using`.
+  Do not find an instance at runtime by class, `ClassTag` or reflection.
+- **Behavior is a value.** A Decider, a View and a Reactor are immutable values that hold pure
+  functions (for example `decide`, `evolve` and the initial state). Combinators compose them and
+  return new values. Each combinator and each type class instance has laws in a `*Laws` suite
+  (section 6).
+- **Folds, not loops.** Compute a result with `foldLeft`, `map`, `flatMap`, `collect` or tail
+  recursion (`@tailrec`). Do not use `while`, `var` or `return` in the core, except for the local
+  mutation above.
+- **No `Unit` in the core.** A core function that returns `Unit` can only do a side effect, so the
+  core has none. A core function returns a value.
 
 ## 2. Effects with Kyo (imperative shell)
 
@@ -56,6 +91,41 @@ and test harnesses. The core uses only the `kyo-data` value types (section 1), n
 Apply *Domain Modeling Made Functional* (DMMF). No primitive obsession. Parse, do not validate. Make
 invalid states unrepresentable. These rules come before convenience, and the `code-reviewer` agent
 checks them first.
+
+### Algebraic data types
+
+Model the domain with algebraic data types (ADTs), the Scala form of the DMMF types (Owner request,
+2026-12-10). An ADT is data with no behavior that changes state. Functions over the ADT give the
+behavior.
+
+- **Three kinds of type.** A simple type is one value with rules (an `opaque type`). A sum type
+  (DMMF choice type) is one of a closed set of cases (an `enum`). A product type (DMMF record type)
+  is a set of fields that occur together (a `final case class`). Compose larger types from these
+  parts.
+- **Make the type count the valid states.** Choose sums and products so that each value of the type
+  is a valid state, and each valid state has one value. Replace two fields that can contradict each
+  other (a `Boolean` flag and a `Maybe` field, for example) with a sum type whose cases carry only
+  the data of their state.
+- **ADTs for each domain concept.** Model commands, events, states, rejections, errors and results
+  as ADTs. For example, the events of a Decider are the cases of one `enum`, and a state with a
+  lifecycle is an `enum` of its states, not a record with status flags.
+- **`enum` first.** Use an `enum` for a sum type. Use a `sealed trait` only when a case must also be
+  a type of its own elsewhere (typestate, or a case that is part of two sums), and give the reason in
+  the Scaladoc.
+- **Functions over ADTs.** Handle a sum with an exhaustive `match` or with a `fold` on the type.
+  Put the functions in the companion or in `extension` methods, not in methods that each case
+  overrides.
+- **Generic and recursive ADTs.** Use a type parameter when the shape is the same for many types,
+  for example a result of a decision over any event type. Use a recursive ADT for a tree or a chain,
+  and give it a fold.
+
+### Ubiquitous language
+
+- Name types, cases, fields and functions with the terms of [CONTEXT.md](CONTEXT.md), the same
+  terms as the source of the port. Do not use a term of its `_Avoid_` lists. Add a new domain term to
+  `CONTEXT.md` in the same change.
+- Make the type signature tell the domain story. A reader must know the inputs, the output and each
+  failure of a workflow from its signature only.
 
 ### Domain types and smart constructors
 
@@ -88,14 +158,38 @@ checks them first.
 
 ### Discriminated unions and typestate
 
-- Represent alternatives with `enum` (or `sealed trait` hierarchies), not with nullable fields or
-  boolean flags. Examples: `ExpectedVersion` (`NoStream`, `Any`, `StreamExists`,
+- Represent alternatives with a sum type (`enum`, see Algebraic data types), not with nullable
+  fields, boolean flags or string codes. Examples: `ExpectedVersion` (`NoStream`, `Any`, `StreamExists`,
   `Exact(StreamVersion)`), `ReadDirection` (`Forward`, `Backward`), `AppendResult`.
 - Handle alternatives with exhaustive pattern matching. `-Werror` turns a missing case into a
   compile error. Do not add a wildcard case that hides a new variant.
 - Use typestate when operations depend on lifecycle or order, for example an unrecorded
   `PendingEvent` and a persisted `RecordedEvent` that carries `StreamVersion` and `GlobalPosition`.
   Give each state a distinct type and expose only valid transitions.
+
+### Workflows as pipelines
+
+- Model each workflow as a function from a command or an input to events or an output, with a
+  typed error. Example: a Decider's `decide` is `(Command, State) => Either[Rejection, Chunk[Event]]`.
+  Give a function shape that occurs again a name with a type alias, for example
+  `type Evolve[S, E] = (S, E) => S`.
+- Build a workflow from small steps that compose. Chain the steps that can fail with a `for`
+  comprehension over `Either` or `Result` (railway-oriented programming). Do not nest `match`
+  expressions only to pass an error along.
+- Pass the dependencies of a workflow as function parameters or as fields of an immutable value. Do
+  not use a dependency injection framework, a service locator or a global object.
+- When a caller needs every failure, for example a parse of a DTO with many fields, collect all
+  failures in a non-empty collection of typed errors. When a step needs the result of the step
+  before it, stop at the first failure.
+
+### Errors in the domain
+
+- Keep three kinds of failure apart. A domain error is an expected result of a rule, and it is a
+  value (`Either`, `Result`). An infrastructure error is a failure of I/O, and it belongs to the
+  shell (`Abort[E]`). A defect is a bug, and only `assert` or `require` shows it.
+- Give each module its own closed error type. When a workflow combines steps with different error
+  types, map each error to the error type of the workflow. Inside a module, a Scala 3 union type
+  (`E1 | E2`) can combine them. A public API uses a named closed type.
 
 ### Boundary DTOs and core models
 
@@ -153,6 +247,36 @@ checks them first.
   range or a snapshot.
 - Write automation in Scala: an sbt task or a Scala CLI script. Do not add shell or PowerShell
   scripts with logic. A mise task can call one or two commands.
+
+### Scala 3 features for simple code
+
+Use the Scala 3 feature that states the domain with the least code. Simple code is the target: a
+reader must understand a type or a function without knowledge of an advanced language feature.
+
+| Need | Use |
+| --- | --- |
+| Choice type | `enum`, with parameters on a case when it has data |
+| Simple type with rules | `opaque type` with a companion `parse` and `extension` accessors (no runtime cost) |
+| Record type with rules | `final case class Foo private (...)` with one smart constructor |
+| Operations on a type | `extension` methods in the companion object |
+| Capability for a type | A type class: `trait`, `given` instance, `using` clause, and `derives` when a derivation exists |
+| Steps that can fail | `for` over `Either` or `Result` in the core, `for` over `A < S` in the shell |
+| Combined error types inside a module | Union type `E1 \| E2` |
+| Function shape with a domain name | Type alias, for example `type Evolve[S, E] = (S, E) => S` |
+| Optional parameters | Named arguments with default values, not a builder or overloads |
+| All cases handled | `match` with no wildcard on a closed type |
+
+Do not use these features, because they make the code harder to read and give no gain in this
+library. An accepted OpenSpec change can allow one, and must state the reason.
+
+- Implicit conversions (`Conversion`) and the Scala 2 `implicit` keyword.
+- Macros and `inline` metaprogramming.
+- Type class hierarchies over higher-kinded types (`Functor`, `Monad`) and tagless final. Kyo is
+  the effect system. Do not add Cats, ZIO or another effect library.
+- Type-level computation (match types, `compiletime` operations) for a rule that a smart
+  constructor can check.
+- Variance annotations and type bounds that the API does not need.
+- Operators with symbol names, unless the domain uses the symbol.
 
 ## 6. Testing: unit, property laws, acceptance and conformance
 

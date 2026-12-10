@@ -34,9 +34,22 @@ use `.agents/skills/adversarial-review/SKILL.md` instead.
 - A parse failure is an exception, an `Option` with no reason, or a `String` message, in place of a
   typed error that names the input and the rule.
 - Alternatives are flags, nullable fields or string codes, in place of an `enum` or a sealed type.
+- A domain concept (command, event, state, rejection, error, result) is not an ADT, or a type has
+  values that are not valid states (fields that can contradict each other, a status flag beside
+  data that only some states have).
+- A `sealed trait` is used where an `enum` states the same sum, with no reason in the Scaladoc, or
+  each case overrides a method in place of a function over the ADT.
 - A wildcard case hides a variant of a closed type.
 - A lifecycle is not typestate where operation order matters.
 - A wire or storage DTO is used as a core type, or a core type has SQL or encoding details.
+- A name is not a term of `CONTEXT.md`, uses a term of an `_Avoid_` list, or a new domain term is
+  not added to `CONTEXT.md`.
+- A workflow signature hides a failure (a failure that is not in the return type or the effect
+  row), or nested `match` expressions pass an error along in place of a `for` over `Either`.
+- A dependency comes from a global object, a service locator or a dependency injection framework, in
+  place of a parameter.
+- A domain error, an infrastructure error and a defect are mixed: a domain error in `Abort` of the
+  core, an I/O failure in a core type, or an exception for a domain rule.
 
 ### 2. Core purity and effects
 
@@ -52,8 +65,22 @@ use `.agents/skills/adversarial-review/SKILL.md` instead.
 - A resource is not acquired and released with `Scope`.
 - Time or identifiers come from a global source in place of `Clock` / `IdGenerator`.
 
-### 3. Immutability and null
+### 3. Functional Scala, immutability and null
 
+- A core function has a side effect (logs, prints, reads or writes outside state), or returns
+  `Unit`.
+- A function is partial: `.head`, `.last`, `.tail`, `.reduce` or `.max` on a collection that can be
+  empty, `.get` on `Option` / `Maybe` / `Either` / `Try`, `apply` on a key or an index that can be
+  absent, or `asInstanceOf`.
+- The core uses `throw`, `try`, `catch` or `Try`, in place of `Either` or `Result` with a closed
+  error type.
+- Behavior changes through implementation inheritance (`abstract class`, an overridden `trait`
+  method), in place of data plus functions, a port trait or a type class.
+- An instance is found at runtime by class, `ClassTag` or reflection, in place of a `given` type
+  class instance.
+- The core uses `while`, `var` or `return`, or local mutation has no comment with a measured
+  performance reason.
+- A combinator or a type class instance has no law in a `*Laws` suite.
 - A public API exposes an `Array`, a mutable collection or a `var`, or a mutable alias escapes.
 - Code uses `null`, or a `null` from a Java API passes the boundary.
 
@@ -79,6 +106,10 @@ use `.agents/skills/adversarial-review/SKILL.md` instead.
 ### 6. Build and conventions
 
 - A `@nowarn`, a weaker compiler option or an unpinned version without a comment with the reason.
+- A feature of the "do not use" list of CODING_STANDARDS.md section 5 (implicit conversions,
+  macros, higher-kinded type class hierarchies, tagless final, type-level computation for a domain
+  rule, variance or bounds with no need, symbol operators) with no accepted OpenSpec change that
+  allows it. A simpler Scala 3 feature of the table states the same thing.
 - A shell script with logic, in place of Scala or a one-line mise task.
 - A new sbt module that is not aggregated by the root project, or a new CI job that is not in the
   `needs` of `ci-ok`.

@@ -46,6 +46,9 @@ approved in the epic bead of the campaign.
 - Port the tests with the code. Each source test of a rule has a Scala test of the same rule. Each
   source law has a Scala law. Each source conformance scenario has a Scala scenario, or a row in
   `design.md` that says why it does not apply.
+- Write functional Scala (section 1 of CODING_STANDARDS.md): total functions, no side effects in
+  the core, errors as values, folds in place of loops, data separate from functions, type classes
+  with `given`. Translate each MoonBit imperative idiom with the port notes of the scala-kyo-guide.
 - Port behavior, not MoonBit structure. When the Scala form is simpler and the behavior is the same,
   use the Scala form and record it as a `Call` difference.
 
