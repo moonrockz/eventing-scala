@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "eventing_scala",
+  "project_id": "203f6468-6e8c-44b3-812c-a4bce1f07170"
+}
