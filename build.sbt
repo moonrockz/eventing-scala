@@ -10,6 +10,38 @@ ThisBuild / homepage := Some(uri("https://github.com/moonrockz/eventing-scala"))
 // kyo-test, the test framework of every module.
 val kyoVersion = "1.0.0-RC7"
 
+// Kyo 1.0.0-RC7 publishes kyo-kernel_3 (JVM) with JMH (jmh-core, jmh-generator-bytecode and
+// jmh-generator-reflection 1.37) at compile scope. kyo-prelude and kyo-core bring it, and the test
+// runner brings kyo-core. JMH is a benchmark tool, not a runtime need, and a user of a published
+// module must not get it. Remove this exclusion when a Kyo release publishes kyo-kernel without JMH.
+lazy val jmhExclusion = ExclusionRule(organization = "org.openjdk.jmh")
+
+// Add each Kyo dependency with this function. The exclusion on the dependency goes into the
+// published POM, so a user of a module does not get JMH.
+def kyo(name: String): ModuleID = ("io.getkyo" %% name % kyoVersion).excludeAll(jmhExclusion)
+
+// Remove JMH from each class path that the build resolves, for each path through the graph.
+ThisBuild / excludeDependencies += jmhExclusion
+
+// `checkKyoDependencies` (in `mise run lint`) fails when a module adds a Kyo dependency without
+// `kyo(...)`, because its POM would then give JMH to users.
+lazy val checkKyoDependencies =
+  taskKey[Unit]("Fail when a Kyo dependency does not exclude JMH (use kyo(...) in build.sbt)")
+
+lazy val kyoDependencyCheckSettings = Seq(
+  checkKyoDependencies := {
+    val missing = libraryDependencies.value.filter { dependency =>
+      dependency.organization == "io.getkyo" &&
+      !dependency.exclusions.exists(_.organization == "org.openjdk.jmh")
+    }
+    if (missing.nonEmpty) {
+      sys.error(
+        s"Add each Kyo dependency with kyo(...), so the POM excludes JMH: ${missing.mkString(", ")}"
+      )
+    }
+  }
+)
+
 lazy val commonScalacOptions = Seq(
   "-deprecation",
   "-feature",
@@ -23,19 +55,19 @@ lazy val commonScalacOptions = Seq(
 // suffix (`_sjs1`, `_native0.5`) from the `platform` setting, so the build needs no `%%%`. A wrong framework name gives
 // "0 tests" and a pass, so the test director checks the test counts.
 lazy val kyoTestJvmSettings = Seq(
-  libraryDependencies += "io.getkyo" %% "kyo-test-runner" % kyoVersion % Test,
+  libraryDependencies += kyo("kyo-test-runner") % Test,
   Test / testFrameworks += new TestFramework("kyo.test.runner.SbtFramework")
 )
 
 lazy val kyoTestJsSettings = Seq(
-  libraryDependencies += "io.getkyo" %% "kyo-test-runner" % kyoVersion % Test,
+  libraryDependencies += kyo("kyo-test-runner") % Test,
   Test / testFrameworks += new TestFramework("kyo.test.runner.JsFramework"),
   // The same module kind as the Kyo build uses for its Scala.js tests.
   Test / scalaJSLinkerConfig ~= (_.withModuleKind(ModuleKind.CommonJSModule))
 )
 
 lazy val kyoTestNativeSettings = Seq(
-  libraryDependencies += "io.getkyo" %% "kyo-test-runner" % kyoVersion % Test,
+  libraryDependencies += kyo("kyo-test-runner") % Test,
   Test / testFrameworks += new TestFramework("kyo.test.runner.NativeFramework")
 )
 
@@ -43,7 +75,8 @@ lazy val root = (project in file("."))
   .aggregate(core.jvm, core.js, core.native)
   .settings(
     name := "eventing-scala",
-    publish / skip := true
+    publish / skip := true,
+    kyoDependencyCheckSettings
   )
 
 // The pure core. It builds and tests on the JVM, Scala.js and Scala Native (Owner decision).
@@ -52,7 +85,8 @@ lazy val core = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .in(file("modules/core"))
   .settings(
     name := "eventing-core",
-    scalacOptions ++= commonScalacOptions
+    scalacOptions ++= commonScalacOptions,
+    kyoDependencyCheckSettings
   )
   .jvmSettings(kyoTestJvmSettings)
   .jsSettings(kyoTestJsSettings)

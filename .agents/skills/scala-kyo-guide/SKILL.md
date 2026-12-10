@@ -103,6 +103,9 @@ trait EventStore:
 - Each module is a `crossProject(JVMPlatform, JSPlatform, NativePlatform)` with
   `CrossType.Pure`. Its sbt projects are `<name>JVM`, `<name>JS` and `<name>Native` (for example
   `coreJS/testFull`).
+- Add a Kyo dependency with `kyo("kyo-core")` (a function in `build.sbt`), not with
+  `"io.getkyo" %% "kyo-core" % kyoVersion`. Kyo 1.0.0-RC7 `kyo-kernel_3` declares JMH at compile
+  scope; `kyo(...)` excludes it from the POM, and `checkKyoDependencies` fails without it.
 - In sbt 2, `%%` adds the platform suffix (`_sjs1`, `_native0.5`) from the `platform` setting.
   There is no `%%%`.
 - The Scala.js and Scala Native plugins in `project/plugins.sbt` must not be older than those of

@@ -245,6 +245,11 @@ behavior.
   must pass.
 - Pin each library version in `build.sbt` (one `val` for each library family). Do not use a version
   range or a snapshot.
+- Add each Kyo dependency with `kyo("<module>")` in `build.sbt`, not with `"io.getkyo" %% ...`.
+  Kyo 1.0.0-RC7 publishes `kyo-kernel` (JVM) with JMH at compile scope. `kyo(...)` puts a JMH
+  exclusion into the published POM, so a user of a module does not get JMH, and
+  `ThisBuild / excludeDependencies` keeps JMH off each class path of the build.
+  `checkKyoDependencies` (in `mise run lint`) fails for a Kyo dependency without the exclusion.
 - Write automation in Scala: an sbt task or a Scala CLI script. Do not add shell or PowerShell
   scripts with logic. A mise task can call one or two commands.
 
