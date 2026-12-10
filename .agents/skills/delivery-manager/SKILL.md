@@ -53,16 +53,21 @@ Give the delivery manager the work, not the argument for the work:
    including `openspec/specs/`, guidance and build files, is a delivery file. A delivery commit is a
    commit that changes at least one delivery file.
 
+   Compare with the merge base, not with the tip of the base, so that work that merged into the
+   base after the branch started is not counted:
+
    ```shell
-   git log --format='%h %s' <base>..HEAD
+   mb=$(git merge-base <base> HEAD)
+   git log --format='%h %s' "$mb"..HEAD
    # the last delivery commit (empty output: none)
-   git log -1 --format=%h <base>..HEAD -- . ':(exclude)openspec/changes'
-   # requirement lines added after the last delivery commit (use <base> when there is none)
-   git diff --numstat <last-delivery-or-base>..HEAD -- openspec/changes | awk '{s+=$1} END {print s+0}'
+   git log -1 --format=%h "$mb"..HEAD -- . ':(exclude)openspec/changes'
+   # requirement lines added after the last delivery commit (use $mb when there is none)
+   git diff --numstat <last-delivery-or-mb>..HEAD -- openspec/changes | awk '{s+=$1} END {print s+0}'
    # commits after the last delivery commit
-   git rev-list --count <last-delivery-or-base>..HEAD
-   # the change folders that the branch touches
-   git diff --name-only <base>..HEAD -- openspec/changes | cut -d/ -f3 | sort -u
+   git rev-list --count <last-delivery-or-mb>..HEAD
+   # the active change folders that the branch touches (archived changes are not active work)
+   git diff --name-only "$mb"..HEAD -- openspec/changes ':(exclude)openspec/changes/archive' \
+     | cut -d/ -f3 | sort -u
    ```
 
    The budgets are 2,000 requirement lines and 5 commits after the last delivery commit, unless the

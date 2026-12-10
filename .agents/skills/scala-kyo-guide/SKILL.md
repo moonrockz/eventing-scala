@@ -17,10 +17,12 @@ For a Kyo API that this guide does not show, read the module README at the pinne
 
 - sbt 2 reads all its command-line arguments as one command. Use `sbt "compile; test"`, not
   `sbt compile test`. The mise tasks already do this.
-- `url(...)` is deprecated. Use `uri("...").toURL`. Use `License.Apache2` for `licenses`.
-- Build output is under `target/out/jvm/scala-<version>/<module>/`.
-- The first `sbt` call starts a server; later calls connect to it and are fast. `sbt shutdown`
-  stops it.
+- `url(...)` is deprecated. `homepage` takes a `URI`: use `uri("...")`. Use `License.Apache2` for
+  `licenses`.
+- Build output is under `target/out/jvm/scala-<version>/eventing-<name>/` (the artifact name).
+- The first `sbt` call starts a server; later calls connect to it and are fast. A running server
+  can hold an old build, so a check can pass locally and fail in CI. `sbt shutdown` stops the
+  server; `mise run check` does this first.
 - Add a library with one version `val` for each family in `build.sbt`:
 
   ```scala
@@ -94,6 +96,35 @@ trait EventStore:
   them with `null` or with an unrelated type. Use their own methods.
 - `Maybe`, `Result` and `Chunk` are in `kyo-data`, which works without the effect system. Whether
   `eventing-core` can use them is an open Owner decision in [PORTING.md](../../../PORTING.md).
+
+## Tests with kyo-test
+
+Every suite uses `kyo-test` (section 6 of CODING_STANDARDS.md). Checked on this build:
+
+```scala
+import kyo.test.*
+
+class EventingTest extends Test[Any]:
+  "eventing-core" - {
+    "has the name of the repository" in {
+      assert(Eventing.name == "eventing-scala")
+    }
+  }
+end EventingTest
+```
+
+- `"name" - { ... }` is a group: its body runs when the suite registers its tests. Put no assertion
+  in a group. `"name" in { ... }` is a leaf: its body is the test.
+- A leaf body is a Kyo computation (`Unit < (S & Async & Abort[Any] & Scope)`). A plain `assert`
+  lifts into it, and a shell call (for example an `EventStore` operation) runs in it with no `.eval`.
+- Use the `kyo-test` `assert` (a power assert), `fail`, `intercept[E]`, `assertEventually`, and
+  `typeCheckFailure` for an API that must not compile. A leaf that evaluates no assertion fails.
+- `assume(cond, reason)` cancels a leaf (a skip), for example when Docker is not available.
+- Extend `PropertyTest[S]` for laws: `forAll(gen) { value => ... }`, one `forAll` on each line.
+  `Gen` has `int`, `long`, `string`, `list`, `oneOf`, `frequency`, `map`, `flatMap` and
+  `Gen.derive[A]`.
+- A suite that needs an extra effect (for example `Env[EventStore]`) declares it in `S` and handles
+  it with `.handle` in the leaf or the group.
 
 ## Port notes (MoonBit to Scala)
 

@@ -13,7 +13,7 @@ runs:
   using: composite
   steps:
     - name: Restore the caches of sbt, Coursier and mise
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: |
           ~/.cache/coursier
@@ -31,6 +31,8 @@ runs:
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
         MISE_GITHUB_TOKEN: ${{ inputs.github-token }}
+        # Pinned so CI does not change when mise releases. Move it with the local mise version.
+        MISE_VERSION: v2026.12.4
       run: |
         set -euo pipefail
         curl -fsSL https://mise.run | sh

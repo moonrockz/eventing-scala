@@ -1,86 +1,86 @@
 # Eventing Domain Glossary
 
 These terms name the parts of the `moonrockz/eventing-scala` model. They are the same terms as in
-the source of the port, `moonrockz/eventing`. Use them consistently in code,
-OpenSpec artifacts, tests, and documentation.
+the source of the port, `moonrockz/eventing`. Use them in the same way in code, OpenSpec artifacts,
+tests and documentation.
 
 ## Language
 
 **Decider**:
-A pure functional decision unit that defines command handling and state folding for one domain
-concept: `initialState`, `decide(command, state) -> events` (or rejection), `evolve(state, event) -> state`,
-and `isTerminal(state)`. A Decider does no I/O.
-_Avoid_: Aggregate root (when describing the pure functional unit), Command handler
+A pure unit that decides what occurs for one domain concept. It has four parts: `initialState`,
+`decide(command, state)` (gives events or a rejection), `evolve(state, event)` (gives the next
+state) and `isTerminal(state)`. A Decider does no I/O.
+_Avoid_: Aggregate root (for the pure unit), Command handler
 
 **View**:
-A pure read-side fold that transforms a sequence of events into a queryable state through
-`initialState` and `evolve(state, event) -> state`. A View has no side effects and does not issue
-commands.
-_Avoid_: Read model updater (use View for the pure fold, Projection for the stateful runner)
+A pure read-side fold. It changes a sequence of events into a state that a query can read, with
+`initialState` and `evolve(state, event)`. A View has no side effects and sends no commands.
+_Avoid_: Read model updater (use View for the pure fold, and Projection for the process that runs it)
 
 **Reactor**:
-A pure event-driven policy or process manager that observes events and produces zero or more
-follow-up commands (or actions) to execute in the imperative shell. A Reactor reacts to facts; it
-does not mutate a stream directly.
-_Avoid_: Saga (unless naming a long-running compensating workflow built on top of a Reactor), Trigger
+A pure policy that reads events and gives zero or more commands (or actions) for the imperative
+shell to do. A Reactor reacts to facts. It does not change a stream directly.
+_Avoid_: Saga (except for a long workflow with compensation that is built on a Reactor), Trigger
 
 **Stream**:
-An ordered, append-only sequence of events identified by a validated stream identifier (for example
-`category-id` or typed stream key). A stream is the unit of transactional consistency and optimistic
-concurrency.
-_Avoid_: Topic, Queue, Log (use Global log or All-stream for the cross-stream sequence)
+A sequence of events, in order, to which you can only add events at the end. A parsed stream
+identifier names it (for example `category-id`). A stream is the unit of transactional consistency
+and optimistic concurrency.
+_Avoid_: Topic, Queue, Log (use Global log for the sequence of all streams)
 
 **Stream Version**:
-The monotonically increasing sequence number of an event within a single stream (starting at the
-first appended event; an empty stream has no events yet). Every event in a stream has a unique
-Stream Version.
-_Avoid_: Revision (unless referring to an external protocol field), Sequence (ambiguous with Global Position)
+The sequence number of an event in one stream. Each new event in a stream gets a number that is one
+more than the number of the event before it. An empty stream has no events. Each event in a stream
+has a different Stream Version.
+_Avoid_: Revision (except for a field of an external protocol), Sequence (it can mean Global Position)
 
 **Expected Version**:
-An algebraic precondition supplied on an append operation to enforce optimistic concurrency: for
-example `NoStream` (stream must not exist), `Any` (no version check), `StreamExists` (stream must
-already contain at least one event), or `Exact(StreamVersion)` (stream must currently be at that
-exact version).
+A condition on an append that enforces optimistic concurrency. It has these cases: `NoStream` (the
+stream must not exist), `Any` (no version check), `StreamExists` (the stream must have at least one
+event), and `Exact(StreamVersion)` (the stream must be at that version now).
 _Avoid_: ETag, Lock version
 
 **Global Position**:
-A monotonically increasing position across the entire event store that orders events appended to
-all streams. Subscriptions and catch-up projections use Global Position to resume deterministically.
-_Avoid_: Offset (ambiguous with stream-local index), Cursor (when naming the store-wide coordinate)
+The position of an event in the sequence of all events of the store. Each new event gets a position
+that is more than the position of each event before it. Subscriptions and catch-up projections use
+the Global Position to continue from the same point each time.
+_Avoid_: Offset (it can mean a position in one stream), Cursor (for the position in the whole store)
 
 **Event Envelope**:
-The immutable wrapper around a domain event (or serialized payload) that carries store and tracing
-metadata: event identifier, event type name, schema version, stream identifier, Stream Version,
-Global Position, recorded timestamp, correlation identifier, causation identifier, and optional custom
-metadata.
-_Avoid_: Record, Wrapper, Message (use Event Envelope when metadata and payload are paired)
+The value that cannot change and that holds a domain event (or its serialized payload) with its
+store and tracing data: event identifier, event type name, schema version, stream identifier,
+Stream Version, Global Position, recorded time, correlation identifier, causation identifier, and
+optional custom metadata.
+_Avoid_: Record, Wrapper, Message (use Event Envelope when the payload and its data are together)
 
 **Event Codec**:
-A bidirectional boundary translator that encodes domain events into serialized wire or storage
-representations (such as JSON or bytes with explicit event type names) and decodes stored
-representations back into typed domain events, failing with a typed error on unknown or invalid data.
-_Avoid_: Serializer (when only one direction is implied), Mapper
+A translator at the boundary that works in two directions. It encodes domain events into a wire or
+storage form (such as JSON, or bytes with an explicit event type name). It decodes a stored form
+back into a typed domain event, and gives a typed error when the data is unknown or not correct.
+_Avoid_: Serializer (when it works in one direction only), Mapper
 
 **Upcaster**:
-A pure transformation applied during event loading that upgrades an older stored event payload or
-schema version into a newer representation before decoding into the current domain event type.
-Upcasters allow schema evolution without rewriting immutable historical events.
-_Avoid_: Migrator (reserve migration for database schema DDL)
+A pure function that the store applies when it loads events. It changes an older stored payload or
+schema version into a newer form, before the codec decodes it into the current domain event type.
+With Upcasters, the schema can change and the stored events stay the same.
+_Avoid_: Migrator (use migration only for a change to a database schema)
 
 **Projection**:
-A durable or live process that reads events from one or more streams (or the global log), applies a
-View (or projection handler) to build or update read state, and records progress with a Checkpoint.
-_Avoid_: Query (a query reads the output of a Projection)
+A process that reads events from one or more streams (or from the global log), applies a View (or a
+projection handler) to make or update a read state, and records its progress with a Checkpoint. It
+can be durable or live.
+_Avoid_: Query (a query reads the result of a Projection)
 
 **Checkpoint**:
-The persisted progress marker (typically a Global Position or stream position) recording the last
-event processed by a Projection or subscription, enabling idempotent restart and catch-up.
+The stored progress of a Projection or a subscription: the position (usually a Global Position) of
+the last event that it processed. With a Checkpoint, a Projection can start again without a second
+effect, and it can catch up.
 _Avoid_: Bookmark, Watermark
 
 **Snapshot**:
-A point-in-time serialized capture of folded Decider state paired with the exact Stream Version it
-reflects. Loading a Snapshot lets a store fold only events after that Stream Version as a pure
-performance optimization; Snapshots are never the source of truth.
+A stored copy of the folded state of a Decider at one point, with the exact Stream Version that it
+shows. When the store loads a Snapshot, it folds only the events after that Stream Version. A
+Snapshot is only for performance. It is never the source of truth.
 _Avoid_: Cache, Backup
 
 ## Names in Scala and in the source

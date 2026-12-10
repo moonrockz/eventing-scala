@@ -88,6 +88,9 @@ run = [
 [tasks."openspec:setup"]
 description = "Check the moonrockz-design schema and regenerate the core OpenSpec agent skills"
 # A temporary configuration folder keeps the global OpenSpec settings of the user out of the result.
+# Exception to the "no logic in shell" rule of CODING_STANDARDS.md section 5: this task needs Bash
+# (Git Bash on Windows) until Mission Control ships an `openspec setup` for moonrockz-design.
+# Then call that command and remove this script.
 shell = "bash -c"
 run = """
 set -euo pipefail
@@ -101,7 +104,7 @@ openspec init --scope project --tools agents,claude,codex,cursor --profile core 
 """
 
 [tasks.validate]
-description = "Validate the requirements and the factory files"
+description = "Validate the OpenSpec schema, specs and changes"
 depends = ["openspec:validate"]
 
 [tasks.build]
@@ -110,11 +113,15 @@ run = "sbt Test/compile"
 
 [tasks.test]
 description = "Run every test suite"
-run = "sbt test"
+# sbt 2 `test` reuses cached results and then prints no kyo-test counts. `testFull` runs every test.
+run = "sbt testFull"
 
 [tasks.check]
 description = "The Strict gate: lint, validate, build and test"
+# The first step stops a running sbt server. A server that holds an old build can pass a check
+# that a new server (as in CI) fails.
 run = [
+  "sbt shutdown",
   "mise run lint",
   "mise run validate",
   "mise run build",

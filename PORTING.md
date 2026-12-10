@@ -73,9 +73,14 @@ Record each answer here and in the epic bead of the campaign before the change t
 | --- | --- | --- |
 | Targets: JVM only, or also Scala.js and Scala Native | Wave A | Kyo supports JVM, JS, Native and WASM. IndexedDB needs Scala.js |
 | May `eventing-core` depend on `kyo-data` (`Maybe`, `Result`, `Chunk`) | Wave A | Zero dependencies (as in the source), or `kyo-data` only |
-| Test frameworks: MUnit with ScalaCheck, `kyo-test`, or both | Wave A | `kyo-test` is cross-platform and runs Kyo effects |
 | Adapter drivers: `kyo-sql-sqlite` and `kyo-sql-postgres`, or JDBC | Wave D | `kyo-sql` drivers speak the wire protocol with no JDBC |
 | IndexedDB, the TypeScript SDK and its bridges, and the documentation site | Their wave | Port, replace with a Scala equivalent, or mark `out of scope` |
+
+## Answered Owner decisions
+
+| Decision | Answer | Date |
+| --- | --- | --- |
+| Test framework | `kyo-test` for every suite (`Test` and `PropertyTest`), no other framework. See section 6 of [CODING_STANDARDS.md](CODING_STANDARDS.md) | 2026-12-10 |
 
 ## Parity rules
 

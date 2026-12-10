@@ -65,7 +65,11 @@ use `.agents/skills/adversarial-review/SKILL.md` instead.
 
 - A new rule, branch or error has no test. A smart constructor lacks values on each side of a limit.
 - An assertion is weakened, a test is skipped or ignored, or a suite runs zero tests.
-- A property law has no fixed seed or generates invalid inputs and filters them.
+- A suite does not use `kyo-test` (`Test` or `PropertyTest`), or the diff adds another test
+  framework. A module with tests does not get `kyoTestSettings` in `build.sbt`.
+- An assertion is in a `-` group in place of an `in` leaf.
+- A property law sets `randomize = true`, or generates invalid inputs and filters them with
+  `Gen.filter` in place of generating valid values.
 - An EventStore implementation does not run the shared conformance suite.
 
 ### 6. Build and conventions

@@ -10,7 +10,8 @@ context: |
   The core module eventing-core (modules/core/) is pure: no I/O, no effect
   system, and no third-party runtime dependency. Kyo is the effect library of
   the imperative shell: EventStore adapters, subscriptions, projections and
-  runners. Kyo stays out of the pure core.
+  runners. Kyo stays out of the pure core, except the kyo-data value types
+  when the Owner decision in PORTING.md allows them.
   Use a functional core with an imperative shell for I/O, immutable public
   values, strict Domain Modeling Made Functional (no primitive obsession; parse,
   do not validate; smart constructors; typed errors), and explicit Clock,

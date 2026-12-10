@@ -31,7 +31,8 @@ repository.
 ## 2. Effects with Kyo (imperative shell)
 
 Kyo is the effect library of the shell: EventStore adapters, subscriptions, projections, runners
-and test harnesses. The core does not import `kyo`.
+and test harnesses. The core does not import `kyo`, except the `kyo-data` value types when the
+Owner decision in [PORTING.md](PORTING.md#open-owner-decisions) allows them.
 
 - Give each effectful operation a precise effect row: `A < (Async & Abort[StoreError])`, not a
   wide row and not `Throwable`. The row is part of the public API.
@@ -146,13 +147,21 @@ checks them first.
 
 ## 6. Testing: unit, property laws, acceptance and conformance
 
+- **Framework:** Use [`kyo-test`](https://github.com/getkyo/kyo/tree/v1.0.0-RC7/kyo-test) for every
+  suite (Owner decision, 2026-12-10). Extend `Test[S]` for unit, acceptance and conformance suites,
+  and `PropertyTest[S]` for property laws. Do not add MUnit, ScalaTest, ScalaCheck or another test
+  framework. `kyo-test` runs a Kyo computation as a test body, so a test of the shell needs no
+  `.eval` and no unsafe call.
 - **Unit and smart constructor tests:** Keep focused unit and regression tests beside each module
   in `src/test/scala`. Test each rule of a smart constructor with values on each side of the limit.
 - **Assertions:** Assert on whole values where practical, so one failure shows the full difference.
   Do not weaken an assertion to make a test pass.
 - **Property laws (`*Laws` suites):** State algebraic laws for Deciders, Views, Reactors, codecs,
-  upcasters and parsers. Generate valid domain inputs by construction, keep shrinking inside the
-  valid domain, and set explicit seeds and sizes so a failure is reproducible.
+  upcasters and parsers with `PropertyTest` and `forAll`. Generate valid domain inputs by
+  construction with `Gen` (`map`, `flatMap`, `Gen.derive`), not with `Gen.filter` on a narrow rule,
+  so shrinking stays inside the valid domain. Keep the default fixed seed (`randomize = false`), and
+  set `numSamples` when the default (100) is not correct for the law. To replay a failure, use
+  `forAllSeeded` with the seed from the failure report.
 - **Acceptance (`*Acceptance` suites):** Exercise public APIs and describe observable behavior.
   Keep scenario state local to each test.
 - **EventStore conformance:** One shared contract suite covers append order, `ExpectedVersion`
@@ -160,11 +169,15 @@ checks them first.
   and error semantics. Every `EventStore` implementation MUST pass the same suite. Keep the scenarios
   in step with the source conformance suite (see [PORTING.md](PORTING.md)).
 - **Containers:** A suite that starts a container (for example PostgreSQL) states that it needs a
-  Docker Engine. When Docker is not available, it reports an explicit skip; when
-  `EVENTING_REQUIRE_DOCKER=true` (as in CI), it fails.
+  Docker Engine. When Docker is not available, it cancels its leaves with `assume` (a skip, not a
+  pass); when `EVENTING_REQUIRE_DOCKER=true`, it fails. CI sets this variable in each job that runs a
+  container suite.
 - **Zero tests is a failure:** Never accept a module or test leg that ran zero tests as passing.
-- The test framework for each kind of suite (MUnit, ScalaCheck, `kyo-test`) is an Owner decision of
-  the first port change. Until then, use MUnit.
+  `kyo-test` fails a leaf that evaluated no assertion. It does not fail a run that found no leaves,
+  so check the test counts (see the test director).
+- **Build wiring:** Each module with tests gets `kyoTestSettings` in `build.sbt`. The
+  `sbt-kyo-test` plugin is built for sbt 1, so the build adds the `kyo-test-runner` dependency and
+  the `kyo.test.runner.SbtFramework` framework by hand.
 
 ## 7. Standards enforcement
 

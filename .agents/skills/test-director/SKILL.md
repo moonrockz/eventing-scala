@@ -30,8 +30,13 @@ design (unit, laws, acceptance, conformance) are in section 6 of
 
 1. Never weaken an assertion, skip a test, or mark a test as ignored to get a pass.
 2. Never accept a compiler warning: the build uses `-Werror`. Do not add `@nowarn` to get a pass.
-3. A module or test leg that ran zero tests is a failure. Read the sbt summary line
-   (`passed: total N`), and check that `N > 0` for each module that has tests.
+3. A module or test leg that ran zero tests is a failure. The sbt summary line
+   (`passed: total N`) is not proof: sbt counts a suite as passed when a filter selected none of
+   its leaves. Read the `kyo-test` line of each module
+   (`kyo-test: N tests, P passed, F failed, ...`) and check that `N > 0`. `0 tests` with a green
+   build is the sign of a wrong filter or a missing framework in `build.sbt`. sbt 2 `test` reuses
+   cached results (`cached N` in the summary) and then prints no `kyo-test` line. `mise run test`
+   uses `sbt testFull`, which runs every test.
 4. A flaky test is a bug. File a bead and correct the cause. Do not run it again until it passes.
 5. Tests are isolated: no shared mutable state between tests, no fixed ports, no files outside a
    temporary folder, and no dependency on test order.
@@ -41,8 +46,9 @@ design (unit, laws, acceptance, conformance) are in section 6 of
 
 ## Strict gate (pre-push and pre-pull-request)
 
-1. `mise run check`: `lint` (`scalafmt` checks, yamllint), `validate` (OpenSpec strict),
-   `build` (`sbt Test/compile`) and `test` (`sbt test`).
+1. `mise run check`: `sbt shutdown` (so a new sbt server loads the current build, as in CI),
+   `lint` (`scalafmt` checks, yamllint), `validate` (OpenSpec strict), `build`
+   (`sbt Test/compile`) and `test` (`sbt testFull`).
 2. When a module cross-builds, its tests run for each of its targets.
 3. For an EventStore adapter, the shared conformance suite runs against it.
 4. When a change touches a container suite and Docker is available, run it with
@@ -54,11 +60,12 @@ sbt 2 reads all its arguments as one command, so join commands with `;` in one a
 
 | Purpose | Command |
 | --- | --- |
-| All tests | `sbt test` |
+| All tests, no cached results | `sbt testFull` |
+| All tests, cached results where the inputs did not change | `sbt test` |
 | One module | `sbt "core/test"` |
-| One suite | `sbt "core/testOnly moonrockz.eventing.EventingSuite"` |
-| One test by name (MUnit) | `sbt "core/testOnly moonrockz.eventing.EventingSuite -- *name*"` |
-| Watch one suite | `sbt "~core/testOnly moonrockz.eventing.EventingSuite"` |
+| One suite | `sbt "core/testOnly moonrockz.eventing.EventingTest"` |
+| Leaves by path (`kyo-test` glob on the dot-joined path: `*` in one segment, `**` across segments) | `sbt "core/testOnly moonrockz.eventing.EventingTest -- --filter=**repository"` |
+| Watch one suite | `sbt "~core/testOnly moonrockz.eventing.EventingTest"` |
 | Compile with tests | `sbt Test/compile` |
 
 ## Report
