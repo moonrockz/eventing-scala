@@ -156,3 +156,11 @@ end EventingTest
 | `pub(open) trait` | `trait` |
 | `ReadOnlyArray[T]` | `Vector[T]`, `List[T]` or `Chunk[T]` |
 | `snake_case` names | `camelCase` names (see [CONTEXT.md](../../../CONTEXT.md)) |
+| `raise` in a pure function | Return `Either[E, A]` or `Result[E, A]`; no `throw` |
+| `let mut`, `for` and `while` loops that change state | `foldLeft`, `map`, `collect` or `@tailrec` recursion |
+| `mut` struct fields, `Array[T]` that changes | A new immutable value from a transition function; `Chunk[T]` |
+| `abort` or `panic` on a programming error | `assert` or `require` only for a programming error; a typed error for an input |
+| `pub(open) trait` with methods for a type (codec, ordering) | A type class: `trait EventCodec[E]` with `given` instances and `using` |
+
+The port is functional Scala, not a line-by-line copy of the MoonBit code. See the Functional Scala
+rules in section 1 of [CODING_STANDARDS.md](../../../CODING_STANDARDS.md).

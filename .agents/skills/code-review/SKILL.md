@@ -52,8 +52,22 @@ use `.agents/skills/adversarial-review/SKILL.md` instead.
 - A resource is not acquired and released with `Scope`.
 - Time or identifiers come from a global source in place of `Clock` / `IdGenerator`.
 
-### 3. Immutability and null
+### 3. Functional Scala, immutability and null
 
+- A core function has a side effect (logs, prints, reads or writes outside state), or returns
+  `Unit`.
+- A function is partial: `.head`, `.last`, `.tail`, `.reduce` or `.max` on a collection that can be
+  empty, `.get` on `Option` / `Maybe` / `Either` / `Try`, `apply` on a key or an index that can be
+  absent, or `asInstanceOf`.
+- The core uses `throw`, `try`, `catch` or `Try`, in place of `Either` or `Result` with a closed
+  error type.
+- Behavior changes through implementation inheritance (`abstract class`, an overridden `trait`
+  method), in place of data plus functions, a port trait or a type class.
+- An instance is found at runtime by class, `ClassTag` or reflection, in place of a `given` type
+  class instance.
+- The core uses `while`, `var` or `return`, or local mutation has no comment with a measured
+  performance reason.
+- A combinator or a type class instance has no law in a `*Laws` suite.
 - A public API exposes an `Array`, a mutable collection or a `var`, or a mutable alias escapes.
 - Code uses `null`, or a `null` from a Java API passes the boundary.
 

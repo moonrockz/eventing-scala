@@ -27,8 +27,43 @@ repository.
   Owner decision, 2026-12-10). It does not use the effects of `kyo-prelude` or `kyo-core`. An
   accepted OpenSpec change can allow another dependency, and must state the reason. A change that
   adds a runtime dependency to `eventing-core` without that is a defect.
-- Local mutation inside a function is allowed for performance. Keep it encapsulated: no mutable
-  alias escapes, and the observable behavior stays pure.
+- Local mutation inside a function is allowed only for a measured performance need. Give the reason
+  in a comment. Keep it encapsulated: no mutable alias escapes, and the observable behavior stays
+  pure.
+
+### Functional Scala
+
+Write functional Scala in the core and in the shell (Owner request, 2026-12-10). A port of
+MoonBit code that uses mutation, loops or `raise` becomes immutable values, folds and typed errors
+(see the port notes in the scala-kyo-guide skill). The code review checks these rules.
+
+- **Referential transparency.** A function gives the same result for the same inputs. A core
+  function has no side effect: it does not log, print, or read or write state outside its
+  arguments. You can replace a call with its result and the behavior does not change. In the shell,
+  a side effect is a Kyo effect in the effect row, not a hidden action.
+- **Total functions.** A function returns a value for each input of its type. Do not use partial
+  operations: `.head`, `.last`, `.tail`, `.reduce` or `.max` on a collection that can be empty;
+  `.get` on `Option`, `Maybe`, `Either` or `Try`; `apply` on a `Map` or an index that can be
+  absent; `asInstanceOf`. Use `headOption`, `Maybe`, `fold`, `getOrElse` or a pattern match. When an
+  input can be incorrect, make the input type narrower (section 3) or return a typed error.
+- **Errors are values.** The core returns `Either[E, A]` or `Result[E, A]` with a closed error type.
+  It does not use `throw`, `try`, `catch` or `Try`. The shell uses `Abort[E]` (section 2).
+- **Data and functions are separate.** Model data as `enum` and `final case class` values. Put
+  operations in companion objects, `extension` methods and pure functions. Do not use
+  implementation inheritance (an `abstract class`, or a `trait` method that a subclass overrides) to
+  change behavior. A `trait` is a port (open-closed, section 3) or a type class.
+- **Type classes.** When a capability depends on a type, for example the codec of an event type,
+  make it a type class (`trait EventCodec[E]`) with `given` instances, and ask for it with `using`.
+  Do not find an instance at runtime by class, `ClassTag` or reflection.
+- **Behavior is a value.** A Decider, a View and a Reactor are immutable values that hold pure
+  functions (for example `decide`, `evolve` and the initial state). Combinators compose them and
+  return new values. Each combinator and each type class instance has laws in a `*Laws` suite
+  (section 6).
+- **Folds, not loops.** Compute a result with `foldLeft`, `map`, `flatMap`, `collect` or tail
+  recursion (`@tailrec`). Do not use `while`, `var` or `return` in the core, except for the local
+  mutation above.
+- **No `Unit` in the core.** A core function that returns `Unit` can only do a side effect, so the
+  core has none. A core function returns a value.
 
 ## 2. Effects with Kyo (imperative shell)
 
