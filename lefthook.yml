@@ -1,0 +1,20 @@
+# Git hooks for moonrockz/eventing-scala. Install them with `mise run hooks:install`.
+# Every check is a mise task, so the hooks run the same commands as CI.
+
+pre-commit:
+  commands:
+    format-check:
+      glob: "*.{scala,sbt}"
+      run: mise run lint:scala
+    yaml-lint:
+      glob: "*.{yml,yaml}"
+      run: mise run lint:yaml
+
+pre-push:
+  commands:
+    lint:
+      run: mise run lint
+    validate:
+      run: mise run validate
+    test:
+      run: mise run test

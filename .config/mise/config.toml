@@ -1,0 +1,151 @@
+# Mise configuration for moonrockz/eventing-scala.
+#
+# Tools are pinned here, so every machine and CI use the same versions.
+# Each check and each build is one task here, so the git hooks, CI and agents run the same commands.
+# Local overrides go in .config/mise/config.local.toml (gitignored).
+
+[tools]
+# The JDK. sbt and the Scala compiler run on it. CI uses the same pin.
+java = "temurin-25.0.5+8.0.LTS"
+
+# The sbt launcher. project/build.properties sets the sbt version of the build (2.1.2).
+sbt = "2.1.2"
+
+# Node.js runs OpenSpec.
+node = "24.14.1"
+
+# Spec-driven change proposals under openspec/ (moonrockz-design schema).
+# The same version as moonrockz/mission-control.
+"npm:@fission-ai/openspec" = "2.3.0"
+
+# YAML lint, pinned so lint results do not change between machines.
+yamllint = "1.38.0"
+
+# Git hooks manager; the hooks are in lefthook.yml.
+lefthook = "2.2.4"
+
+# Changelog generator for release notes.
+"aqua:orhun/git-cliff" = "2.14.2"
+
+# Mission Control: the `mission-control` command (the app, projects and knowledge checks).
+# The tools CLI below comes from the same GitHub repository, so it uses an alias: mise allows one
+# entry for each backend key, and a second entry on the same key hides this command.
+[tools."github:moonrockz/mission-control"]
+version = "0.13.0"
+
+# Mission Control repository tools (`mission-control-tools`): OpenSpec schema checks and, from a
+# release after 0.1.4, the factory situation ledger. The tools CLI has its own releases
+# (tools-vX.Y.Z). Renovate does not read aliases, so move this version by hand. See
+# https://github.com/moonrockz/mission-control/blob/main/apps/tools/README.md
+[tool_alias]
+mission-control-tools = "github:moonrockz/mission-control"
+
+[tools.mission-control-tools]
+version = "0.1.4"
+version_prefix = "tools-v"
+
+[tools.mission-control-tools.platforms]
+linux-x64 = { asset_pattern = "mission-control-tools-linux-x64.tar.gz" }
+linux-arm64 = { asset_pattern = "mission-control-tools-linux-arm64.tar.gz" }
+macos-arm64 = { asset_pattern = "mission-control-tools-darwin-arm64.tar.gz" }
+macos-x64 = { asset_pattern = "mission-control-tools-darwin-x64.tar.gz" }
+windows-x64 = { asset_pattern = "mission-control-tools-windows-x64.zip" }
+# No Windows arm64 build; Windows on Arm runs the x64 build under emulation.
+windows-arm64 = { asset_pattern = "mission-control-tools-windows-x64.zip" }
+
+[settings]
+experimental = true
+
+# ---------------------------------------------------------------------------
+# Tasks. Keep each task one command or a short list of commands.
+# sbt 2 reads all its arguments as one command, so join sbt commands with "; " in one argument.
+# Put logic that needs more than that into Scala (an sbt task or a Scala CLI script), not into shell.
+# ---------------------------------------------------------------------------
+
+[tasks.format]
+description = "Format the Scala sources and the sbt build"
+run = 'sbt "scalafmtAll; scalafmtSbt"'
+
+[tasks."lint:scala"]
+description = "Check the format of the Scala sources and the sbt build"
+run = 'sbt "scalafmtCheckAll; scalafmtSbtCheck"'
+
+[tasks."lint:yaml"]
+description = "Lint the YAML files"
+run = "yamllint --strict ."
+
+[tasks.lint]
+description = "Run every lint check"
+depends = ["lint:scala", "lint:yaml"]
+
+[tasks."openspec:validate"]
+description = "Validate the moonrockz-design schema and all OpenSpec specs and changes in strict mode"
+run = [
+  "openspec schema validate moonrockz-design",
+  "openspec validate --all --strict --no-interactive",
+]
+
+[tasks."openspec:setup"]
+description = "Check the moonrockz-design schema and regenerate the core OpenSpec agent skills"
+# A temporary configuration folder keeps the global OpenSpec settings of the user out of the result.
+# Exception to the "no logic in shell" rule of CODING_STANDARDS.md section 5: this task needs Bash
+# (Git Bash on Windows) until Mission Control ships an `openspec setup` for moonrockz-design.
+# Then call that command and remove this script.
+shell = "bash -c"
+run = """
+set -euo pipefail
+home="$(mktemp -d)"
+trap 'rm -rf "$home"' EXIT
+mkdir -p "$home/openspec"
+printf '%s' '{"profile":"core","delivery":"skills","telemetry":{"noticeSeen":true}}' > "$home/openspec/config.json"
+export XDG_CONFIG_HOME="$home" OPENSPEC_TELEMETRY=0
+openspec schema validate moonrockz-design
+openspec init --scope project --tools agents,claude,codex,cursor --profile core --no-animation
+"""
+
+[tasks.validate]
+description = "Validate the OpenSpec schema, specs and changes"
+depends = ["openspec:validate"]
+
+[tasks.build]
+description = "Compile every module for the JVM, Scala.js and Scala Native, with the test sources"
+run = "sbt Test/compile"
+
+# sbt 2 `test` reuses cached results and then prints no kyo-test counts. `testFull` runs every test.
+# Each module is a cross project: the root project aggregates its JVM, JS and Native projects.
+# A new cross project adds its project of each target to the task of that target.
+
+[tasks.test]
+description = "Run every test suite on the JVM, Scala.js and Scala Native"
+run = "sbt testFull"
+
+[tasks."test:jvm"]
+description = "Run every test suite on the JVM"
+run = 'sbt "coreJVM/testFull"'
+
+[tasks."test:js"]
+description = "Run every test suite on Scala.js (needs Node.js)"
+run = 'sbt "coreJS/testFull"'
+
+[tasks."test:native"]
+description = "Run every test suite on Scala Native (needs clang)"
+run = 'sbt "coreNative/testFull"'
+
+[tasks.check]
+description = "The Strict gate: lint, validate, build and test"
+# The first step stops a running sbt server. A server that holds an old build can pass a check
+# that a new server (as in CI) fails.
+run = [
+  "sbt shutdown",
+  "mise run lint",
+  "mise run validate",
+  "mise run build",
+  "mise run test",
+]
+
+[tasks."hooks:install"]
+description = "Install the git hooks of lefthook.yml"
+run = "lefthook install"
+
+# The factory ledger tasks (factory, factory:brief, factory:summary) come with the first
+# mission-control-tools release that has the `factory` command group. tools-v0.1.4 does not have it.

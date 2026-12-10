@@ -1,0 +1,3 @@
+* text=auto eol=lf
+# Released by Mission Control and compared byte for byte.
+openspec/schemas/** text eol=lf

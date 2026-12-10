@@ -1,0 +1,24 @@
+---
+extends: default
+
+ignore:
+  - target/
+  - project/target/
+  - project/project/
+  - node_modules/
+  - .git/
+  - .dev/  # gitignored scratch area
+  - .beads/  # bd rewrites config.yaml with its own indentation
+  - openspec/schemas/  # released by Mission Control; do not edit
+
+rules:
+  line-length:
+    max: 120
+    level: warning
+  indentation:
+    spaces: 2
+  comments:
+    min-spaces-from-content: 1
+  document-start: disable
+  truthy:
+    allowed-values: ['true', 'false', 'yes', 'no', 'on', 'off']
