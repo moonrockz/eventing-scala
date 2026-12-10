@@ -1,4 +1,4 @@
-ThisBuild / organization := "io.github.moonrockz"
+ThisBuild / organization := "io.github.moonrockz.eventing"
 ThisBuild / scalaVersion := "3.9.0"
 ThisBuild / versionScheme := Some("early-semver")
 ThisBuild / licenses := Seq(License.Apache2)
