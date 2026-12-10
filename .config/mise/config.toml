@@ -108,13 +108,28 @@ description = "Validate the OpenSpec schema, specs and changes"
 depends = ["openspec:validate"]
 
 [tasks.build]
-description = "Compile every module, with the test sources"
+description = "Compile every module for the JVM, Scala.js and Scala Native, with the test sources"
 run = "sbt Test/compile"
 
-[tasks.test]
-description = "Run every test suite"
 # sbt 2 `test` reuses cached results and then prints no kyo-test counts. `testFull` runs every test.
+# Each module is a cross project: the root project aggregates its JVM, JS and Native projects.
+# A new cross project adds its project of each target to the task of that target.
+
+[tasks.test]
+description = "Run every test suite on the JVM, Scala.js and Scala Native"
 run = "sbt testFull"
+
+[tasks."test:jvm"]
+description = "Run every test suite on the JVM"
+run = 'sbt "coreJVM/testFull"'
+
+[tasks."test:js"]
+description = "Run every test suite on Scala.js (needs Node.js)"
+run = 'sbt "coreJS/testFull"'
+
+[tasks."test:native"]
+description = "Run every test suite on Scala Native (needs clang)"
+run = 'sbt "coreNative/testFull"'
 
 [tasks.check]
 description = "The Strict gate: lint, validate, build and test"

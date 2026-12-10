@@ -31,10 +31,10 @@ Status values: `not started`, `in progress` (an OpenSpec change exists), `ported
 `openspec/specs/`, all source requirements mapped), `partial` (archived with recorded gaps),
 `out of scope` (an Owner decision with a reason).
 
-The wave of each capability is a proposal. The owner approves the wave plan of the campaign, and
-the epic bead of the campaign records it.
+The owner approved this wave plan on 2026-12-10. The epic bead of the campaign records it. A
+change to the plan needs a new approval.
 
-| Source capability | Source requirements | Target module | Proposed wave | Status |
+| Source capability | Source requirements | Target module | Wave | Status |
 | --- | --- | --- | --- | --- |
 | `event-primitives` | 7 | `eventing-core` | A | not started |
 | `decider-view-reactor` | 6 | `eventing-core` | A | not started |
@@ -71,8 +71,6 @@ Record each answer here and in the epic bead of the campaign before the change t
 
 | Decision | Needed before | Options |
 | --- | --- | --- |
-| Targets: JVM only, or also Scala.js and Scala Native | Wave A | Kyo supports JVM, JS, Native and WASM. IndexedDB needs Scala.js |
-| May `eventing-core` depend on `kyo-data` (`Maybe`, `Result`, `Chunk`) | Wave A | Zero dependencies (as in the source), or `kyo-data` only |
 | Adapter drivers: `kyo-sql-sqlite` and `kyo-sql-postgres`, or JDBC | Wave D | `kyo-sql` drivers speak the wire protocol with no JDBC |
 | IndexedDB, the TypeScript SDK and its bridges, and the documentation site | Their wave | Port, replace with a Scala equivalent, or mark `out of scope` |
 
@@ -81,6 +79,9 @@ Record each answer here and in the epic bead of the campaign before the change t
 | Decision | Answer | Date |
 | --- | --- | --- |
 | Test framework | `kyo-test` for every suite (`Test` and `PropertyTest`), no other framework. See section 6 of [CODING_STANDARDS.md](CODING_STANDARDS.md) | 2026-12-10 |
+| Targets | JVM, Scala.js and Scala Native. Each module is a cross project and tests on the three targets. See section 4 of [CODING_STANDARDS.md](CODING_STANDARDS.md) | 2026-12-10 |
+| `kyo-data` in `eventing-core` | Yes: `eventing-core` can use the `kyo-data` value types (`Maybe`, `Result`, `Chunk`), and no Kyo effect. See section 1 of [CODING_STANDARDS.md](CODING_STANDARDS.md) | 2026-12-10 |
+| Campaign flow | Yes. The port uses the campaign flow of [SOFTWARE_FACTORY.md](SOFTWARE_FACTORY.md#campaign-flow), with the wave plan in the capability map (A to D). The epic bead of the campaign records it | 2026-12-10 |
 
 ## Parity rules
 

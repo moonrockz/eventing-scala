@@ -40,8 +40,12 @@ use `.agents/skills/adversarial-review/SKILL.md` instead.
 
 ### 2. Core purity and effects
 
-- `eventing-core` imports `kyo`, does I/O, reads a clock, random values or the environment, or gets a
-  runtime dependency that no accepted OpenSpec change allows.
+- `eventing-core` uses a Kyo effect or the effect row `A < S` (only the `kyo-data` value types are
+  permitted), does I/O, reads a clock, random values or the environment, or gets a runtime
+  dependency other than `kyo-data` that no accepted OpenSpec change allows.
+- A module is not a cross project for the JVM, Scala.js and Scala Native, or uses a JVM-only API
+  (for example `java.io.File`, `java.time.Instant.now`, threads) in shared code, with no recorded
+  reason. A new cross project is not in the `test:jvm`, `test:js` and `test:native` tasks.
 - An effect row is wider than the operation needs, or uses `Abort[Throwable]` / `Abort[String]` for
   a domain failure.
 - Library code calls `.eval`, `Sync.Unsafe.*` or `AllowUnsafe` without the required comment.

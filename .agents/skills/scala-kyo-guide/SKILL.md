@@ -94,8 +94,26 @@ trait EventStore:
 - `KyoApp` is the entry point of an application: `object Main extends KyoApp: run { ... }`.
 - Kyo value types (`Instant`, `Duration`, `Maybe`, `Result`) are opaque or strict. You cannot compare
   them with `null` or with an unrelated type. Use their own methods.
-- `Maybe`, `Result` and `Chunk` are in `kyo-data`, which works without the effect system. Whether
-  `eventing-core` can use them is an open Owner decision in [PORTING.md](../../../PORTING.md).
+- `Maybe`, `Result` and `Chunk` are in `kyo-data`, which works without the effect system.
+  `eventing-core` uses them (Owner decision): `Maybe` for an optional value, `Result[E, A]` or
+  `Either[E, A]` for a parse, and `Chunk` for an immutable sequence. The core uses no effect.
+
+## Cross-building (JVM, Scala.js, Scala Native)
+
+- Each module is a `crossProject(JVMPlatform, JSPlatform, NativePlatform)` with
+  `CrossType.Pure`. Its sbt projects are `<name>JVM`, `<name>JS` and `<name>Native` (for example
+  `coreJS/testFull`).
+- In sbt 2, `%%` adds the platform suffix (`_sjs1`, `_native0.5`) from the `platform` setting.
+  There is no `%%%`.
+- The Scala.js and Scala Native plugins in `project/plugins.sbt` must not be older than those of
+  the pinned Kyo release, because an older linker cannot link the Kyo artifacts.
+- Shared code cannot use JVM-only APIs: `java.io.File`, `java.nio.file`, threads,
+  `java.time.Instant.now`, reflection. Use Kyo (`Clock`, `Path` from `kyo-system`) in the shell.
+- The Scala Native link needs a large heap. `.jvmopts` gives sbt `-Xmx4G`. A link with less heap
+  fails with `OutOfMemoryError` and can stop the sbt server.
+- When an sbt server stops answering (`sbt server did not answer the handshake`), stop it
+  (`sbt shutdown`, or end the `java` process of the server in this folder), then run again. To see
+  the full error of a crash, run in the foreground: `sbt --server --batch "<command>; exit"`.
 
 ## Tests with kyo-test
 

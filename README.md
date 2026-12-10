@@ -25,7 +25,7 @@ issues, shared skills and review agents, mise tasks, git hooks and one CI gate (
 
 | Path | Module | Purpose |
 | --- | --- | --- |
-| `modules/core` | `eventing-core` | The pure core: no I/O, no effects, no runtime dependency |
+| `modules/core` | `eventing-core` | The pure core: no I/O, no effects; only `kyo-data`. JVM, Scala.js and Scala Native |
 | `openspec/` | | Requirements, change proposals and the `moonrockz-design` schema |
 | `.agents/skills/` | | Canonical agent skills (`.claude/skills/` links to them) |
 | `.config/mise/config.toml` | | Pinned tools and every task |
@@ -33,7 +33,8 @@ issues, shared skills and review agents, mise tasks, git hooks and one CI gate (
 ## Setup
 
 Install [mise](https://mise.jdx.dev/). It installs every other tool: Temurin JDK 25, sbt, Node.js,
-OpenSpec, the Mission Control CLIs, lefthook and yamllint.
+OpenSpec, the Mission Control CLIs, lefthook and yamllint. The Scala Native tests also need clang
+(Xcode Command Line Tools on macOS, the `clang` package on Linux).
 
 ```shell
 git clone https://github.com/moonrockz/eventing-scala.git

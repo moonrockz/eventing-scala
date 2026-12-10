@@ -7,11 +7,12 @@ context: |
   revision and gives the port method. A ported capability keeps the
   requirements of its source capability unless the change states each
   difference and the reason for it.
-  The core module eventing-core (modules/core/) is pure: no I/O, no effect
-  system, and no third-party runtime dependency. Kyo is the effect library of
-  the imperative shell: EventStore adapters, subscriptions, projections and
-  runners. Kyo stays out of the pure core, except the kyo-data value types
-  when the Owner decision in PORTING.md allows them.
+  Each module is a cross project that builds and tests on the JVM, Scala.js
+  and Scala Native. A module that only one target can run states why.
+  The core module eventing-core (modules/core/) is pure: no I/O and no effect
+  system. Its only runtime dependency is kyo-data (Maybe, Result, Chunk).
+  Kyo effects are for the imperative shell: EventStore adapters,
+  subscriptions, projections and runners. Tests use kyo-test.
   Use a functional core with an imperative shell for I/O, immutable public
   values, strict Domain Modeling Made Functional (no primitive obsession; parse,
   do not validate; smart constructors; typed errors), and explicit Clock,
@@ -24,9 +25,10 @@ rules:
   proposal:
     - State what is out of scope.
     - >-
-      Name each sbt module that the change affects and confirm whether
-      eventing-core stays free of I/O, effects and third-party runtime
-      dependencies.
+      Name each sbt module that the change affects, confirm that eventing-core
+      stays free of I/O, effects and runtime dependencies other than
+      kyo-data, and name the targets (JVM, Scala.js, Scala Native) of each
+      module.
     - >-
       For a ported capability, name the source capability in
       moonrockz/eventing (openspec/specs/<capability>) and the pinned source

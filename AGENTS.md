@@ -57,7 +57,10 @@ Every non-trivial feature, public API change or ported capability moves through 
 - `mise` pins every tool in [.config/mise/config.toml](.config/mise/config.toml): Temurin JDK 25, the
   sbt launcher, Node.js, OpenSpec 2.3.0, `mission-control-tools`, lefthook, yamllint and git-cliff.
   `project/build.properties` sets the sbt version of the build. Run `mise trust` and `mise install`
-  once.
+  once. The Scala Native tests also need clang.
+- Each module is a cross project for the JVM, Scala.js and Scala Native, and tests use `kyo-test`.
+  `mise run test` runs the tests on the three targets; `test:jvm`, `test:js` and `test:native` run
+  one target.
 - Each check and each build is one mise task in `.config/mise/config.toml`. Run `mise tasks` for the
   list. The git hooks and CI call the same tasks.
 - sbt 2 reads all its command-line arguments as one command. Join sbt commands with `;` in one

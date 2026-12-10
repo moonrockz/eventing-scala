@@ -16,8 +16,8 @@ design (unit, laws, acceptance, conformance) are in section 6 of
 | Mode | Activation | Scope | Commands |
 | --- | --- | --- | --- |
 | **`Strict`** | **Default**, always active unless the user opts out | Every module and every target that a module builds for: lint, validate, build, test | `mise run check` |
-| **`Focused`** | **Opt-in**, on an explicit user signal that names a capability | Full unit, law and acceptance rigor for the modules of that capability | `sbt "<module>/testOnly *"`, `mise run lint`, `mise run openspec:validate` |
-| **`Rapid Prototyping`** | **Opt-in**, on an explicit user signal | One thin slice, one module, filtered tests | `sbt "~<module>/testOnly <Suite> -- *<name>*"` |
+| **`Focused`** | **Opt-in**, on an explicit user signal that names a capability | Full unit, law and acceptance rigor for the modules of that capability, on the three targets | `sbt "<module>JVM/testFull; <module>JS/testFull; <module>Native/testFull"`, `mise run lint`, `mise run openspec:validate` |
+| **`Rapid Prototyping`** | **Opt-in**, on an explicit user signal | One thin slice, one module, one target (usually the JVM), filtered tests | `sbt "~<module>JVM/testOnly <Suite> -- --filter=**<name>*"` |
 
 - Never move from `Strict` to another mode without an explicit user signal.
 - Every task in `Focused` or `Rapid Prototyping` MUST graduate to `Strict` before a push to a pull
@@ -49,7 +49,9 @@ design (unit, laws, acceptance, conformance) are in section 6 of
 1. `mise run check`: `sbt shutdown` (so a new sbt server loads the current build, as in CI),
    `lint` (`scalafmt` checks, yamllint), `validate` (OpenSpec strict), `build`
    (`sbt Test/compile`) and `test` (`sbt testFull`).
-2. When a module cross-builds, its tests run for each of its targets.
+2. The tests run on each target: JVM, Scala.js and Scala Native. `mise run test` runs all three;
+   CI runs one job for each (`mise run test:jvm`, `test:js`, `test:native`). Check the `kyo-test`
+   count line of each target. A target that ran zero tests is a failure.
 3. For an EventStore adapter, the shared conformance suite runs against it.
 4. When a change touches a container suite and Docker is available, run it with
    `EVENTING_REQUIRE_DOCKER=true`.
@@ -62,10 +64,10 @@ sbt 2 reads all its arguments as one command, so join commands with `;` in one a
 | --- | --- |
 | All tests, no cached results | `sbt testFull` |
 | All tests, cached results where the inputs did not change | `sbt test` |
-| One module | `sbt "core/test"` |
-| One suite | `sbt "core/testOnly moonrockz.eventing.EventingTest"` |
-| Leaves by path (`kyo-test` glob on the dot-joined path: `*` in one segment, `**` across segments) | `sbt "core/testOnly moonrockz.eventing.EventingTest -- --filter=**repository"` |
-| Watch one suite | `sbt "~core/testOnly moonrockz.eventing.EventingTest"` |
+| One module on one target | `sbt "coreJVM/testFull"` (or `coreJS`, `coreNative`) |
+| One suite | `sbt "coreJVM/testOnly moonrockz.eventing.EventingTest"` |
+| Leaves by path (`kyo-test` glob on the dot-joined path: `*` in one segment, `**` across segments) | `sbt "coreJVM/testOnly moonrockz.eventing.EventingTest -- --filter=**repository"` |
+| Watch one suite | `sbt "~coreJVM/testOnly moonrockz.eventing.EventingTest"` |
 | Compile with tests | `sbt Test/compile` |
 
 ## Report

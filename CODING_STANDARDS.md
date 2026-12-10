@@ -22,17 +22,19 @@ repository.
 - Pass all dependencies and inputs explicitly, including `Clock`, `IdGenerator`, randomness and
   configuration. Domain code must never read hidden global or process state.
 - Return values, domain events or command lists from the core for the shell to persist or execute.
-- The pure core module `eventing-core` (`modules/core`) has no I/O, no effect system and no
-  third-party runtime dependency. An accepted OpenSpec change can allow one, and must state the
-  reason. A change that adds a runtime dependency to `eventing-core` without that is a defect.
+- The pure core module `eventing-core` (`modules/core`) has no I/O and no effect system. Its only
+  permitted runtime dependency is `kyo-data` (`Maybe`, `Result`, `Chunk` and the other value types;
+  Owner decision, 2026-12-10). It does not use the effects of `kyo-prelude` or `kyo-core`. An
+  accepted OpenSpec change can allow another dependency, and must state the reason. A change that
+  adds a runtime dependency to `eventing-core` without that is a defect.
 - Local mutation inside a function is allowed for performance. Keep it encapsulated: no mutable
   alias escapes, and the observable behavior stays pure.
 
 ## 2. Effects with Kyo (imperative shell)
 
 Kyo is the effect library of the shell: EventStore adapters, subscriptions, projections, runners
-and test harnesses. The core does not import `kyo`, except the `kyo-data` value types when the
-Owner decision in [PORTING.md](PORTING.md#open-owner-decisions) allows them.
+and test harnesses. The core uses only the `kyo-data` value types (section 1), not the effect row
+`A < S` and not an effect.
 
 - Give each effectful operation a precise effect row: `A < (Async & Abort[StoreError])`, not a
   wide row and not `Throwable`. The row is part of the public API.
@@ -110,11 +112,11 @@ checks them first.
 
 ### Immutability and null
 
-- Public values are immutable through their whole value graph. Use immutable collections
-  (`scala.collection.immutable` or Kyo `Chunk` in the shell). Never expose an `Array`, a mutable
-  collection or a `var`.
-- Do not use `null`. Use `Option` (core) or Kyo `Maybe` (shell). Convert a `null` from a Java API at
-  the boundary.
+- Public values are immutable through their whole value graph. Use Kyo `Chunk` or
+  `scala.collection.immutable` collections. Never expose an `Array`, a mutable collection or a
+  `var`.
+- Do not use `null`. Use Kyo `Maybe` for an optional value. Convert a `null` from a Java API at the
+  boundary.
 - Express state changes as transitions that return new values.
 
 ## 4. Modules and targets
@@ -123,9 +125,16 @@ checks them first.
   The root project only aggregates.
 - `eventing-core` is pure (section 1). Each storage adapter (in-memory, JSONL, SQLite, PostgreSQL,
   IndexedDB) is its own module, so a user adds only the adapters that they need.
-- The JVM is the first target. Scala.js and Scala Native cross-builds are an Owner decision of the
-  port, recorded in [PORTING.md](PORTING.md). When a module cross-builds, it builds and tests on
-  each of its targets in CI.
+- Each module is a cross project for the JVM, Scala.js and Scala Native (Owner decision,
+  2026-12-10), with `CrossType.Pure` (one source tree). It builds and tests on each of the three
+  targets locally (`mise run test`) and in CI (one job for each target). This is the Scala form of the
+  four-target rule of the source.
+- Put code that only one target can run (a driver, a file system, a browser API) in a module of its
+  own, with the targets that it supports, and say why in `build.sbt`. Put per-target code in
+  `jvm/`, `js/` or `native/` source folders only when the behavior is the same on each target.
+  Example: an IndexedDB adapter is Scala.js only.
+- When a module gets a new cross project, add its target projects to the `test:jvm`, `test:js` and
+  `test:native` tasks in `.config/mise/config.toml`.
 
 ## 5. Scala language and build conventions
 

@@ -32,16 +32,20 @@ jobs:
       - run: mise run validate
 
   test:
-    name: Build and test (JVM)
+    name: Test (${{ matrix.target }})
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [jvm, js, native]
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
-      - run: mise run build
-      - run: mise run test
+      # The Ubuntu runner has clang, which Scala Native needs to link.
+      - run: mise run test:${{ matrix.target }}
 
   ci-ok:
     name: ci-ok
