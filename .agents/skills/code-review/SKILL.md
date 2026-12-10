@@ -106,6 +106,8 @@ use `.agents/skills/adversarial-review/SKILL.md` instead.
 ### 6. Build and conventions
 
 - A `@nowarn`, a weaker compiler option or an unpinned version without a comment with the reason.
+- A Kyo dependency that is not added with `kyo("<module>")`, or a change that removes the JMH
+  exclusion while the pinned Kyo release still publishes JMH in `kyo-kernel`.
 - A feature of the "do not use" list of CODING_STANDARDS.md section 5 (implicit conversions,
   macros, higher-kinded type class hierarchies, tagless final, type-level computation for a domain
   rule, variance or bounds with no need, symbol operators) with no accepted OpenSpec change that
