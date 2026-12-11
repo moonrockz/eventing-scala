@@ -36,8 +36,16 @@ None.
 
 ### Modified Capabilities
 
-- `event-primitives`: `Payload.Json` carries `kyo.Structure.Value` from `kyo-schema` instead of a
-  custom `JsonValue` / `JsonNumber` ADT.
+- `event-primitives` (ported from `moonrockz/eventing` `openspec/specs/event-primitives` at pinned
+  revision `v0.5.0`, commit `1b9a565a75929469951b1a0e41ad7e5273023b37`; see `PORTING.md`):
+  `Payload.Json` carries `kyo.Structure.Value` from `kyo-schema` instead of a custom `JsonValue` /
+  `JsonNumber` ADT.
+
+## Out of Scope
+
+- Adding `EventStore` or Kyo effects to `eventing-core` (belongs to Wave B).
+- Adding automatic `Schema[E]` to `EventCodec[E]` derivation helpers (can be proposed separately if
+  needed).
 
 ## Tracking
 

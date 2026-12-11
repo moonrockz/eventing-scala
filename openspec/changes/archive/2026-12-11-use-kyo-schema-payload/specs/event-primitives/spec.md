@@ -1,10 +1,5 @@
 # Spec Delta
 
-## Purpose
-
-Updates `event-primitives` so `Payload.Json` carries `kyo.Structure.Value` from `kyo-schema`
-instead of a custom `JsonValue` / `JsonNumber` AST (Owner decision, 2026-12-11).
-
 ## MODIFIED Requirements
 
 ### Requirement: Typed event payloads
@@ -18,7 +13,7 @@ The system SHALL represent a serialized event payload as the sum type `Payload` 
 - **WHEN** a caller makes a `Payload.Json(value)` from a `kyo.Structure.Value` (null, boolean, integer, decimal, big number, string, sequence or record) and reads it back
 - **THEN** the payload gives the exact structured `Structure.Value`, and `kyo.Json` encodes and decodes it on the JVM, Scala.js and Scala Native
 
-#### Scenario: JSON numbers keep their exact text
+#### Scenario: JSON integers and big numbers keep exact precision
 - **WHEN** a caller stores exact integer or arbitrary-precision decimal values in `Payload.Json` using `Structure.Value.Integer` or `Structure.Value.BigNum` (for example `9007199254740992L` and `9007199254740993L`)
 - **THEN** the numeric values stay distinct without `Double` precision loss on the JVM, Scala.js and Scala Native
 

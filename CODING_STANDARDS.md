@@ -223,7 +223,7 @@ behavior.
 
 - Each module is an sbt project under `modules/<name>/`, with the artifact name `eventing-<name>`.
   The root project only aggregates.
-- `eventing-core` is pure (section 1). Each storage adapter (in-memory, JSONL, SQLite, PostgreSQL,
+- `eventing-core` holds the pure domain primitives and the Kyo-based core contracts (section 1). Each storage adapter (in-memory, JSONL, SQLite, PostgreSQL,
   IndexedDB) is its own module, so a user adds only the adapters that they need.
 - Each module is a cross project for the JVM, Scala.js and Scala Native (Owner decision,
   2026-12-10), with `CrossType.Pure` (one source tree). It builds and tests on each of the three

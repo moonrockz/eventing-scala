@@ -82,22 +82,22 @@ The system SHALL represent optimistic concurrency preconditions only as the sum 
 - **THEN** `Any` matches each stream state, `NoStream` matches only an absent stream, `StreamExists` matches each version of 1 or more, and `Exact(V)` matches only a stream that exists at version `V`
 
 ### Requirement: Typed event payloads
-The system SHALL represent a serialized event payload as the sum type `Payload` with the cases `Json` (a structured JSON value) and `Binary` (immutable bytes and a `ContentType`), and SHALL give the `PayloadKind` of each payload.
+The system SHALL represent a serialized event payload as the sum type `Payload` with the cases `Json` (an immutable `kyo.Structure.Value` from `kyo-schema`) and `Binary` (immutable bytes and a `ContentType`), and SHALL give the `PayloadKind` of each payload.
 
 #### Scenario: Binary payload always carries a validated ContentType
 - **WHEN** a caller makes a binary `Payload`
 - **THEN** the caller gives a parsed `ContentType`, so a binary payload with no type cannot be represented
 
 #### Scenario: JSON payload preserves structured JSON data
-- **WHEN** a caller makes a `Payload.Json(value)` and reads it back
-- **THEN** the payload gives the exact structured JSON value (null, boolean, number, string, array or object), with no parse of text
+- **WHEN** a caller makes a `Payload.Json(value)` from a `kyo.Structure.Value` (null, boolean, integer, decimal, big number, string, sequence or record) and reads it back
+- **THEN** the payload gives the exact structured `Structure.Value`, and `kyo.Json` encodes and decodes it on the JVM, Scala.js and Scala Native
 
-#### Scenario: JSON numbers keep their exact text
-- **WHEN** a caller makes a JSON number from valid JSON number text, for example `9007199254740993` or `1e9999999999999999999999999`
-- **THEN** the number keeps that exact text on the JVM, Scala.js and Scala Native, and two numbers are equal only when their texts are equal, so `9007199254740992` and `9007199254740993` are different
+#### Scenario: JSON integers and big numbers keep exact precision
+- **WHEN** a caller stores exact integer or arbitrary-precision decimal values in `Payload.Json` using `Structure.Value.Integer` or `Structure.Value.BigNum` (for example `9007199254740992L` and `9007199254740993L`)
+- **THEN** the numeric values stay distinct without `Double` precision loss on the JVM, Scala.js and Scala Native
 
 #### Scenario: Payload cannot change after construction
-- **WHEN** a caller makes a payload from bytes or nested JSON values
+- **WHEN** a caller makes a payload from bytes or nested `kyo.Structure.Value` trees
 - **THEN** no operation can change the payload, and two payloads with equal contents are equal
 
 ### Requirement: Immutable EventMetadata without alias leakage

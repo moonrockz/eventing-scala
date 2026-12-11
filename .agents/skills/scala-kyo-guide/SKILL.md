@@ -23,11 +23,12 @@ For a Kyo API that this guide does not show, read the module README at the pinne
 - The first `sbt` call starts a server; later calls connect to it and are fast. A running server
   can hold an old build, so a check can pass locally and fail in CI. `sbt shutdown` stops the
   server; `mise run check` does this first.
-- Add a library with one version `val` for each family in `build.sbt`:
+- Add a library with one version `val` for each family in `build.sbt` (and wrap every Kyo
+  dependency in `kyo(...)` so JMH stays excluded):
 
   ```scala
   val kyoVersion = "1.0.0-RC7"
-  libraryDependencies += "io.getkyo" %% "kyo-core" % kyoVersion
+  libraryDependencies += kyo("kyo-core")
   ```
 
 - Scala 3.9 on JDK 25 prints a `sun.misc.Unsafe` warning from `scala.runtime.LazyVals` at run time.

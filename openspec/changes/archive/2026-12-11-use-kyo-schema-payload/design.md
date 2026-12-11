@@ -73,6 +73,8 @@ enum Payload:
 | --- | --- | --- | --- |
 | `@json.Json` | `kyo.Structure.Value` (`kyo-schema`) | Use Kyo's standard structured value ADT instead of reimplementing JSON (Owner decision, 2026-12-11) | Owner |
 | `Json::Object(Map)` unordered equality | `Structure.Value.Record(Chunk[(String, Value)])` ordered fields | Follows `kyo.Structure.Value` directly (KYO-2) | Call |
+| `Json::Number(Double)` (and Wave A's temporary `JsonNumber` exact-text wrapper) | `Structure.Value.Integer(Long)`, `Decimal(Double)`, and `BigNum(BigDecimal)` | Keeps exact 64-bit integer and arbitrary-precision decimal values using Kyo's types without maintaining a custom raw-text number type (`JsonNumber` and `JsonNumberError` removed) | Owner |
+| Strict JSON-only sum type (`@json.Json`) | `Structure.Value` superset (`MapEntries`, `VariantCase`, `Bytes`, `Instant`, `Duration` also exist) | `Payload.Json` adopts Kyo's standard `Structure.Value` directly rather than wrapping a narrowed JSON-only subset | Call |
 
 ## Risks / Trade-offs
 
