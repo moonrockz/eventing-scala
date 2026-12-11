@@ -82,9 +82,10 @@ Empirically verified `kyo-sql-sqlite` `1.0.0-RC7` constraints addressed by this 
      `EventStoreError.StorageError("SQLite transaction is no longer active")`.
   3. Inside `Async.uninterruptible` exit tracking (guaranteed `releaseSlot` decrementing `inFlight`
      and completing `drained` when `Draining(1, p) -> Closed`), acquire `txGate`, re-verify
-     `!dbClosed.get` and `txState` wasn't closed before driver access, and execute on `conn` via
-     `conn.extendedExecute` / `conn.extendedQuery` (catching `SqlException` into
-     `EventStoreError.StorageError` without escaping the outer `useIndependentConnection` lease!).
+     `!dbClosed.get` (since `TxState.Closed` is unreachable while an admitted slot is held) before
+     driver access, and execute on `conn` via `conn.extendedExecute` / `conn.extendedQuery`
+     (catching `SqlException` into `EventStoreError.StorageError` without escaping the outer
+     `useIndependentConnection` lease!).
 - When `projection.apply(tx, recordedEvents)` exits (on success, typed `Abort[EventStoreError]`,
   panic, or fiber interruption):
   - `SqliteEventStore` executes `tx.revokeAndDrain` inside `Async.uninterruptible`:
