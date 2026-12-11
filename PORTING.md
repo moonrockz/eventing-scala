@@ -80,7 +80,7 @@ Record each answer here and in the epic bead of the campaign before the change t
 | --- | --- | --- |
 | Test framework | `kyo-test` for every suite (`Test` and `PropertyTest`), no other framework. See section 6 of [CODING_STANDARDS.md](CODING_STANDARDS.md) | 2026-12-10 |
 | Targets | JVM, Scala.js and Scala Native. Each module is a cross project and tests on the three targets. See section 4 of [CODING_STANDARDS.md](CODING_STANDARDS.md) | 2026-12-10 |
-| `kyo-data` in `eventing-core` | Yes: `eventing-core` can use the `kyo-data` value types (`Maybe`, `Result`, `Chunk`), and no Kyo effect. See section 1 of [CODING_STANDARDS.md](CODING_STANDARDS.md) | 2026-12-10 |
+| `kyo-data` in `eventing-core` | Superseded on 2026-12-11: all Kyo modules (`kyo-data`, `kyo-core`, `kyo-schema`, `kyo-schema-json`, etc.) are standard and available as needed across modules, including `eventing-core`. Add only the Kyo dependencies a module needs, and do not reimplement Kyo functionality. Pure domain types, Deciders, Views, Reactors, codecs and upcasters stay pure; `event-store-contract` stays in `eventing-core` with Kyo effects. See sections 1 and 2 of [CODING_STANDARDS.md](CODING_STANDARDS.md) | 2026-12-11 |
 | Campaign flow | Yes. The port uses the campaign flow of [SOFTWARE_FACTORY.md](SOFTWARE_FACTORY.md#campaign-flow), with the wave plan in the capability map (A to D). The epic bead of the campaign records it | 2026-12-10 |
 
 ## Parity rules

@@ -9,10 +9,13 @@ context: |
   difference and the reason for it.
   Each module is a cross project that builds and tests on the JVM, Scala.js
   and Scala Native. A module that only one target can run states why.
-  The core module eventing-core (modules/core/) is pure: no I/O and no effect
-  system. Its only runtime dependency is kyo-data (Maybe, Result, Chunk).
-  Kyo effects are for the imperative shell: EventStore adapters,
-  subscriptions, projections and runners. Tests use kyo-test.
+  All Kyo modules (kyo-data, kyo-schema, kyo-schema-json, kyo-core, etc.) are
+  standard and available across modules as needed. Add only the Kyo dependencies
+  each module needs, and do not reimplement Kyo functionality. Pure domain
+  units (identifiers, versions, metadata, Decider, View, Reactor, EventCodec,
+  Upcaster) stay pure and free of I/O; contracts and the imperative shell
+  (EventStore, subscriptions, projections, runners) use Kyo effects. Tests use
+  kyo-test.
   Use a functional core with an imperative shell for I/O, immutable public
   values, strict Domain Modeling Made Functional (no primitive obsession; parse,
   do not validate; smart constructors; typed errors), and explicit Clock,
@@ -25,10 +28,10 @@ rules:
   proposal:
     - State what is out of scope.
     - >-
-      Name each sbt module that the change affects, confirm that eventing-core
-      stays free of I/O, effects and runtime dependencies other than
-      kyo-data, and name the targets (JVM, Scala.js, Scala Native) of each
-      module.
+      Name each sbt module that the change affects, confirm that pure domain
+      units stay free of I/O and side effects, keep Kyo dependencies minimal
+      per module (no reimplementing Kyo functionality), and name the targets
+      (JVM, Scala.js, Scala Native) of each module.
     - >-
       For a ported capability, name the source capability in
       moonrockz/eventing (openspec/specs/<capability>) and the pinned source

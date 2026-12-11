@@ -2,9 +2,9 @@ package moonrockz.eventing
 
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Structure
 import kyo.test.*
 import kyo.test.prop.*
-import scala.collection.immutable.ListMap
 import scala.collection.mutable
 
 class PrimitivesLaws extends PropertyTest[Any]:
@@ -406,18 +406,18 @@ class PrimitivesLaws extends PropertyTest[Any]:
             recordedAt <- Timestamp.parse(pos64)
           yield
             val payload1 = Payload.Json(
-              JsonValue.Obj(
-                ListMap(
-                  "items" -> JsonValue.Arr(Chunk(JsonValue.Str(idText))),
-                  "count" -> JsonValue.Number(JsonNumber.fromLong(pos64))
+              Structure.Value.Record(
+                Chunk(
+                  "items" -> Structure.Value.Sequence(Chunk(Structure.Value.Str(idText))),
+                  "count" -> Structure.Value.Integer(pos64)
                 )
               )
             )
             val payload2 = Payload.Json(
-              JsonValue.Obj(
-                ListMap(
-                  "count" -> JsonValue.Number(JsonNumber.fromLong(pos64)),
-                  "items" -> JsonValue.Arr(Chunk(JsonValue.Str(idText)))
+              Structure.Value.Record(
+                Chunk(
+                  "items" -> Structure.Value.Sequence(Chunk(Structure.Value.Str(idText))),
+                  "count" -> Structure.Value.Integer(pos64)
                 )
               )
             )
@@ -468,7 +468,7 @@ class PrimitivesLaws extends PropertyTest[Any]:
             position <- GlobalPosition.parse(verRaw)
             ts <- Timestamp.parse(tsRaw)
           yield
-            val payload = Payload.Json(JsonValue.Str(typeText))
+            val payload = Payload.Json(Structure.Value.Str(typeText))
             val proposed =
               ProposedEvent(eventId = eventId, eventType = eventType, payload = payload)
             val stored = StoredEvent(

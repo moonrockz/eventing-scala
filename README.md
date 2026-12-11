@@ -5,7 +5,8 @@ Pure functional Event Sourcing, Decider, View, Reactor, and EventStore primitive
 
 This repository is a port of [moonrockz/eventing](https://github.com/moonrockz/eventing) (MoonBit).
 [PORTING.md](PORTING.md) has the pinned source, the capability map and the parity status.
-The port has not started yet: `eventing-core` is a placeholder module.
+Wave A (`event-primitives`, `decider-view-reactor`, `event-codec-upcasting`) is implemented in
+`eventing-core`.
 
 ## How this repository is built
 
@@ -25,7 +26,7 @@ issues, shared skills and review agents, mise tasks, git hooks and one CI gate (
 
 | Path | Module | Purpose |
 | --- | --- | --- |
-| `modules/core` | `eventing-core` | The pure core: no I/O, no effects; only `kyo-data`. JVM, Scala.js and Scala Native |
+| `modules/core` | `eventing-core` | Pure domain primitives (`Decider`, `View`, `Reactor`, identifiers, versions, metadata, codecs, upcasters) and Kyo-based core contracts. Uses Kyo modules as needed (`kyo-data`, `kyo-schema`, etc.). JVM, Scala.js and Scala Native |
 | `openspec/` | | Requirements, change proposals and the `moonrockz-design` schema |
 | `.agents/skills/` | | Canonical agent skills (`.claude/skills/` links to them) |
 | `.config/mise/config.toml` | | Pinned tools and every task |
