@@ -15,7 +15,7 @@ in-memory codec-store acceptance scenario (`CODEC-4` on bead `eventing-scala-9gj
 
 - Add the `memory` (`modules/memory`, `eventing-memory`) cross-project sbt module (`JVMPlatform`,
   `JSPlatform`, `NativePlatform`, `CrossType.Pure`) to `build.sbt` (depending on `core`; test scope
-  depending on `testkit`, `conformance`, and `kyo("kyo-schema-json")`) and update `root.aggregate`
+  depending on `testkit` and `conformance`) and update `root.aggregate`
   plus `test:jvm`, `test:js`, and `test:native` in `.config/mise/config.toml`.
 - Port the `in-memory-event-store` capability from `moonrockz/eventing`
   `openspec/specs/in-memory-event-store` at pinned revision `v0.5.0`
@@ -68,7 +68,6 @@ None.
 - Pure core separation: all append, conflict, idempotency, stream-type, and read-slice rules live
   in pure immutable functions on `InMemoryEventStoreState`; only the `AtomicRef` shell uses `Sync`.
 - Dependencies: `eventing-memory` runtime depends only on `eventing-core` (no extra external
-  dependencies); test scope depends on `eventing-testkit`, `eventing-conformance`, and
-  `kyo("kyo-schema-json")`.
+  dependencies); test scope depends on `eventing-testkit` and `eventing-conformance`.
 - `.config/mise/config.toml` updated to include `memoryJVM`, `memoryJS`, and `memoryNative` in
   `test:jvm`, `test:js`, and `test:native`.
