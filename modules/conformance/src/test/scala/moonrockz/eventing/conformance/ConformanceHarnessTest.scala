@@ -124,6 +124,37 @@ class ConformanceHarnessTest extends EventStoreConformanceSuite:
         assert(clean2 == 1)
     }
 
+    "completes asynchronous fixture.cleanup uninterruptibly when interrupted after cleanup starts" in {
+      for
+        cleanupStarted <- Latch.init(1)
+        allowFinish <- Latch.init(1)
+        cleanupFinished <- Latch.init(1)
+        cleanupCompleted <- AtomicInt.init(0)
+        harness = ConformanceHarness[EventStore, CheckpointStore, SnapshotStore](
+          createFixture = FakeClock.init(Timestamp.zero).map { clock =>
+            ConformanceFixture(
+              eventStore = noopStore,
+              checkpointStore = noopCheckpoints,
+              snapshotStore = noopSnapshots,
+              clock = clock,
+              cleanup = for
+                _ <- cleanupStarted.release
+                _ <- allowFinish.await
+                _ <- cleanupCompleted.incrementAndGet
+                _ <- cleanupFinished.release
+              yield ()
+            )
+          }
+        )
+        fiber <- Fiber.initUnscoped(ConformanceHarness.withFixture(harness)(_ => ()))
+        _ <- cleanupStarted.await
+        _ <- fiber.interrupt
+        _ <- allowFinish.release
+        _ <- cleanupFinished.await
+        completed <- cleanupCompleted.get
+      yield assert(completed == 1)
+    }
+
     "runs explicit cleanup and preserves AssertionFailed panic as primary when body fails an assertion" in {
       val cleanupErr = EventStoreError.StorageError("cleanup failed after assertion")
       val assertionPanic = new AssertionError("simulated assertion failure")
