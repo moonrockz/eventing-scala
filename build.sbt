@@ -55,19 +55,28 @@ lazy val commonScalacOptions = Seq(
 // suffix (`_sjs1`, `_native0.5`) from the `platform` setting, so the build needs no `%%%`. A wrong framework name gives
 // "0 tests" and a pass, so the test director checks the test counts.
 lazy val kyoTestJvmSettings = Seq(
-  libraryDependencies += kyo("kyo-test-runner") % Test,
+  libraryDependencies ++= Seq(
+    kyo("kyo-test-runner") % Test,
+    kyo("kyo-test-prop") % Test
+  ),
   Test / testFrameworks += new TestFramework("kyo.test.runner.SbtFramework")
 )
 
 lazy val kyoTestJsSettings = Seq(
-  libraryDependencies += kyo("kyo-test-runner") % Test,
+  libraryDependencies ++= Seq(
+    kyo("kyo-test-runner") % Test,
+    kyo("kyo-test-prop") % Test
+  ),
   Test / testFrameworks += new TestFramework("kyo.test.runner.JsFramework"),
   // The same module kind as the Kyo build uses for its Scala.js tests.
   Test / scalaJSLinkerConfig ~= (_.withModuleKind(ModuleKind.CommonJSModule))
 )
 
 lazy val kyoTestNativeSettings = Seq(
-  libraryDependencies += kyo("kyo-test-runner") % Test,
+  libraryDependencies ++= Seq(
+    kyo("kyo-test-runner") % Test,
+    kyo("kyo-test-prop") % Test
+  ),
   Test / testFrameworks += new TestFramework("kyo.test.runner.NativeFramework")
 )
 
@@ -86,6 +95,7 @@ lazy val core = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .settings(
     name := "eventing-core",
     scalacOptions ++= commonScalacOptions,
+    libraryDependencies += kyo("kyo-data"),
     kyoDependencyCheckSettings
   )
   .jvmSettings(kyoTestJvmSettings)
