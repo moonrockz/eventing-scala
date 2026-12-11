@@ -5,8 +5,9 @@ Pure functional Event Sourcing, Decider, View, Reactor, and EventStore primitive
 
 This repository is a port of [moonrockz/eventing](https://github.com/moonrockz/eventing) (MoonBit).
 [PORTING.md](PORTING.md) has the pinned source, the capability map and the parity status.
-Wave A (`event-primitives`, `decider-view-reactor`, `event-codec-upcasting`) is implemented in
-`eventing-core`.
+Wave A (`event-primitives`, `decider-view-reactor`, `event-codec-upcasting`) and Wave B
+(`event-store-contract`, `testing-kits`, `in-memory-event-store`) are implemented across
+`eventing-core`, `eventing-testkit`, `eventing-conformance`, and `eventing-memory`.
 
 ## How this repository is built
 
@@ -26,7 +27,10 @@ issues, shared skills and review agents, mise tasks, git hooks and one CI gate (
 
 | Path | Module | Purpose |
 | --- | --- | --- |
-| `modules/core` | `eventing-core` | Pure domain primitives (`Decider`, `View`, `Reactor`, identifiers, versions, metadata, codecs, upcasters) and Kyo-based core contracts. Uses Kyo modules as needed (`kyo-data`, `kyo-schema`, etc.). JVM, Scala.js and Scala Native |
+| `modules/core` | `eventing-core` | Pure domain primitives (`Decider`, `View`, `Reactor`, identifiers, versions, metadata, codecs, upcasters) and Kyo-based store contracts and runners (`EventStore`, `CheckpointStore`, `SnapshotStore`, `DeciderRunner`, `Projections`, `CatchUpRunner`). JVM, Scala.js and Scala Native |
+| `modules/testkit` | `eventing-testkit` | Pure BDD Given-When-Then `Decider` specification kit and deterministic `FakeClock` / `SequentialIdGenerator` test doubles. JVM, Scala.js and Scala Native |
+| `modules/conformance` | `eventing-conformance` | Shared backend-agnostic `EventStore`, `CheckpointStore`, and `SnapshotStore` conformance suite (`ConformanceHarness`, `ConformanceChecks`, `EventStoreConformanceSuite`). JVM, Scala.js and Scala Native |
+| `modules/memory` | `eventing-memory` | Deterministic in-memory `EventStore`, `CheckpointStore`, and `SnapshotStore` backed by Kyo `AtomicRef` with direct `Sync` and `Async` APIs. JVM, Scala.js and Scala Native |
 | `openspec/` | | Requirements, change proposals and the `moonrockz-design` schema |
 | `.agents/skills/` | | Canonical agent skills (`.claude/skills/` links to them) |
 | `.config/mise/config.toml` | | Pinned tools and every task |
