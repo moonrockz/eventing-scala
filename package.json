@@ -1,0 +1,8 @@
+{
+  "name": "eventing-scala-dev",
+  "private": true,
+  "description": "Node.js native FFI dev dependencies for running Scala.js tests with kyo-sql-sqlite",
+  "devDependencies": {
+    "koffi": "2.16.4"
+  }
+}

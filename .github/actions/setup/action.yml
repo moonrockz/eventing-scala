@@ -12,17 +12,18 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Restore the caches of sbt, Coursier and mise
+    - name: Restore the caches of sbt, Coursier, npm and mise
       uses: actions/cache@v6
       with:
         path: |
           ~/.cache/coursier
           ~/.sbt
           ~/.ivy2/local
+          ~/.npm
           ~/.local/share/mise/installs
         key: >-
           ${{ runner.os }}-build-${{ hashFiles('.config/mise/config.toml', 'project/build.properties',
-          'project/plugins.sbt', 'build.sbt') }}
+          'project/plugins.sbt', 'build.sbt', 'package-lock.json') }}
         restore-keys: |
           ${{ runner.os }}-build-
 
@@ -43,3 +44,6 @@ runs:
         mise trust
         mise install
         mise exec -- java -version
+        if [ -f package-lock.json ]; then
+          mise exec -- npm ci
+        fi
