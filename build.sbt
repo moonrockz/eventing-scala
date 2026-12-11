@@ -93,7 +93,10 @@ lazy val root = (project in file("."))
     testkit.native,
     conformance.jvm,
     conformance.js,
-    conformance.native
+    conformance.native,
+    memory.jvm,
+    memory.js,
+    memory.native
   )
   .settings(
     name := "eventing-scala",
@@ -144,6 +147,23 @@ lazy val conformance = crossProject(JVMPlatform, JSPlatform, NativePlatform)
     scalacOptions ++= commonScalacOptions,
     libraryDependencies ++= Seq(
       kyo("kyo-test-api")
+    ),
+    kyoDependencyCheckSettings
+  )
+  .jvmSettings(kyoTestJvmSettings)
+  .jsSettings(kyoTestJsSettings)
+  .nativeSettings(kyoTestNativeSettings)
+
+// Deterministic in-memory EventStore, CheckpointStore, and SnapshotStore (JVM, Scala.js, Scala Native).
+lazy val memory = crossProject(JVMPlatform, JSPlatform, NativePlatform)
+  .crossType(CrossType.Pure)
+  .in(file("modules/memory"))
+  .dependsOn(core, testkit % Test, conformance % Test)
+  .settings(
+    name := "eventing-memory",
+    scalacOptions ++= commonScalacOptions,
+    libraryDependencies ++= Seq(
+      kyo("kyo-schema-json") % Test
     ),
     kyoDependencyCheckSettings
   )
