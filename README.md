@@ -5,9 +5,11 @@ Pure functional Event Sourcing, Decider, View, Reactor, and EventStore primitive
 
 This repository is a port of [moonrockz/eventing](https://github.com/moonrockz/eventing) (MoonBit).
 [PORTING.md](PORTING.md) has the pinned source, the capability map and the parity status.
-Wave A (`event-primitives`, `decider-view-reactor`, `event-codec-upcasting`) and Wave B
-(`event-store-contract`, `testing-kits`, `in-memory-event-store`) are implemented across
-`eventing-core`, `eventing-testkit`, `eventing-conformance`, and `eventing-memory`.
+Wave A (`event-primitives`, `decider-view-reactor`, `event-codec-upcasting`), Wave B
+(`event-store-contract`, `testing-kits`, `in-memory-event-store`), and Wave C
+(`jsonl-format-and-config`, `jsonl-event-store`, `jsonl-runtime-and-recovery`) are implemented
+across `eventing-core`, `eventing-testkit`, `eventing-conformance`, `eventing-memory`, and
+`eventing-jsonl`.
 
 ## How this repository is built
 
@@ -31,6 +33,7 @@ issues, shared skills and review agents, mise tasks, git hooks and one CI gate (
 | `modules/testkit` | `eventing-testkit` | Pure BDD Given-When-Then `Decider` specification kit and deterministic `FakeClock` / `SequentialIdGenerator` test doubles. JVM, Scala.js and Scala Native |
 | `modules/conformance` | `eventing-conformance` | Shared backend-agnostic `EventStore`, `CheckpointStore`, and `SnapshotStore` conformance suite (`ConformanceHarness`, `ConformanceChecks`, `EventStoreConformanceSuite`). JVM, Scala.js and Scala Native |
 | `modules/memory` | `eventing-memory` | Deterministic in-memory `EventStore`, `CheckpointStore`, and `SnapshotStore` backed by Kyo `AtomicRef` with direct `Sync` and `Async` APIs. JVM, Scala.js and Scala Native |
+| `modules/jsonl` | `eventing-jsonl` | Local append-only JSONL `EventStore`, `CheckpointStore`, and `SnapshotStore` (`SingleLog` and `PerStream` layouts, streaming torn-tail crash recovery, two-tier POSIX/Node locking, and `InMemoryFileSystem`) backed by `kyo-schema-json` and `kyo-system`. JVM, Scala.js (Node.js) and Scala Native |
 | `openspec/` | | Requirements, change proposals and the `moonrockz-design` schema |
 | `.agents/skills/` | | Canonical agent skills (`.claude/skills/` links to them) |
 | `.config/mise/config.toml` | | Pinned tools and every task |

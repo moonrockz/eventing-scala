@@ -42,9 +42,9 @@ change to the plan needs a new approval.
 | `event-store-contract` | 8 | `eventing-core` (contract), `eventing-conformance` (suite) | B | ported |
 | `in-memory-event-store` | 4 | `eventing-memory` | B | ported |
 | `testing-kits` | 3 | `eventing-testkit` | B | ported |
-| `jsonl-format-and-config` | 5 | `eventing-jsonl` | C | in progress |
-| `jsonl-event-store` | 7 | `eventing-jsonl` | C | in progress |
-| `jsonl-runtime-and-recovery` | 5 | `eventing-jsonl` | C | in progress |
+| `jsonl-format-and-config` | 5 | `eventing-jsonl` | C | ported |
+| `jsonl-event-store` | 7 | `eventing-jsonl` | C | ported |
+| `jsonl-runtime-and-recovery` | 5 | `eventing-jsonl` | C | ported |
 | `sqlite-connection-schema` | 6 | `eventing-sqlite` | D | not started |
 | `sqlite-event-store` | 6 | `eventing-sqlite` | D | not started |
 | `sqlite-inline-projections` | 4 | `eventing-sqlite` | D | not started |
