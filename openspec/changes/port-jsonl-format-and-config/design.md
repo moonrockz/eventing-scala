@@ -16,13 +16,16 @@ parsing or filesystem bindings.
 - Keep configuration parsing, `SafeFileStem` derivation, JSONL encoding/decoding, UTF-8/Base64
   validation, and raw log scanning 100% pure (no Kyo effects, no `var`, no `while`, no `throw`,
   total functions with `@tailrec` loops).
-- Preserve byte-for-byte wire compatibility with `moonrockz/eventing` JSONL v1 event lines,
+- Preserve semantic wire compatibility with `moonrockz/eventing` JSONL v1 event lines,
   manifests, checkpoints, snapshots, and FNV-1a-64 `SafeFileStem` digests so files written by
   MoonBit and Scala implementations are mutually readable.
+- Validate the persistable RFC 8259 `Payload.Json` subset, scalar-valid UTF-16 text (no lone
+  surrogates), and strict RFC 8259 JSON syntax before encoding or decoding so JVM, Scala.js,
+  and Scala Native behave identically on every edge case.
 - Model `JsonlFileSystem` as a Kyo-effectful port (`A < (Async & Abort[JsonlFsError])`) with
-  generic `withLock[A]` / `withInProcessGate[A]` so callers return values directly without mutable
-  accumulator cells.
-- Implement `InMemoryFileSystem` with Kyo `AtomicRef` and `Meter` mutex gating for fiber-safe,
+  `fileStat` metadata and generic `withLock[A]` / `withInProcessGate[A]` so callers return values
+  directly without mutable accumulator cells.
+- Implement `InMemoryFileSystem` with Kyo `AtomicRef` and `Meter.initMutexUnscoped` for fiber-safe,
   deterministic fault injection across all three targets.
 
 **Non-Goals:**
@@ -121,18 +124,25 @@ object JsonlConfig:
 ```scala
 opaque type SafeFileStem = String
 object SafeFileStem:
-  def forStream(streamId: StreamId): SafeFileStem
-  def forProjection(projection: ProjectionName): SafeFileStem
+  def forStream(streamId: StreamId): Either[JsonlFormatError, SafeFileStem]
+  def forProjection(projection: ProjectionName): Either[JsonlFormatError, SafeFileStem]
   extension (stem: SafeFileStem) def value: String
 ```
 
-Derived identically to `safe_stem.mbt`:
-- Lowercase ASCII slug `[a-z0-9_-]`, max 48 chars, collapsing runs of non-alphanumeric chars into
-  single `-`, stripping leading/trailing `-`, falling back to `"id"`.
-- 64-bit FNV-1a digest over UTF-8 bytes (`offset = 0xcbf29ce484222325L`, `prime = 0x100000001b3L`)
-  formatted as 16 zero-padded lowercase hex digits.
-- Combined as `<slug>--<16hex>` (length `<= 66`, never matching a bare Windows reserved device
-  name).
+Derived identically to `safe_stem.mbt` for all scalar-valid identifiers (P1.4, P3.2):
+- First validate that the UTF-16 string contains zero standalone surrogates (`0xD800..0xDFFF`
+  unpaired); lone surrogates fail with `Left(JsonlFormatError.InvalidField(...))` instead of
+  colliding through `U+FFFD` UTF-8 replacement bytes.
+- Build the lowercase ASCII slug preserving `[a-z0-9_]` (converting uppercase `A-Z` to `a-z`,
+  preserving `_`), collapsing runs of other characters into a single `-` (ignoring leading `-`),
+  **capping the slug to 48 characters BEFORE trimming any trailing `-`** (so 47 `a` chars followed
+  by `.b` yields exactly 47 `a` chars), and falling back to `"id"` if empty.
+- Compute the 64-bit FNV-1a digest over the identifier's UTF-8 bytes (`offset = 0xcbf29ce484222325L`,
+  `prime = 0x100000001b3L`) formatted as 16 zero-padded lowercase hex digits.
+- Combine as `<slug>--<16hex>` (length `<= 66`, never matching a bare Windows reserved device name).
+- Because a 64-bit suffix is **collision-resistant** rather than mathematically injective across
+  arbitrary Unicode identifiers, `JsonlStore` additionally verifies full decoded `StreamId` /
+  `ProjectionName` identity before reading, appending to, or replacing an occupied file.
 
 ### Wire Codec (`JsonlCodec.scala`)
 
@@ -169,17 +179,32 @@ final case class CheckpointRecord(
 )
 
 object JsonlCodec:
-  def encodeEventLine(event: StoredEvent[Payload], batch: Maybe[BatchPosition] = Maybe.empty): String
-  def encodeEventBatch(events: Chunk[StoredEvent[Payload]]): Chunk[Byte]
+  val maxJsonDepth: Int = 1024
+  val maxJsonCollectionEntries: Int = 1_000_000
+  def validatePersistableJson(value: Structure.Value): Either[JsonlFormatError, Unit]
+  def encodeEventLine(
+    event: StoredEvent[Payload],
+    batch: Maybe[BatchPosition] = Maybe.empty
+  ): Either[JsonlFormatError, String]
+  def encodeEventBatch(
+    events: Chunk[StoredEvent[Payload]]
+  ): Either[JsonlFormatError, Chunk[Byte]]
   def decodeEventLine(line: String): Either[JsonlFormatError, DecodedEventLine]
   def encodeManifest(manifest: StoreManifest): String
   def decodeManifest(text: String): Either[JsonlFormatError, StoreManifest]
-  def encodeCheckpoint(record: CheckpointRecord): String
+  def encodeCheckpoint(record: CheckpointRecord): Either[JsonlFormatError, String]
   def decodeCheckpoint(text: String): Either[JsonlFormatError, CheckpointRecord]
-  def encodeSnapshot(snapshot: Snapshot): String
+  def encodeSnapshot(snapshot: Snapshot): Either[JsonlFormatError, String]
   def decodeSnapshot(text: String): Either[JsonlFormatError, Snapshot]
   def decodeUtf8Strict(bytes: Chunk[Byte]): Either[JsonlFormatError, String]
 ```
+
+`encodeEventBatch` validates that `events` share a single `StreamId` (returning
+`Left(JsonlFormatError.InvalidBatchFraming(...))` on mixed streams), validates every event's
+persistable payload and scalar-valid text before producing bytes, and returns `Right(Chunk.empty)`
+for an empty chunk. `decodeManifest` checks `format_version` BEFORE parsing version-specific
+`layout` values (so future manifest versions carrying an unknown layout token return
+`UnsupportedRecordVersion` / `UnsupportedFormatVersion` cleanly).
 
 ### Pure Log Scanner (`LogScanner.scala`)
 
@@ -194,10 +219,27 @@ enum LogScanOutcome:
   case Complete(records: Chunk[ScannedEventRecord], nextOffset: ByteOffset)
   case TornTail(records: Chunk[ScannedEventRecord], validPrefixBytes: ByteOffset, reason: String)
   case MidFileCorruption(lineNumber: Int, byteOffset: ByteOffset, reason: String)
+  case OffsetOverflow(lineNumber: Int, reason: String)
 
 object LogScanner:
   def scanLogBytes(bytes: Chunk[Byte], baseOffset: ByteOffset = ByteOffset.zero): LogScanOutcome
 ```
+
+Scanner classification rules (P1.1, P2.4):
+- Before creating any `ByteOffset` or `validPrefixBytes`, checked 64-bit arithmetic verifies
+  `baseOffset.value <= Long.MaxValue - delta`. Any overflow returns `LogScanOutcome.OffsetOverflow`
+  (fatal; never wraps negative and never authorizes repair).
+- `LogScanOutcome.TornTail` applies **only** at EOF for:
+  1. an unterminated final line (no trailing `\n`),
+  2. an `\n`-terminated final line at EOF that is empty, fails `InvalidUtf8`, or fails strict JSON
+     syntax (`InvalidJson`), or
+  3. an incomplete trailing multi-event batch (`batch.index < batch.size - 1` at EOF).
+- A complete `\n`-terminated syntactically valid JSON line at EOF that fails
+  `UnsupportedRecordVersion` (`v != 1`), duplicate envelope/union keys, invalid/missing domain
+  fields, or batch-order/stream-mismatch integrity is classified as **`MidFileCorruption`** (NEVER
+  `TornTail`) so `RepairTornTail` can never truncate future-version data or corrupt complete
+  records.
+- Any error on a non-final line (followed by even a single byte) is always `MidFileCorruption`.
 
 ### Open Filesystem Port and In-Memory Backend (`JsonlFileSystem.scala`, `InMemoryFileSystem.scala`)
 
@@ -210,6 +252,12 @@ object FsPath:
     def value: String
     def join(segment: String): Either[JsonlFsError, FsPath]
 
+final case class FileStat(
+  size: ByteOffset,
+  identity: Maybe[String],
+  lastModifiedMs: Maybe[Long]
+)
+
 opaque type ByteOffset = Long
 object ByteOffset:
   val zero: ByteOffset = 0L
@@ -217,6 +265,7 @@ object ByteOffset:
   extension (offset: ByteOffset)
     def value: Long
     def advance(delta: ByteLength): Either[JsonlFsError, ByteOffset]
+    def advanceLong(delta: Long): Either[JsonlFsError, ByteOffset]
 
 opaque type ByteLength = Int
 object ByteLength:
@@ -236,6 +285,7 @@ enum JsonlFsError:
 
 trait JsonlFileSystem:
   def mkdirAll(dir: FsPath): Unit < (Async & Abort[JsonlFsError])
+  def fileStat(path: FsPath): Maybe[FileStat] < (Async & Abort[JsonlFsError])
   def fileSize(path: FsPath): Maybe[ByteOffset] < (Async & Abort[JsonlFsError])
   def readRange(
     path: FsPath,
@@ -257,46 +307,92 @@ trait JsonlFileSystem:
   ): A < (Async & Abort[JsonlFsError])
 ```
 
-`InMemoryFileSystem` stores an immutable `InMemoryFsState` in `AtomicRef` and exposes `init: InMemoryFileSystem < Sync` plus test-inspection/fault-injection methods (`setForceLockTimeout`, `injectRawFile`, `injectRawAppend`, `rawFile`, `allFilePaths`, `hasDir`, `readRangeCalls`, `repairCalls`) all returning `A < Sync`.
+`FsPath` and `JsonlFileSystem` contract rules (P2.3, P2.6):
+- `FsPath.parse(raw)` applies the same precedence as `JsonlRootDir.parse` (empty -> ASCII control
+  char -> leading/trailing whitespace in the full source whitespace set), normalizes `\` to `/`,
+  and trims trailing redundant `/` (keeping `"/"` intact).
+- `FsPath.join(segment)` guarantees lexical child containment: rejects empty segments, ASCII
+  control characters, leading or trailing whitespace, path separators (`/` or `\`), `.` and `..`
+  dot segments, and drive-letter (`C:...`) or UNC (`\\...`) forms with `JsonlFsError.InvalidPath`.
+  OS symlink containment is owned by `OsFileSystem` (documented in `port-jsonl-runtime-and-recovery`).
+- `mkdirAll(dir)` creates `dir` and all missing parent directories idempotently.
+- `fileStat(path)` returns `Maybe.Absent` if absent, or `Maybe.Present(FileStat(size, identity, lastModifiedMs))`;
+  `fileSize(path)` returns `fileStat(path).map(_.map(_.size))`.
+- `readRange(path, offset, length)` aborts with `NotFound` if `path` does not exist, returns
+  `Chunk.empty` when `offset == fileSize`, aborts with `IoFailure` when `offset > fileSize`, and
+  aborts with `IoFailure` when `length` is `Maybe.Absent` and the remaining byte count exceeds
+  `Int.MaxValue` (cannot fit in a single `Chunk[Byte]`).
+- `repairPrefix(path, validLength, sync)` aborts with `NotFound` on missing `path` and `IoFailure`
+  when `validLength > fileSize`.
+- `listFiles(dir)` returns lexicographically sorted direct child entry names excluding hidden names
+  starting with `.`, and returns `Chunk.empty` when `dir` is absent.
+
+`InMemoryFileSystem` stores an immutable `InMemoryFsState` (with a monotonic `generation: Long` per
+file bumped on `writeAtomic`/`repairPrefix`/replacement so `fileStat` reports replacement identity)
+in `AtomicRef`, serializes `withLock` and `withInProcessGate` on a single per-instance
+`Meter.initMutexUnscoped` (mapping `Abort[Closed]` explicitly to `JsonlFsError.IoFailure`), and
+exposes `init: InMemoryFileSystem < Sync` plus test-inspection/fault-injection methods
+(`setForceLockTimeout`, `injectRawFile`, `injectRawAppend`, `rawFile`, `allFilePaths`, `hasDir`,
+`readRangeCalls`, `repairCalls`) all returning `A < Sync`. In `InMemoryFileSystem`, both `Shared`
+and `Exclusive` acquire the per-instance gate; forced timeout aborts before running `body`; and
+cancellation releases the gate cleanly for immediate reacquisition.
 
 ## Decisions
 
-### JSONL-FMT-1. Use `kyo-schema-json` (`kyo.Json` + `kyo.Structure.Value`) for JSON encoding and decoding (Owner / Call)
+### JSONL-FMT-1. Strict RFC 8259 validation + `kyo-schema-json` (`kyo.Json` + `kyo.Structure.Value`) (Owner / Call)
 
-Per the 2026-12-11 Owner decision, `JsonlCodec` uses `kyo.Json.encode` and `kyo.Json.decode[Structure.Value]` rather than hand-writing a JSON parser/serializer.
-- All 64-bit integer coordinates (`global_position`, `stream_version`, `recorded_at`, `updated_at`)
-  and 32-bit integer fields (`v`, `schema_version`, `batch.index`, `batch.size`, `format_version`)
-  are encoded as `Structure.Value.Integer(Long)` (which `kyo.Json` writes as exact integer JSON
-  tokens without float rounding) and decoded strictly from `Structure.Value.Integer` (rejecting
-  fractional `Decimal`, out-of-range `BigNum`, or strings with `JsonlFormatError.InvalidField`).
-- `Payload.Json` encodes as `{"json": <value>}` and decodes RFC 8259 JSON trees (`Null`, `Bool`,
-  `Integer`, `Decimal`, `BigNum`, `Str`, `Sequence`, `Record`) losslessly; binary payloads MUST use
-  `Payload.Binary` (`{"binary":{"content_type":...,"data_base64":...}}`), matching the MoonBit
-  `@json.Json` contract.
-- Duplicate JSON object keys on envelope fields or `payload` unions are checked explicitly on the
-  decoded `Structure.Value.Record(fields: Chunk[(String, Value)])` (rejecting duplicate keys in
-  `payload` unions, e.g., `{"json":1,"json":2}` has `fields.size == 2 != 1`).
-- `kyo.Json` emits compact single-line JSON escaping `U+0000`, `\n`, `\r`, and control characters,
-  guaranteeing single-line JSONL framing.
+Per the 2026-12-11 Owner decision, `JsonlCodec` uses `kyo.Json.encode` and `kyo.Json.decode[Structure.Value]` rather than hand-writing a JSON tree serializer/parser, paired with a small pure RFC 8259 lexical validator and persistable-value validator (P1.2, P1.3):
+- **Strict RFC 8259 pre-scan before `kyo.Json.decode`:** because Kyo RC7's JSON reader accepts
+  non-RFC-8259 spellings (`01`, `1.`, `"\q"`, raw NUL/LF in strings) and exhibits platform
+  differences on huge exponents (`1e2147483648`), a pure `@tailrec` RFC 8259 lexical/depth/size
+  validator runs before `kyo.Json.decode[Structure.Value]` (with configured `Json.Config` depth
+  aligned to `maxJsonDepth = 1024`), rejecting malformed numbers, illegal escapes, raw control
+  characters `U+0000..U+001F`, unpaired `\uXXXX` escapes, excessive nesting depth (`> maxJsonDepth`),
+  excessive collection entry counts (`> maxJsonCollectionEntries`), and out-of-range exponents
+  uniformly with `JsonlFormatError.InvalidJson` across JVM, Scala.js, and Scala Native.
+- **Persistable `Payload.Json` value domain (validated BEFORE encoding):** allowed `Structure.Value`
+  nodes are `Null`, `Bool`, finite `Decimal` (rejecting `NaN` and `±Infinity`), `Integer`, `BigNum`
+  (noting that integer-valued `BigNum` within `Long` range decodes back as `Integer`, and numeric
+  spellings like `1e2` canonicalize semantically to `100.0` — cross-runtime interoperability
+  guarantees **semantic JSON value equality**, not byte-identical numeric spelling), scalar-valid
+  `Str` (rejecting lone UTF-16 surrogates `0xD800..0xDFFF`), `Sequence`, and `Record`. Non-JSON
+  `Structure.Value` variants (`Bytes`, `MapEntries`, `VariantCase`, `Instant`, `Duration`),
+  non-finite `Decimal`, and lone UTF-16 surrogates fail BEFORE encoding with
+  `JsonlFormatError.InvalidField("payload.json", ...)`. Binary payloads MUST use `Payload.Binary`.
+- **Exact 64-bit integer coordinates:** `global_position`, `stream_version`, `recorded_at`, and
+  `updated_at` (and 32-bit fields `v`, `schema_version`, `batch.index`, `batch.size`,
+  `format_version`) encode as `Structure.Value.Integer(Long)` and decode strictly from
+  `Structure.Value.Integer`.
+- **Duplicate JSON keys:** envelope objects and `payload` unions check for duplicate keys on
+  `Structure.Value.Record(fields: Chunk[(String, Value)])` and reject duplicates with typed
+  `JsonlFormatError` (recorded departure from MoonBit's last-write-wins JSON object decoding).
+- **Single-line framing:** `kyo.Json` escapes `U+0000`, `\n`, `\r`, and control characters,
+  guaranteeing single-line JSONL records.
 
-### JSONL-FMT-2. Pure RFC 3629 UTF-8 validator and pure RFC 4648 Base64 codec across all three targets (Call)
+### JSONL-FMT-2. Strict RFC 3629 UTF-8 validator and `java.util.Base64` with strict RFC 4648 checks (Call)
 
-`new String(bytes, UTF_8)` silently replaces malformed UTF-8 with `U+FFFD`, and Scala.js does not
-ship `java.util.Base64` in its default javalib. Two small pure `@tailrec` helpers in `JsonlCodec`
-give 100% identical strict validation across JVM, Scala.js, and Scala Native with zero exceptions:
+`new String(bytes, UTF_8)` silently replaces malformed UTF-8 with `U+FFFD`, and both
+`java.util.Base64` (available on JVM, Scala.js 1.22.0, and Scala Native 0.5.12) and `kyo.Base64`
+accept non-zero unused trailing bits (and `kyo.Base64` accepts malformed padding like `AA=A`). Two
+pure `@tailrec` validators give identical strict behavior across all three targets (P2.2):
 - `decodeUtf8Strict` validates UTF-8 lead/continuation bytes, overlong encodings, UTF-16 surrogates
   (`U+D800..U+DFFF`), and `> U+10FFFF` before decoding, returning `Left(JsonlFormatError.InvalidUtf8)`
   on any invalid byte sequence.
-- `Base64Codec` implements strict RFC 4648 standard Base64 encoding and decoding (rejecting invalid
-  characters, malformed padding, non-multiple-of-4 lengths, and non-zero unused trailing bits),
-  returning `Left(JsonlFormatError.InvalidField("payload.binary.data_base64", ...))`.
+- `Base64Codec` validates strict RFC 4648 standard Base64 alphabet (`A-Z`, `a-z`, `0-9`, `+`, `/`),
+  rejects whitespace, URL-safe characters (`-`, `_`), malformed padding (`AA=A`, `AAA=AAAA`),
+  impossible length `mod 4 == 1`, and non-zero unused trailing bits (`AB==`, `AAB=`), while
+  **matching MoonBit v1 reader compatibility** by accepting unpadded 2-char and 3-char final groups
+  (`AA` -> `[0]`, `AAA` -> `[0, 0]`) and delegating encoding/decoding to `java.util.Base64` (always
+  emitting canonical padded output `AA==`, `AAA=`). Invalid input returns
+  `Left(JsonlFormatError.InvalidField("payload.binary.data_base64", ...))`.
 
-### JSONL-FMT-3. Checked `ByteOffset.advance` prevents 64-bit wraparound (Call)
+### JSONL-FMT-3. Checked `ByteOffset` arithmetic and typed `OffsetOverflow` (Call)
 
-MoonBit's `ByteOffset::advance` adds `Int32` to `Int64` without an overflow check. In Scala,
-`ByteOffset.advance(delta: ByteLength): Either[JsonlFsError, ByteOffset]` rejects `Long.MaxValue`
-overflow cleanly with `Left(JsonlFsError.InvalidOffset(...))`, and `LogScanner` checks offset
-addition so scanning at large `baseOffset` values near `Long.MaxValue` never wraps negative.
+MoonBit's `ByteOffset::advance` adds `Int32` to `Int64` without an overflow check and wraps at
+`Long.MaxValue + 1`. In Scala, `ByteOffset.advance` / `advanceLong` check overflow and return
+`Left(JsonlFsError.InvalidOffset(...))`, and `LogScanner` checks every absolute offset before
+constructing `ByteOffset` or `validPrefixBytes`, returning fatal `LogScanOutcome.OffsetOverflow`
+(never authorizing repair) when an offset would exceed `Long.MaxValue` (P2.4).
 
 ### JSONL-FMT-4. Generic `withLock[A]` / `withInProcessGate[A]` on `JsonlFileSystem` (Call)
 
@@ -305,44 +401,52 @@ through `let mut result: R? = None`. In functional Scala + Kyo, `withLock[A]` an
 `withInProcessGate[A]` return `A < (Async & Abort[JsonlFsError])` directly, eliminating all
 mutable result cells in `JsonlStore`.
 
-### JSONL-FMT-5. `InMemoryFileSystem` uses `AtomicRef` + `Meter` mutex gate under `Sync`/`Async` (Call)
+### JSONL-FMT-5. `InMemoryFileSystem` uses `AtomicRef` + `Meter.initMutexUnscoped` (Call)
 
 All state mutations in `InMemoryFileSystem` live in an immutable `InMemoryFsState` held in Kyo
-`AtomicRef` (deep-copying `Chunk[Byte]` cleanly, zero `var`), serialized by a `kyo.Meter` mutex in
-`withLock` and `withInProcessGate` so concurrent fiber tests behave identically to real locks.
+`AtomicRef` (tracking a per-file monotonic `generation: Long` for `fileStat` replacement detection,
+zero `var`), serialized by a per-instance `Meter.initMutexUnscoped` (explicitly translating
+`Abort[Closed]` to `JsonlFsError.IoFailure`) so `InMemoryFileSystem.init` has signature
+`InMemoryFileSystem < Sync` without requiring `Scope` (P2.5).
 
 ## Laws
 
-Verified in `ConfigAndStemLaws` and `CodecAndScannerLaws` under
-`modules/jsonl/src/test/scala/moonrockz/eventing/jsonl/`:
+To be verified in `ConfigAndStemLaws` and `CodecAndScannerLaws` under
+`modules/jsonl/src/test/scala/moonrockz/eventing/jsonl/` (P3.3):
 
 1. **Config bounds & path validation laws:** `JsonlRootDir.parse` rejects every empty, control-char,
    or whitespace-padded input in fixed precedence; `LockTimeout` accepts `0..3_600_000` and rejects
    outside; `StaleLockTtl` accepts `1_000..3_600_000` and rejects outside.
-2. **`SafeFileStem` safety and collision-resistance laws:** for any valid `StreamId` or
+2. **`SafeFileStem` safety and collision-resistance laws:** for any scalar-valid `StreamId` or
    `ProjectionName`, `SafeFileStem` matches `^[a-z0-9_-]{1,48}--[0-9a-f]{16}$`, length `<= 66`,
-   never matches a bare Windows reserved name, is deterministic, and distinct case-only variants
-   produce distinct stems.
-3. **JSONL wire round-trip law:** any `StoredEvent[Payload]` (JSON or Binary, arbitrary `Long`
-   coordinates up to `Long.MaxValue`, arbitrary Unicode/`U+0000`/`\n` strings, optional `StreamType`
-   and `EventMetadata`), `StoreManifest`, `CheckpointRecord`, and `Snapshot` encodes to a single
-   newline-free line and decodes back identically.
-4. **Batch framing and scanner prefix laws:** encoding any non-empty batch produces `\n`-terminated
-   bytes that `scanLogBytes` classifies as `Complete` with exact offsets/lengths; truncating the
-   final bytes by `1..len-1` bytes (or dropping the final line of a multi-event batch) classifies as
-   `TornTail` with `validPrefixBytes` immediately before the torn batch; injecting corrupt bytes
-   followed by another line classifies as `MidFileCorruption`.
+   preserves `_`, caps slug to 48 chars before trimming trailing `-`, never matches a bare Windows
+   reserved name, is deterministic, rejects lone UTF-16 surrogates, and distinguishes case-only
+   variants.
+3. **JSONL wire round-trip law:** any `StoredEvent[Payload]` with persistable RFC 8259 JSON or
+   Binary payload (arbitrary `Long` coordinates up to `Long.MaxValue`, arbitrary scalar-valid
+   Unicode/`U+0000`/`\n` strings, optional `StreamType` and `EventMetadata`), `StoreManifest`,
+   `CheckpointRecord`, and `Snapshot` encodes to a single newline-free line and decodes back to a
+   semantically equal value.
+4. **Batch framing and scanner prefix laws:** encoding any validated non-empty same-stream batch
+   produces `\n`-terminated bytes that `scanLogBytes` classifies as `Complete` with exact
+   offsets/lengths; truncating the final bytes by `1..len-1` bytes (or dropping the final line of a
+   multi-event batch) classifies as `TornTail` with `validPrefixBytes` immediately before the torn
+   batch; injecting corrupt bytes followed by another line or a complete `\n`-terminated `v: 2`
+   record at EOF classifies as `MidFileCorruption`; exceeding `Long.MaxValue` classifies as
+   `OffsetOverflow`.
 
 ## Differences from the source
 
 | Source (`moonrockz/eventing` v0.5.0) | Scala (`eventing-scala`) | Reason | Label |
 | --- | --- | --- | --- |
-| Separate `pkgs/eventing-jsonl/core` (4-target) and `pkgs/eventing-jsonl` (3-target) packages | Single 3-target cross-project `modules/jsonl` (`eventing-jsonl`) with pure core types and `kyo-system` OS runtime | All three Scala targets (JVM, Scala.js on Node.js, Scala Native) support `kyo-system` and `kyo-schema-json` (Owner decision, 2026-12-11) | Owner |
-| Custom `@json.Json` manipulation + `@base64` | `kyo.Json` + `kyo.Structure.Value` (`kyo-schema-json`) + pure RFC 4648 Base64 & RFC 3629 UTF-8 helpers | Uses standard Kyo JSON library per 2026-12-11 Owner decision while keeping strict UTF-8 and Base64 error reporting identical across all 3 targets (JSONL-FMT-1, JSONL-FMT-2) | Call |
-| `raise JsonlConfigError` / `JsonlFormatError` / `JsonlFsError` | Pure smart constructors/codecs return `Either[E, A]`; `JsonlFileSystem` returns `A < (Async & Abort[JsonlFsError])` | Functional Scala errors-as-values + Kyo effects | Call |
-| `with_lock(..., body: async () -> Unit)` | Generic `withLock[A](...)(body: => A < (Async & Abort[JsonlFsError])): A < (Async & Abort[JsonlFsError])` | Eliminates mutable result shuttling (JSONL-FMT-4) | Call |
-| `ByteOffset::advance` unchecked `Int64` addition | Checked `ByteOffset.advance: Either[JsonlFsError, ByteOffset]` | Prevents 64-bit wraparound at `Long.MaxValue` (JSONL-FMT-3) | Call |
-| `InMemoryFileSystem` with `priv mut` fields | `InMemoryFileSystem.init` with `AtomicRef` + `Meter` mutex under `Sync`/`Async` | Functional Scala + Kyo explicit effects, fiber-safe (JSONL-FMT-5) | Call |
+| Separate `pkgs/eventing-jsonl/core` (4-target) and `pkgs/eventing-jsonl` (3-target) packages | Single 3-target cross-project `modules/jsonl` (`eventing-jsonl`) with direct dependencies `eventing-core`, `kyo-schema-json`, and `kyo-system` (plus Kyo's declared platform transitives, zero JMH on all 3 targets) | All three Scala targets (JVM, Scala.js on Node.js, Scala Native) support `kyo-system` and `kyo-schema-json` (Owner decision, 2026-12-11; P3.1) | Owner |
+| Custom `@json.Json` manipulation + `@base64` (last-write-wins duplicate keys) | `kyo.Json` + `kyo.Structure.Value` (`kyo-schema-json`) + strict RFC 8259 pre-scan + duplicate-key rejection + persistable JSON subset validation + `java.util.Base64` with strict RFC 4648 checks (accepting legacy unpadded `AA`/`AAA` on read) | Reuses standard Kyo JSON & stdlib Base64 while guaranteeing strict, identical RFC 8259/4648/3629 behavior across JVM, JS, and Native (JSONL-FMT-1, JSONL-FMT-2) | Call |
+| Complete `\n`-terminated `v: 2` record at EOF classified as `TornTail` (`scanner.mbt:136`) | Complete `\n`-terminated `UnsupportedRecordVersion` / semantic-error record at EOF classified as fatal `MidFileCorruption` | Prevents `RepairTornTail` from silently truncating and deleting future-version records (P1.1) | Call |
+| `encode_event_batch` accepts mixed-stream arrays | `encodeEventBatch` validates same-stream membership and persistable payloads, returning `Either[JsonlFormatError, Chunk[Byte]]` | Prevents emitting corrupt multi-stream batches that `scanLogBytes` rejects (P2.1) | Call |
+| `SafeFileStem` accepts lone UTF-16 surrogates (which collapse to `U+FFFD`) | `SafeFileStem.forStream`/`forProjection` return `Either[JsonlFormatError, SafeFileStem]` rejecting lone UTF-16 surrogates | Prevents silent stem collision between distinct surrogate strings (P1.4) | Call |
+| `ByteOffset::advance` unchecked `Int64` addition | Checked `ByteOffset.advance` + fatal `LogScanOutcome.OffsetOverflow` | Prevents 64-bit wraparound at `Long.MaxValue` and never authorizes repair on overflow (JSONL-FMT-3) | Call |
+| `JsonlFileSystem` exposes only `file_size` and `with_lock` returning `Unit` | `JsonlFileSystem` adds `fileStat` (size + identity + mtime) and generic `withLock[A]` / `withInProcessGate[A]` | Enables equal-size/larger replacement detection without extra reads and eliminates mutable result cells (JSONL-FMT-4) | Call |
+| `InMemoryFileSystem` with `priv mut` fields | `InMemoryFileSystem.init` with `AtomicRef` + `Meter.initMutexUnscoped` under `Sync`/`Async` | Functional Scala + Kyo explicit effects, fiber-safe without requiring `Scope` (JSONL-FMT-5) | Call |
 | Four targets (`wasm`, `wasm-gc`, `js`, `native`) | Three targets (`jvm`, `js`, `native`) | Scala cross-platform targets (Owner decision, 2026-12-10 & 2026-12-11) | Owner |
 
 ## Test Mapping

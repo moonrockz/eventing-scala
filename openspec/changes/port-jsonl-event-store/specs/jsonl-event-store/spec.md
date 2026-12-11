@@ -22,11 +22,11 @@ When a JSONL store opens a root directory, the system SHALL create the directory
 - **THEN** opening fails with `JsonlOpenError.LayoutMismatch` without modifying any file on disk
 
 #### Scenario: Reopening a newer unsupported format version fails cleanly
-- **WHEN** a directory contains a `manifest.json` with `format_version` greater than `1`
-- **THEN** opening fails with `JsonlOpenError.UnsupportedFormatVersion` without modifying any file on disk
+- **WHEN** a directory contains a `manifest.json` with `format_version` greater than `1` (whether its `layout` token is known or unknown)
+- **THEN** opening checks `format_version` before parsing version-specific fields and fails with `JsonlOpenError.UnsupportedFormatVersion` without modifying any file on disk
 
 ### Requirement: Dual canonical on-disk layouts over one shared lazy index
-The JSONL event store SHALL support both `JsonlLayout.SingleLog` (persisting all events in `<root>/events.jsonl`) and `JsonlLayout.PerStream` (persisting each stream's events in `<root>/streams/<SafeFileStem>.jsonl` with no separate redundant global index file on disk), and SHALL maintain a shared incremental in-memory byte-offset index so payloads are loaded lazily from disk only for requested read slices.
+The JSONL event store SHALL support `JsonlLayout.SingleLog` (`<root>/events.jsonl` in strictly ascending `GlobalPosition` order) and `JsonlLayout.PerStream` (`<root>/streams/<SafeFileStem>.jsonl` bound to each stream's canonical path, with no redundant global index file), and SHALL verify decoded record identity on every lazy read.
 
 #### Scenario: SingleLog appends events into events.jsonl in global order
 - **WHEN** events are appended across multiple streams to a `SingleLog` store
@@ -36,35 +36,39 @@ The JSONL event store SHALL support both `JsonlLayout.SingleLog` (persisting all
 - **WHEN** events are appended to stream `"session-1"` and stream `"session-2"` in a `PerStream` store
 - **THEN** each stream is written only to its own `<root>/streams/<SafeFileStem>.jsonl` file in a single append operation, no separate global index file is created, and `readAll` returns all events across both streams in strictly ascending `GlobalPosition` order
 
-#### Scenario: Lazy byte-offset reads preserve full payload fidelity
+#### Scenario: Lazy byte-offset reads preserve full payload fidelity and verify record identity
 - **WHEN** a store indexes committed events and serves `readStream` or `readAll` with a `BatchSize` limit
-- **THEN** the store reads only the byte ranges of the matching records and returns freshly isolated `StoredEvent[Payload]` values
+- **THEN** the store reads only the byte ranges of the matching records on a warm index, verifies decoded `(eventId, streamId, streamVersion, globalPosition)` matches the index entry, and returns freshly isolated `StoredEvent[Payload]` values
 
 ### Requirement: Atomic append, optimistic concurrency, and StreamType consistency
-When `append` executes against a JSONL event store, the system SHALL check `ExpectedVersion` (`Any`, `NoStream`, `StreamExists`, `Exact(v)`), enforce immutable `StreamType` consistency per stream, serialize the entire batch into a single append buffer with `batch` framing when `events.size > 1`, and persist all events atomically or persist zero events on failure.
+When `append` executes, the system SHALL pre-validate `ExpectedVersion`, immutable `StreamType`, persistable JSON payloads, scalar-valid identifiers, and checked byte offsets BEFORE writing, SHALL serialize the batch into one append buffer with `batch` framing when `events.size > 1`, and SHALL write zero batch bytes on any pre-write rejection.
 
 #### Scenario: Optimistic concurrency mismatch rejects the entire batch atomically
 - **WHEN** a stream is at version `2` and `append` supplies `ExpectedVersion.Exact(1)` with two new events
-- **THEN** `append` writes zero bytes to disk and aborts with `EventStoreError.ConcurrencyConflict` carrying `streamId`, `expected`, and `actual = Maybe.Present(2)`
+- **THEN** `append` writes zero batch bytes (without reading `EventClock`) and aborts with `EventStoreError.ConcurrencyConflict` carrying `streamId`, `expected`, and `actual = Maybe.Present(2)`
 
 #### Scenario: Empty batch validates preconditions without creating absent streams
 - **WHEN** `append` receives an empty `Chunk` on an absent stream with `ExpectedVersion.NoStream`
-- **THEN** `append` succeeds with `nextExpectedVersion = Maybe.Absent`, `recordedEvents = Chunk.empty`, and creates no stream file or event line
+- **THEN** `append` succeeds with `nextExpectedVersion = Maybe.Absent`, `recordedEvents = Chunk.empty`, writes zero batch bytes, and creates no stream file or event line
 
 #### Scenario: Conflicting StreamType on an existing stream aborts with InvalidStream
 - **WHEN** a stream already exists with `StreamType("session")` and `append` supplies `StreamType("ledger")`
-- **THEN** `append` writes zero bytes and aborts with `EventStoreError.InvalidStream`
+- **THEN** `append` writes zero batch bytes and aborts with `EventStoreError.InvalidStream`
+
+#### Scenario: Non-persistable JSON payload aborts with CodecError before writing
+- **WHEN** `append` or `snapshot.save` receives a `Payload.Json` containing non-RFC-8259 `Structure.Value` leaves (`Bytes`, `MapEntries`, `VariantCase`, `Instant`, `Duration`), non-finite `Decimal`, or lone UTF-16 surrogates
+- **THEN** the operation writes zero bytes and aborts with `EventStoreError.CodecError`
 
 ### Requirement: Global EventId uniqueness and idempotent append retry
 The JSONL event store SHALL enforce global `EventId` uniqueness across all streams in both `SingleLog` and `PerStream` layouts, SHALL reject intra-batch duplicates and conflicting `EventId` reuse atomically with `EventStoreError.DuplicateEventId`, and SHALL treat a retry with the exact committed `EventId` sequence at the original pre-append `NoStream` or `Exact(v)` position as idempotent.
 
 #### Scenario: Retrying a committed batch returns the original AppendResult without duplicating lines
 - **WHEN** a caller appends `[e1, e2]` at `ExpectedVersion.NoStream` (or `Exact(v)`), appends a later batch `[e3]`, and then retries `[e1, e2]` at the original `NoStream` (or `Exact(v)`)
-- **THEN** the retry writes zero bytes and returns the exact original `AppendResult` with original `StreamVersion` and `GlobalPosition` coordinates
+- **THEN** the retry writes zero batch bytes and returns the exact original `AppendResult` with original `StreamVersion` and `GlobalPosition` coordinates
 
 #### Scenario: Reusing an EventId on another stream fails atomically
 - **WHEN** a caller appends an event to stream B using an `EventId` already committed on stream A
-- **THEN** the store writes zero bytes, leaves stream B unmodified, and aborts with `EventStoreError.DuplicateEventId`
+- **THEN** the store writes zero batch bytes, leaves stream B unmodified, and aborts with `EventStoreError.DuplicateEventId`
 
 ### Requirement: Stream reads, global reads, and streamVersion semantics
 The JSONL event store SHALL implement `readStream` (`Forward` and `Backward`, optional inclusive `fromVersion`, optional `BatchSize`), `readAll` (ascending `GlobalPosition`, optional exclusive `afterPosition`, optional `StreamType` filter, optional `BatchSize`), and `streamVersion` identically across `SingleLog` and `PerStream`.

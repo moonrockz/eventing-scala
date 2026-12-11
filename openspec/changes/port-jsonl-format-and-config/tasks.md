@@ -16,41 +16,60 @@ Bead: `eventing-scala-9gj.3.1`
   `modules/jsonl/src/main/scala/moonrockz/eventing/jsonl/SafeFileStem.scala`.
 - [ ] 1.3 Add `JsonlConfigAndStemTest.scala` and `ConfigAndStemLaws.scala` verifying config bounds,
   path rule precedence (including full source whitespace set), explicit layout requirement, unsafe
-  characters, Windows reserved names, case-only collision resistance, and exact MoonBit FNV-1a-64
-  golden digests on JVM, Scala.js, and Scala Native.
+  characters, Windows reserved names, `SafeFileStem` `_` preservation and 48-char-before-dash-trim
+  golden vectors (`A_B`, 47 `a` + `.b`, Unicode-only, `é🌙`), lone UTF-16 surrogate rejection
+  (`\uD800` / `\uDC00`), case-only collision resistance, and exact MoonBit FNV-1a-64 golden digests
+  on JVM, Scala.js, and Scala Native.
 
 ## 2. Wire codec, strict UTF-8/Base64, and pure log scanner
 
 - [ ] 2.1 Implement `JsonlFormatError`, `BatchPosition`, `DecodedEventLine`, `StoreManifest`,
-  `CheckpointRecord`, strict RFC 3629 UTF-8 validation, strict RFC 4648 Base64 codec, and
-  `JsonlCodec` (backed by `kyo.Json` and `kyo.Structure.Value`) in
+  `CheckpointRecord`, strict RFC 3629 UTF-8 validation, `java.util.Base64` with strict RFC 4648
+  checks (accepting unpadded `AA`/`AAA` on read, emitting canonical padded output), strict RFC 8259
+  lexical/depth/size pre-scanner, persistable `Payload.Json` validation, same-stream validated
+  `encodeEventBatch`, version-before-layout `decodeManifest`, and `JsonlCodec` (backed by `kyo.Json`
+  and `kyo.Structure.Value`) in
   `modules/jsonl/src/main/scala/moonrockz/eventing/jsonl/JsonlCodec.scala`.
-- [ ] 2.2 Implement `ScannedEventRecord`, `LogScanOutcome`, and pure `@tailrec`
-  `LogScanner.scanLogBytes` (complete logs, EOF truncated line/invalid UTF-8/incomplete batch ->
-  `TornTail`, mid-file invalid UTF-8/malformed JSON/broken batch progression -> `MidFileCorruption`,
-  checked 64-bit `ByteOffset` arithmetic) in
+- [ ] 2.2 Implement `ScannedEventRecord`, `LogScanOutcome` (`Complete`, `TornTail`,
+  `MidFileCorruption`, `OffsetOverflow`), and pure `@tailrec` `LogScanner.scanLogBytes` (complete
+  logs, EOF truncated line/invalid UTF-8/malformed JSON/trailing empty line/incomplete batch ->
+  `TornTail`, complete LF-terminated `UnsupportedRecordVersion` or semantic/duplicate-key/batch
+  error at EOF -> fatal `MidFileCorruption`, mid-file corruption -> `MidFileCorruption`, checked
+  64-bit `ByteOffset` arithmetic -> `OffsetOverflow`) in
   `modules/jsonl/src/main/scala/moonrockz/eventing/jsonl/LogScanner.scala`.
 - [ ] 2.3 Add `JsonlCodecAndScannerTest.scala` and `CodecAndScannerLaws.scala` covering JSON and
-  Binary externally tagged unions, ambiguous/empty/duplicate-key payload rejection, `Long.MaxValue`
-  and `> 2^53 - 1` lossless coordinates, optional field omission, `U+0000`/`\n`/Unicode strings,
-  strict UTF-8/Base64 failure cases, multi-event batch framing, `TornTail`, and `MidFileCorruption`
-  on JVM, Scala.js, and Scala Native.
+  Binary externally tagged unions, bidirectional MoonBit v1 golden fixtures for all 4 document
+  kinds, persistable JSON rejection (`Bytes`, `MapEntries`, `VariantCase`, `Instant`, `Duration`,
+  non-finite `Decimal`, lone UTF-16 surrogates), strict RFC 8259 syntax rejection (`01`, `1.`,
+  `"\q"`, raw NUL/LF in strings, duplicate keys, depth/collection/exponent limits), Base64 matrix
+  (`""`, `AA==`, `AAA=`, `AA`, `AAA`, `AB==`, `AAB=`, `AA=A`, `AAA=AAAA`, whitespace, URL-safe),
+  `Long.MaxValue` and `> 2^53 - 1` lossless coordinates, optional field omission, mixed-stream
+  `encodeEventBatch` rejection, `v: 2` LF-terminated EOF fatal regression, `OffsetOverflow`
+  boundaries (`Long.MaxValue` empty, exact fit, max+1, unterminated tail at max), `TornTail`, and
+  `MidFileCorruption` on JVM, Scala.js, and Scala Native.
 
 ## 3. Open filesystem port and in-memory test backend
 
-- [ ] 3.1 Implement `FsPath`, `ByteOffset` (with checked `advance`), `ByteLength`, `LockMode`,
+- [ ] 3.1 Implement `FsPath` (strict `parse` precedence and lexical child-containment `join`),
+  `FileStat`, `ByteOffset` (with checked `advance`/`advanceLong`), `ByteLength`, `LockMode`,
   `JsonlFsError`, and `trait JsonlFileSystem` in
   `modules/jsonl/src/main/scala/moonrockz/eventing/jsonl/JsonlFileSystem.scala`, and `AtomicRef` +
-  `Meter`-backed `InMemoryFileSystem` in
+  `Meter.initMutexUnscoped`-backed `InMemoryFileSystem` (mapping `Abort[Closed]`, bumping file
+  `generation` on replacement) in
   `modules/jsonl/src/main/scala/moonrockz/eventing/jsonl/InMemoryFileSystem.scala`.
-- [ ] 3.2 Add unit tests for `FsPath`, `ByteOffset`/`ByteLength` bounds and overflow, and
-  `InMemoryFileSystem` operations and fault injection (`setForceLockTimeout`, `injectRawFile`,
-  `injectRawAppend`, `repairPrefix`, `readRange`, `listFiles`).
+- [ ] 3.2 Add unit tests for `FsPath` (`parse` and `join` edge cases: empty, control chars,
+  Unicode edge whitespace, leading/trailing spaces, separators, `.`/`..`, drive/UNC forms),
+  `ByteOffset`/`ByteLength` bounds and overflow, shared `JsonlFileSystem` contract edge cases
+  (parent creation, sorted non-hidden `listFiles`, absent `fileStat`/`fileSize`, missing
+  `readRange`/`repairPrefix`, EOF vs out-of-range `IoFailure`, synthetic `2^32`/`Long.MaxValue`
+  range guards), and `InMemoryFileSystem` fiber tests (typed body failure, forced timeout without
+  body execution, cancellation + reacquisition, concurrent append without lost bytes).
 
 ## 4. Verification and review
 
 - [ ] 4.1 Run `mise run check` (`Strict`) and confirm non-zero `kyo-test` counts on JVM, Scala.js,
   and Scala Native for `core`, `testkit`, `conformance`, `memory`, and `jsonl`, and confirm zero
-  `org.openjdk.jmh` on `jsonlJVM/Compile/fullClasspath`.
+  `org.openjdk.jmh` on `jsonlJVM/Compile/fullClasspath`, `jsonlJS/Compile/fullClasspath`, and
+  `jsonlNative/Compile/fullClasspath`.
 - [ ] 4.2 Run read-only `code-review` against `CODING_STANDARDS.md` and
   `port-jsonl-format-and-config`, and fix all confirmed findings before merging into `campaign/wave-c`.
