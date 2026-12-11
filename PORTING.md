@@ -45,9 +45,9 @@ change to the plan needs a new approval.
 | `jsonl-format-and-config` | 5 | `eventing-jsonl` | C | ported |
 | `jsonl-event-store` | 7 | `eventing-jsonl` | C | ported |
 | `jsonl-runtime-and-recovery` | 5 | `eventing-jsonl` | C | ported |
-| `sqlite-connection-schema` | 6 | `eventing-sqlite` | D | in progress |
-| `sqlite-event-store` | 6 | `eventing-sqlite` | D | in progress |
-| `sqlite-inline-projections` | 4 | `eventing-sqlite` | D | in progress |
+| `sqlite-connection-schema` | 6 | `eventing-sqlite` | D | ported |
+| `sqlite-event-store` | 6 | `eventing-sqlite` | D | ported |
+| `sqlite-inline-projections` | 4 | `eventing-sqlite` | D | ported |
 | `postgres-schema-and-config` | 4 | `eventing-postgres` | D | not started |
 | `postgres-event-store` | 6 | `eventing-postgres` | D | not started |
 | `postgres-async-coordination` | 4 | `eventing-postgres` | D | not started |

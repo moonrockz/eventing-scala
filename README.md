@@ -6,10 +6,11 @@ Pure functional Event Sourcing, Decider, View, Reactor, and EventStore primitive
 This repository is a port of [moonrockz/eventing](https://github.com/moonrockz/eventing) (MoonBit).
 [PORTING.md](PORTING.md) has the pinned source, the capability map and the parity status.
 Wave A (`event-primitives`, `decider-view-reactor`, `event-codec-upcasting`), Wave B
-(`event-store-contract`, `testing-kits`, `in-memory-event-store`), and Wave C
-(`jsonl-format-and-config`, `jsonl-event-store`, `jsonl-runtime-and-recovery`) are implemented
-across `eventing-core`, `eventing-testkit`, `eventing-conformance`, `eventing-memory`, and
-`eventing-jsonl`.
+(`event-store-contract`, `testing-kits`, `in-memory-event-store`), Wave C
+(`jsonl-format-and-config`, `jsonl-event-store`, `jsonl-runtime-and-recovery`), and Wave D.1
+(`sqlite-connection-schema`, `sqlite-event-store`, `sqlite-inline-projections`) are implemented
+across `eventing-core`, `eventing-testkit`, `eventing-conformance`, `eventing-memory`,
+`eventing-jsonl`, and `eventing-sqlite`.
 
 ## How this repository is built
 
@@ -34,6 +35,7 @@ issues, shared skills and review agents, mise tasks, git hooks and one CI gate (
 | `modules/conformance` | `eventing-conformance` | Shared backend-agnostic `EventStore`, `CheckpointStore`, and `SnapshotStore` conformance suite (`ConformanceHarness`, `ConformanceChecks`, `EventStoreConformanceSuite`). JVM, Scala.js and Scala Native |
 | `modules/memory` | `eventing-memory` | Deterministic in-memory `EventStore`, `CheckpointStore`, and `SnapshotStore` backed by Kyo `AtomicRef` with direct `Sync` and `Async` APIs. JVM, Scala.js and Scala Native |
 | `modules/jsonl` | `eventing-jsonl` | Local append-only JSONL `EventStore`, `CheckpointStore`, and `SnapshotStore` (`SingleLog` and `PerStream` layouts, streaming torn-tail crash recovery, two-tier POSIX/Node locking, and `InMemoryFileSystem`) backed by `kyo-schema-json` and `kyo-system`. JVM, Scala.js (Node.js) and Scala Native |
+| `modules/sqlite` | `eventing-sqlite` | Embedded SQLite `EventStore`, `CheckpointStore`, `SnapshotStore`, and transactional inline projection hooks (`SqliteDatabase`, `SqliteTransaction`, `SqliteInlineProjection`, `SqliteSqlGuard`) backed by `kyo-sql-sqlite` (zero JDBC). JVM, Scala.js (Node.js) and Scala Native |
 | `openspec/` | | Requirements, change proposals and the `moonrockz-design` schema |
 | `.agents/skills/` | | Canonical agent skills (`.claude/skills/` links to them) |
 | `.config/mise/config.toml` | | Pinned tools and every task |
@@ -42,13 +44,15 @@ issues, shared skills and review agents, mise tasks, git hooks and one CI gate (
 
 Install [mise](https://mise.jdx.dev/). It installs every other tool: Temurin JDK 25, sbt, Node.js,
 OpenSpec, the Mission Control CLIs, lefthook and yamllint. The Scala Native tests also need clang
-(Xcode Command Line Tools on macOS, the `clang` package on Linux).
+and OpenSSL headers/libraries (`openssl` via Homebrew on macOS; `clang` and `libssl-dev` on Linux),
+and the Scala.js SQLite tests need `npm ci` to install the pinned `koffi` native FFI binding.
 
 ```shell
 git clone https://github.com/moonrockz/eventing-scala.git
 cd eventing-scala
 mise trust
 mise install
+npm ci                  # installs pinned koffi for Scala.js SQLite tests
 mise run hooks:install
 bd bootstrap            # Beads issues, if you use bd
 ```
