@@ -757,6 +757,12 @@ object JsonlCodec:
   private[jsonl] def validateMetadataForEncode(
       metadata: EventMetadata
   ): Either[JsonlFormatError, Unit] =
+    validateMetadataForEncodeWith(metadata, maxJsonCollectionEntries)
+
+  private[jsonl] def validateMetadataForEncodeWith(
+      metadata: EventMetadata,
+      maxCollectionEntries: Int
+  ): Either[JsonlFormatError, Unit] =
     for
       _ <- metadata.correlationId match
         case Maybe.Present(cid) => checkScalarText(cid.value, "metadata.correlation_id")
@@ -765,6 +771,15 @@ object JsonlCodec:
         case Maybe.Present(cid) => checkScalarText(cid.value, "metadata.causation_id")
         case Maybe.Absent       => Right(())
       entries = metadata.entries
+      _ <-
+        if entries.size > maxCollectionEntries then
+          Left(
+            JsonlFormatError.InvalidField(
+              "metadata.custom",
+              s"custom metadata entries (${entries.size}) exceed maximum allowed collection size ($maxCollectionEntries)"
+            )
+          )
+        else Right(())
       _ <-
         @tailrec
         def loop(i: Int): Either[JsonlFormatError, Unit] =

@@ -255,7 +255,7 @@ class JsonlCodecAndScannerTest extends Test[Any]:
       val deepBad = ("[" * 515) + "1" + ("]" * 515)
       assert(JsonlCodec.decodeEventLine(s"""$base{"json":$deepBad}}""").isLeft)
 
-      // Effective collection entry limit helper check.
+      // Effective collection entry limit helper check (both JSON collections and custom metadata).
       assert(
         JsonlCodec.validateRfc8259Json("[1,2]", maxDepth = 16, maxCollectionEntries = 1).isLeft
       )
@@ -263,6 +263,13 @@ class JsonlCodecAndScannerTest extends Test[Any]:
         JsonlCodec
           .validateRfc8259Json("""{"x":1,"y":2}""", maxDepth = 16, maxCollectionEntries = 1)
           .isLeft
+      )
+      val metaTwo = EventMetadata.empty.withCustom("a", "1").withCustom("b", "2")
+      assert(JsonlCodec.validateMetadataForEncodeWith(metaTwo, maxCollectionEntries = 2).isRight)
+      assert(
+        JsonlCodec.validateMetadataForEncodeWith(metaTwo, maxCollectionEntries = 1) match
+          case Left(JsonlFormatError.InvalidField("metadata.custom", _)) => true
+          case _                                                         => false
       )
     }
 

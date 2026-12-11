@@ -4,6 +4,7 @@ import java.net.InetAddress
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path as JPath
+import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.util.concurrent.atomic.AtomicLong as JAtomicLong
@@ -188,19 +189,34 @@ private[jsonl] object PlatformLock:
         val _ = unistd.write(fd, buf, bytes.length.toUSize)
       }
 
-  private def writeSharedClaim(sentinelStr: String): JPath =
+  private def writeSharedClaim(sentinelStr: String): Either[Throwable, JPath] =
     val pid = unistd.getpid()
     val token = s"posix-$pid-${sharedClaimSeq.incrementAndGet()}"
     val claimPath = JPath.of(s"$sentinelStr.shared.$token")
+    val sentinelPath = JPath.of(sentinelStr)
+    val tmpName = s".${sentinelPath.getFileName.toString}.shared.tmp.$token"
+    val tmpPath = Option(sentinelPath.getParent) match
+      case Some(parent) => parent.resolve(tmpName)
+      case None         => JPath.of(tmpName)
     val payload = s"$localHostname\n$pid\n$token".getBytes(StandardCharsets.UTF_8)
-    val _ = Files.write(
-      claimPath,
-      payload,
-      StandardOpenOption.CREATE,
-      StandardOpenOption.TRUNCATE_EXISTING,
-      StandardOpenOption.WRITE
-    )
-    claimPath
+    Try {
+      val _ = Files.write(
+        tmpPath,
+        payload,
+        StandardOpenOption.CREATE_NEW,
+        StandardOpenOption.WRITE
+      )
+      val _ = Files.move(
+        tmpPath,
+        claimPath,
+        StandardCopyOption.ATOMIC_MOVE,
+        StandardCopyOption.REPLACE_EXISTING
+      )
+      claimPath
+    }.toEither.left.map { ex =>
+      val _ = Try(Files.deleteIfExists(tmpPath))
+      ex
+    }
 
   private def closeFdQuietly(
       fd: Int,
@@ -287,10 +303,10 @@ private[jsonl] object PlatformLock:
                       fcntlSetLk(fd, lockType) match
                         case Right(()) =>
                           if shared then
-                            Try(writeSharedClaim(sentinelStr)) match
-                              case scala.util.Success(claimPath) =>
+                            writeSharedClaim(sentinelStr) match
+                              case Right(claimPath) =>
                                 Right((fd, Option(claimPath)))
-                              case scala.util.Failure(ex) =>
+                              case Left(ex) =>
                                 closeFdQuietly(fd, clearMarker = false, sharedClaimPath = None)
                                 Left(
                                   Some(
