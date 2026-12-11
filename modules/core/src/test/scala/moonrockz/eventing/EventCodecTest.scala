@@ -479,8 +479,10 @@ class EventCodecTest extends Test[Any]:
           val step1 = Upcaster.forEventType(v1, payload => Right((v2, payload)))
           val step2 =
             Upcaster.forEventType(v2, _ => Left(CodecError.UpcastFailed(v2, "corrupt v2 field")))
-          val step3 =
-            Upcaster((_, _) => Left(CodecError.UpcastFailed(v3, "step 3 should not run")))
+          val step3 = Upcaster { (_, _) =>
+            assert(false)
+            Left(CodecError.UpcastFailed(v3, "step 3 should not run"))
+          }
           val pipeline = Upcaster.pipeline(Chunk(step1, step2, step3))
           val input = Payload.Json(
             JsonValue.Obj(ListMap("amount" -> JsonValue.Number(JsonNumber.fromLong(10L))))
@@ -583,6 +585,37 @@ class EventCodecTest extends Test[Any]:
           assert(decodedStored.map(_.metadata) == Right(stored.metadata))
           assert(stored.eventType == v1)
           assert(stored.data == rawPayload)
+
+          val failingUpcaster =
+            Upcaster.forEventType(v1, _ => Left(CodecError.UpcastFailed(v1, "bad v1 payload")))
+          val guardedCodec = EventCodec
+            .instance[BankEvent](
+              encode = baseCodec.encode,
+              decode = (_, _) =>
+                assert(false)
+                Left(CodecError.UnknownEventType(v1))
+            )
+            .withUpcaster(failingUpcaster)
+          assert(
+            guardedCodec.decode(v1, rawPayload) == Left(
+              CodecError.UpcastFailed(v1, "bad v1 payload")
+            )
+          )
+
+          val unknownStored = stored.copy(data = Payload.Json(JsonValue.Str("not-an-object")))
+          codec.decodeStored(unknownStored) match
+            case Left(CodecError.MalformedPayload(actualType, reason)) =>
+              assert(actualType == v1)
+              assert(reason.nonEmpty)
+            case other =>
+              fail(s"expected MalformedPayload from decodeStored, got $other")
+
+          val unknownTypeStored =
+            for unknownType <- EventType.parse("account.unknown.v9")
+            yield codec.decodeStored(stored.copy(eventType = unknownType)) == Left(
+              CodecError.UnknownEventType(unknownType)
+            )
+          assert(unknownTypeStored == Right(true))
           true
 
       assert(result == Right(true))

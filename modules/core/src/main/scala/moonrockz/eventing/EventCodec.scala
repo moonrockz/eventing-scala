@@ -37,7 +37,9 @@ end EncodedEvent
   * explicit `using` clause when selecting between multiple codecs matters.
   */
 trait EventCodec[E]:
-  /** Encodes a domain event `E` into an `EncodedEvent` carrying explicit wire metadata. */
+  /** Encodes a domain event `E` into an `EncodedEvent` carrying explicit `EventType`,
+    * `SchemaVersion`, and `Payload`.
+    */
   def encode(event: E): Either[CodecError, EncodedEvent]
 
   /** Decodes an explicit `(eventType, payload)` pair into a domain event `E`. */

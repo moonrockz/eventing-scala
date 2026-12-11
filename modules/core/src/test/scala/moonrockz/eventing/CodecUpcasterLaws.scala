@@ -463,8 +463,10 @@ class CodecUpcasterLaws extends PropertyTest[Any]:
           yield
             val expectedError = CodecError.UpcastFailed(et, "stop here")
             val failing = Upcaster((_, _) => Left(expectedError))
-            val later =
-              Upcaster((_, _) => Left(CodecError.UpcastFailed(sentinel, "must not run")))
+            val later = Upcaster { (_, _) =>
+              assert(false)
+              Left(CodecError.UpcastFailed(sentinel, "must not run"))
+            }
             Upcaster.pipeline(Chunk(Upcaster.identity, failing, later))(et, payload) == Left(
               expectedError
             ) &&
