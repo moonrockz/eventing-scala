@@ -254,6 +254,76 @@ class SqliteDatabaseTest extends Test:
     putIntBE(out, dataOff + pageSize, if corruptChecksum then cksum ^ 1 else cksum)
     Chunk.from(out)
 
+  private def buildMultiSegmentHotJournalBytes(
+      mainBytes: Chunk[Byte],
+      seg2UserVersion: Int,
+      corruptSeg1Checksum: Boolean = false,
+      corruptSeg2Checksum: Boolean = false
+  ): Chunk[Byte] =
+    val (pageSize, _) = SqliteHeaderGuard
+      .parseMainHeader(mainBytes.length.toLong, mainBytes)
+      .getOrElse(throw new AssertionError("Expected valid SQLite main DB"))
+    val sectorSize = 512
+    val recordSize = 4 + pageSize + 4
+    val seg1After = sectorSize + recordSize
+    val seg2HeaderOff =
+      val rem = seg1After % sectorSize
+      if rem == 0 then seg1After else seg1After + (sectorSize - rem)
+    val totalLen = seg2HeaderOff + sectorSize + recordSize
+    val out = new Array[Byte](totalLen)
+    def putIntBE(arr: Array[Byte], off: Int, v: Int): Unit =
+      arr(off) = ((v >>> 24) & 0xff).toByte
+      arr(off + 1) = ((v >>> 16) & 0xff).toByte
+      arr(off + 2) = ((v >>> 8) & 0xff).toByte
+      arr(off + 3) = (v & 0xff).toByte
+    val magic = Array[Byte](
+      0xd9.toByte,
+      0xd5.toByte,
+      0x05.toByte,
+      0xf9.toByte,
+      0x20.toByte,
+      0xa1.toByte,
+      0x63.toByte,
+      0xd7.toByte
+    )
+    val dbPageCount = mainBytes.length / pageSize
+    // Segment 1: page 2 with seed 0x11112222
+    magic.copyToArray(out, 0)
+    putIntBE(out, 8, 1)
+    val seed1 = 0x11112222
+    putIntBE(out, 12, seed1)
+    putIntBE(out, 16, dbPageCount)
+    putIntBE(out, 20, sectorSize)
+    putIntBE(out, 24, pageSize)
+    putIntBE(out, sectorSize, 2)
+    val seg1DataOff = sectorSize + 4
+    val cksum1 =
+      SqliteHeaderGuard.journalPageChecksum(Chunk.from(out), seg1DataOff, pageSize, seed1)
+    putIntBE(out, seg1DataOff + pageSize, if corruptSeg1Checksum then cksum1 ^ 1 else cksum1)
+
+    // Segment 2 at sector-aligned offset: page 1 with seg2UserVersion and distinct seed 0x33334444
+    magic.copyToArray(out, seg2HeaderOff)
+    putIntBE(out, seg2HeaderOff + 8, 1)
+    val seed2 = 0x33334444
+    putIntBE(out, seg2HeaderOff + 12, seed2)
+    putIntBE(out, seg2HeaderOff + 16, dbPageCount)
+    putIntBE(out, seg2HeaderOff + 20, sectorSize)
+    putIntBE(out, seg2HeaderOff + 24, pageSize)
+    val seg2RecOff = seg2HeaderOff + sectorSize
+    putIntBE(out, seg2RecOff, 1)
+    val seg2DataOff = seg2RecOff + 4
+    @tailrec
+    def copyPage1(i: Int): Unit =
+      if i < pageSize then
+        out(seg2DataOff + i) = mainBytes(i)
+        copyPage1(i + 1)
+    copyPage1(0)
+    putIntBE(out, seg2DataOff + 60, seg2UserVersion)
+    val cksum2 =
+      SqliteHeaderGuard.journalPageChecksum(Chunk.from(out), seg2DataOff, pageSize, seed2)
+    putIntBE(out, seg2DataOff + pageSize, if corruptSeg2Checksum then cksum2 ^ 1 else cksum2)
+    Chunk.from(out)
+
   private def awaitWaiterCount(
       db: SqliteDatabase,
       expected: Int,
@@ -747,6 +817,17 @@ class SqliteDatabaseTest extends Test:
           validJournal = buildHotJournalPage1Bytes(mainBytes, journalUserVersion = 5)
           corruptJournal =
             buildHotJournalPage1Bytes(mainBytes, journalUserVersion = 5, corruptChecksum = true)
+          multiSegJournal = buildMultiSegmentHotJournalBytes(mainBytes, seg2UserVersion = 6)
+          corruptSeg1Journal = buildMultiSegmentHotJournalBytes(
+            mainBytes,
+            seg2UserVersion = 6,
+            corruptSeg1Checksum = true
+          )
+          corruptSeg2Journal = buildMultiSegmentHotJournalBytes(
+            mainBytes,
+            seg2UserVersion = 6,
+            corruptSeg2Checksum = true
+          )
         yield
           assert(SqliteHeaderGuard.extractWalUserVersion(leWal, pageSize) == Some(3))
           assert(SqliteHeaderGuard.extractWalUserVersion(beWal, pageSize) == Some(4))
@@ -755,6 +836,41 @@ class SqliteDatabaseTest extends Test:
           assert(SqliteHeaderGuard.extractWalUserVersion(badCksumWal, pageSize) == None)
           assert(SqliteHeaderGuard.extractJournalUserVersion(validJournal, pageSize) == Some(5))
           assert(SqliteHeaderGuard.extractJournalUserVersion(corruptJournal, pageSize) == None)
+          assert(SqliteHeaderGuard.extractJournalUserVersion(multiSegJournal, pageSize) == Some(6))
+          assert(SqliteHeaderGuard.extractJournalUserVersion(corruptSeg1Journal, pageSize) == None)
+          assert(SqliteHeaderGuard.extractJournalUserVersion(corruptSeg2Journal, pageSize) == None)
+      }
+    }
+
+    "rejects multi-segment hot rollback journal with page 1 version 2 in a later segment without mutating files" in {
+      withTempDir("eventing-sqlite-multi-jrnl-") { dir =>
+        val dbPath = SqliteTestFs.join(dir, "multi-seg.sqlite")
+        for
+          _ <- createExternalFixture(
+            dbPath,
+            List(
+              "PRAGMA journal_mode = DELETE",
+              "CREATE TABLE t (id INTEGER PRIMARY KEY)",
+              "PRAGMA user_version = 1"
+            )
+          )
+          mainBefore <- Sync.defer(SqliteTestFs.readBytes(dbPath))
+          jrnlBefore <- Sync.defer {
+            val jrnl = buildMultiSegmentHotJournalBytes(mainBefore, seg2UserVersion = 2)
+            SqliteTestFs.writeBytes(s"$dbPath-journal", jrnl)
+            jrnl
+          }
+          openRes <- Abort.run[SqliteOpenError] {
+            SqliteDatabase.open(
+              SqliteConfig.file(mustPath(dbPath), fixedClock, FileJournalMode.Delete)
+            )
+          }
+          mainAfter <- Sync.defer(SqliteTestFs.readBytes(dbPath))
+          jrnlAfter <- Sync.defer(SqliteTestFs.readBytes(s"$dbPath-journal"))
+        yield
+          assert(openRes == Result.fail(SqliteOpenError.UnsupportedSchemaVersion(2, 1)))
+          assert(mainBefore == mainAfter)
+          assert(jrnlBefore == jrnlAfter)
       }
     }
 

@@ -206,40 +206,71 @@ private[sqlite] object SqliteHeaderGuard:
       journalBytes: Chunk[Byte],
       expectedPageSize: Int
   ): Option[Int] =
-    if journalBytes.length < 512 || !matchesBytes(journalBytes, 0, journalMagic) then None
-    else
-      val pageCount = readInt32BE(journalBytes, 8)
-      val cksumInit = readInt32BE(journalBytes, 12)
-      val sectorSizeRaw = readInt32BE(journalBytes, 20)
-      val journalPageSize = readInt32BE(journalBytes, 24)
-      val sectorSize =
-        if sectorSizeRaw >= 512 && (sectorSizeRaw & (sectorSizeRaw - 1)) == 0 then sectorSizeRaw
-        else 512
-      if journalPageSize != expectedPageSize || journalPageSize < 100 then None
+    val totalLen = journalBytes.length
+
+    @tailrec
+    def walkSegments(headerOffset: Int): Option[Int] =
+      if headerOffset < 0 || totalLen - headerOffset < 512 ||
+        !matchesBytes(journalBytes, headerOffset, journalMagic)
+      then None
       else
-        val recordSize = 4 + journalPageSize + 4
-        val maxRecords =
-          if pageCount > 0 then pageCount
-          else if pageCount == -1 && sectorSize <= journalBytes.length then
-            (journalBytes.length - sectorSize) / recordSize
-          else 0
+        val pageCount = readInt32BE(journalBytes, headerOffset + 8)
+        val cksumInit = readInt32BE(journalBytes, headerOffset + 12)
+        val sectorSizeRaw = readInt32BE(journalBytes, headerOffset + 20)
+        val rawJournalPageSize = readInt32BE(journalBytes, headerOffset + 24)
+        val journalPageSize =
+          if rawJournalPageSize == 0 then expectedPageSize else rawJournalPageSize
+        val sectorSize =
+          if sectorSizeRaw >= 512 && (sectorSizeRaw & (sectorSizeRaw - 1)) == 0 then sectorSizeRaw
+          else 512
+        val recordsStartLong = headerOffset.toLong + sectorSize.toLong
+        if journalPageSize != expectedPageSize || journalPageSize < 100 ||
+          recordsStartLong > totalLen.toLong
+        then None
+        else
+          val recordsStart = recordsStartLong.toInt
+          val recordSize = 4 + journalPageSize + 4
+          val remainingRecords = (totalLen - recordsStart) / recordSize
+          val (maxRecords, hasNextSegment) =
+            if pageCount > 0 then (math.min(pageCount, remainingRecords), true)
+            else if pageCount == 0 || pageCount == -1 then (remainingRecords, false)
+            else (0, false)
 
-        @tailrec
-        def scan(index: Int, offset: Int): Option[Int] =
-          if index >= maxRecords || offset < 0 || journalBytes.length - offset < recordSize then
-            None
+          // Returns Right(Some(userVer)) if page 1 was found, Right(None) if segment completed
+          // cleanly without page 1, or Left(()) if a record failed checksum/truncation so scanning
+          // must stop.
+          @tailrec
+          def scanRecords(index: Int, offset: Int): Either[Unit, Option[Int]] =
+            if index >= maxRecords then
+              if pageCount > 0 && maxRecords < pageCount then Left(())
+              else Right(None)
+            else if offset < 0 || totalLen - offset < recordSize then Left(())
+            else
+              val pageNo = readInt32BE(journalBytes, offset)
+              val dataOffset = offset + 4
+              val storedCksum = readInt32BE(journalBytes, dataOffset + journalPageSize)
+              val computedCksum =
+                journalPageChecksum(journalBytes, dataOffset, journalPageSize, cksumInit)
+              if computedCksum != storedCksum then Left(())
+              else if pageNo == 1 then Right(Some(readInt32BE(journalBytes, dataOffset + 60)))
+              else scanRecords(index + 1, offset + recordSize)
+
+          if maxRecords <= 0 then None
           else
-            val pageNo = readInt32BE(journalBytes, offset)
-            val dataOffset = offset + 4
-            val storedCksum = readInt32BE(journalBytes, dataOffset + journalPageSize)
-            val computedCksum =
-              journalPageChecksum(journalBytes, dataOffset, journalPageSize, cksumInit)
-            if computedCksum != storedCksum then None
-            else if pageNo == 1 then Some(readInt32BE(journalBytes, dataOffset + 60))
-            else scan(index + 1, offset + recordSize)
+            scanRecords(0, recordsStart) match
+              case Right(found @ Some(_)) => found
+              case Left(_)                => None
+              case Right(None)            =>
+                if !hasNextSegment then None
+                else
+                  val afterRecords = recordsStartLong + pageCount.toLong * recordSize.toLong
+                  val rem = afterRecords % sectorSize.toLong
+                  val nextHeader =
+                    if rem == 0L then afterRecords else afterRecords + (sectorSize.toLong - rem)
+                  if nextHeader <= headerOffset.toLong || nextHeader > totalLen.toLong then None
+                  else walkSegments(nextHeader.toInt)
 
-        if maxRecords <= 0 || sectorSize > journalBytes.length then None
-        else scan(0, sectorSize)
+    walkSegments(0)
 
   /** Official SQLite rollback journal page checksum (`pager_cksum`): sums every 200th unsigned byte
     * walking backwards from `pageSize - 200` down to `>= 0` starting from `cksumInit`.
