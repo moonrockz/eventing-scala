@@ -39,9 +39,9 @@ change to the plan needs a new approval.
 | `event-primitives` | 7 | `eventing-core` | A | ported |
 | `decider-view-reactor` | 6 | `eventing-core` | A | ported |
 | `event-codec-upcasting` | 4 | `eventing-core` | A | ported |
-| `event-store-contract` | 8 | `eventing-core` (contract), `eventing-conformance` (suite) | B | not started |
-| `in-memory-event-store` | 4 | `eventing-memory` | B | not started |
-| `testing-kits` | 3 | `eventing-testkit` | B | not started |
+| `event-store-contract` | 8 | `eventing-core` (contract), `eventing-conformance` (suite) | B | ported |
+| `in-memory-event-store` | 4 | `eventing-memory` | B | ported |
+| `testing-kits` | 3 | `eventing-testkit` | B | ported |
 | `jsonl-format-and-config` | 5 | `eventing-jsonl` | C | not started |
 | `jsonl-event-store` | 7 | `eventing-jsonl` | C | not started |
 | `jsonl-runtime-and-recovery` | 5 | `eventing-jsonl` | C | not started |

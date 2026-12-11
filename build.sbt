@@ -47,6 +47,9 @@ lazy val commonScalacOptions = Seq(
   "-feature",
   "-unchecked",
   "-Wunused:all",
+  // Kyo 1.0.0-RC7 inline expansions emit an internal `@nowarn` that Scala 3.9.0 flags as unused.
+  // Remove when a Kyo release stops emitting unused `@nowarn` annotations under Scala 3.9.
+  "-Wconf:msg=@nowarn annotation does not suppress any warnings:s",
   "-Werror"
 )
 
@@ -81,7 +84,20 @@ lazy val kyoTestNativeSettings = Seq(
 )
 
 lazy val root = (project in file("."))
-  .aggregate(core.jvm, core.js, core.native)
+  .aggregate(
+    core.jvm,
+    core.js,
+    core.native,
+    testkit.jvm,
+    testkit.js,
+    testkit.native,
+    conformance.jvm,
+    conformance.js,
+    conformance.native,
+    memory.jvm,
+    memory.js,
+    memory.native
+  )
   .settings(
     name := "eventing-scala",
     publish / skip := true,
@@ -98,8 +114,54 @@ lazy val core = crossProject(JVMPlatform, JSPlatform, NativePlatform)
     libraryDependencies ++= Seq(
       kyo("kyo-data"),
       kyo("kyo-schema"),
+      kyo("kyo-core"),
       kyo("kyo-schema-json") % Test
     ),
+    kyoDependencyCheckSettings
+  )
+  .jvmSettings(kyoTestJvmSettings)
+  .jsSettings(kyoTestJsSettings)
+  .nativeSettings(kyoTestNativeSettings)
+
+// Pure BDD Decider specification kit and deterministic test doubles (JVM, Scala.js, Scala Native).
+lazy val testkit = crossProject(JVMPlatform, JSPlatform, NativePlatform)
+  .crossType(CrossType.Pure)
+  .in(file("modules/testkit"))
+  .dependsOn(core)
+  .settings(
+    name := "eventing-testkit",
+    scalacOptions ++= commonScalacOptions,
+    kyoDependencyCheckSettings
+  )
+  .jvmSettings(kyoTestJvmSettings)
+  .jsSettings(kyoTestJsSettings)
+  .nativeSettings(kyoTestNativeSettings)
+
+// Shared backend-agnostic EventStore conformance suite (JVM, Scala.js, Scala Native).
+lazy val conformance = crossProject(JVMPlatform, JSPlatform, NativePlatform)
+  .crossType(CrossType.Pure)
+  .in(file("modules/conformance"))
+  .dependsOn(core, testkit)
+  .settings(
+    name := "eventing-conformance",
+    scalacOptions ++= commonScalacOptions,
+    libraryDependencies ++= Seq(
+      kyo("kyo-test-api")
+    ),
+    kyoDependencyCheckSettings
+  )
+  .jvmSettings(kyoTestJvmSettings)
+  .jsSettings(kyoTestJsSettings)
+  .nativeSettings(kyoTestNativeSettings)
+
+// Deterministic in-memory EventStore, CheckpointStore, and SnapshotStore (JVM, Scala.js, Scala Native).
+lazy val memory = crossProject(JVMPlatform, JSPlatform, NativePlatform)
+  .crossType(CrossType.Pure)
+  .in(file("modules/memory"))
+  .dependsOn(core, testkit % Test, conformance % Test)
+  .settings(
+    name := "eventing-memory",
+    scalacOptions ++= commonScalacOptions,
     kyoDependencyCheckSettings
   )
   .jvmSettings(kyoTestJvmSettings)
