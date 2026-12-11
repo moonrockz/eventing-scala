@@ -2,9 +2,11 @@ package moonrockz.eventing.sqlite
 
 import kyo.Abort
 import kyo.Async
+import kyo.AtomicBoolean
 import kyo.Chunk
 import kyo.Maybe
 import kyo.Result
+import kyo.Scope
 import kyo.SqlException
 import kyo.SqlRow
 import kyo.SqlServerConstraintViolationException
@@ -36,9 +38,16 @@ import scala.annotation.tailrec
   * JSON and binary payload persistence.
   */
 final class SqliteEventStore private[sqlite] (
-    private val db: SqliteDatabase
+    private val db: SqliteDatabase,
+    private val inlineProjections: Chunk[SqliteInlineProjection] = Chunk.empty
 ) extends EventStore:
   import SqliteEventStore.*
+
+  /** Returns a new `SqliteEventStore` with `projection` appended to the end of its inline
+    * projection hook list, leaving `this` unchanged.
+    */
+  def withInlineProjection(projection: SqliteInlineProjection): SqliteEventStore =
+    new SqliteEventStore(db, inlineProjections.append(projection))
 
   override def append(
       streamId: StreamId,
@@ -110,6 +119,7 @@ final class SqliteEventStore private[sqlite] (
                         recordedAt = recordedAt,
                         prepared = prepared
                       )
+                      _ <- runInlineProjections(conn, db.closedFlag, inlineProjections, recorded)
                       lastEvent = recorded(recorded.length - 1)
                     yield ImmediateTxOutcome.Commit(
                       AppendResult(
@@ -600,4 +610,25 @@ private[sqlite] object SqliteEventStore:
         yield stored
         step.map(stored => loop(idx + 1, stored :: acc))
     loop(0, Nil)
+
+  private def runInlineProjections(
+      conn: Connection,
+      dbClosed: AtomicBoolean,
+      projections: Chunk[SqliteInlineProjection],
+      recorded: Chunk[StoredEvent[Payload]]
+  ): Unit < (Async & Abort[EventStoreError]) =
+    def loop(idx: Int): Unit < (Async & Abort[EventStoreError]) =
+      if idx >= projections.length then ()
+      else
+        val projection = projections(idx)
+        val runOne: Unit < (Async & Abort[EventStoreError]) =
+          Scope.run {
+            for
+              tx <- SqliteTransaction.create(conn, dbClosed)
+              _ <- Scope.ensure(tx.revokeAndDrain)
+              _ <- projection.apply(tx, recorded)
+            yield ()
+          }
+        runOne.andThen(loop(idx + 1))
+    loop(0)
 end SqliteEventStore

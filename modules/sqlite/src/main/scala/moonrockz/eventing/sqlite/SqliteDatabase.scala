@@ -74,6 +74,12 @@ final class SqliteDatabase private (
       teardownRequired: Boolean
   )
 
+  private enum LeaseCancelState:
+    case Active
+    case Running(cancelBody: () => Unit < Sync)
+    case Cancelled
+  end LeaseCancelState
+
   /** Returns the injected `EventClock` configured for this database. */
   private[sqlite] def clock: EventClock = config.clock
 
@@ -83,8 +89,16 @@ final class SqliteDatabase private (
   /** Returns whether this `SqliteDatabase` has been closed. */
   def isClosed: Boolean < Sync = closedFlag.get
 
-  /** Creates a `SqliteEventStore` backed by this database connection. */
-  def eventStore: SqliteEventStore = new SqliteEventStore(this)
+  /** Creates a `SqliteEventStore` backed by this database connection with no inline projections. */
+  def eventStore: SqliteEventStore = new SqliteEventStore(this, Chunk.empty)
+
+  /** Creates a `SqliteEventStore` backed by this database connection with ordered
+    * `inlineProjections` hooks executed inside each `append` `BEGIN IMMEDIATE` transaction.
+    */
+  def eventStore(
+      inlineProjections: Chunk[SqliteInlineProjection] = Chunk.empty
+  ): SqliteEventStore =
+    new SqliteEventStore(this, inlineProjections)
 
   /** Creates a `SqliteCheckpointStore` backed by this database connection. */
   def checkpointStore: SqliteCheckpointStore = new SqliteCheckpointStore(this)
@@ -164,135 +178,257 @@ final class SqliteDatabase private (
     query(sql, params).map(rows => if rows.isEmpty then Maybe.empty else Maybe.Present(rows(0)))
 
   /** Acquires strict FIFO ownership, validates that the database is open and session-consistent,
-    * and executes `action` inside `useIndependentConnection`, keeping typed errors and panics as
-    * `Result` values inside the lease so `:memory:` connections are never discarded.
+    * and executes `action` inside `useIndependentConnection`, isolating typed errors, panics, and
+    * caller interruptions from `useIndependentConnection` so `:memory:` connections are never
+    * discarded by the pool.
     */
   private[sqlite] def withConnection[A](
       action: Connection => A < (Async & Abort[EventStoreError])
   ): A < (Async & Abort[EventStoreError]) =
-    gate.withPermit {
-      closedFlag.get.map { isClosedNow =>
-        if isClosedNow then Abort.fail(EventStoreError.StorageError("SQLite database is closed"))
-        else
-          Abort
-            .run[SqlException] {
-              client.useIndependentConnection { conn =>
-                ensureSessionHealthy(conn).map {
-                  case Left((err, teardown)) =>
-                    LeaseOutcome[A](Result.fail(err), teardownRequired = teardown)
-                  case Right(_) =>
-                    Abort
-                      .run[EventStoreError](action(conn))
-                      .map(res => LeaseOutcome(res, teardownRequired = false))
-                }
-              }
-            }
-            .map {
-              case Result.Success(leaseOutcome) =>
-                finalizeLeaseOutcome(leaseOutcome)
-              case Result.Failure(sqlErr) =>
-                Abort.fail(EventStoreError.StorageError(sqlErr.message))
-              case Result.Panic(err) => Abort.panic(err)
-            }
-      }
+    withIsolatedLease { (conn, cancelRef) =>
+      runBodyInterruptibly(cancelRef, action(conn)).map(res =>
+        LeaseOutcome(res, teardownRequired = false)
+      )
     }
 
   /** Acquires strict FIFO ownership and executes `action` inside an explicit `BEGIN IMMEDIATE`
-    * transaction with uninterruptible rollback on abort, panic, or caller interruption, keeping
-    * domain errors and panics as `Result` values inside `useIndependentConnection` so `:memory:`
+    * transaction with uninterruptible rollback on abort, panic, or caller interruption, isolating
+    * domain errors, panics, and caller interruptions from `useIndependentConnection` so `:memory:`
     * connections survive cleanly.
     */
   private[sqlite] def withImmediateTransaction[A](
       action: Connection => ImmediateTxOutcome[A] < (Async & Abort[EventStoreError])
   ): A < (Async & Abort[EventStoreError]) =
+    withIsolatedLease { (conn, cancelRef) =>
+      runImmediateTransaction(conn, cancelRef, action)
+    }
+
+  /** Runs `body` inside `client.useIndependentConnection` on an uninterruptible lease fiber while
+    * allowing caller interruption to interrupt the inner body fiber cleanly. Before the FIFO gate
+    * permit is released, the caller's uninterruptible `Scope.ensure` cancels the inner body fiber
+    * and awaits the lease fiber's cleanup (including transaction rollback and pool return). Because
+    * `useIndependentConnection` always observes a normal `LeaseOutcome` return, Kyo's connection
+    * pool never evicts a healthy `:memory:` session on caller interruption.
+    */
+  private def withIsolatedLease[A](
+      body: (Connection, AtomicRef[LeaseCancelState]) => LeaseOutcome[A] < Async
+  ): A < (Async & Abort[EventStoreError]) =
     gate.withPermit {
       closedFlag.get.map { isClosedNow =>
         if isClosedNow then Abort.fail(EventStoreError.StorageError("SQLite database is closed"))
         else
-          Abort
-            .run[SqlException] {
-              client.useIndependentConnection { conn =>
-                ensureSessionHealthy(conn).map {
-                  case Left((err, teardown)) =>
-                    LeaseOutcome[A](Result.fail(err), teardownRequired = teardown)
-                  case Right(_) =>
-                    runImmediateTransaction(conn, action)
+          for
+            cancelRef <- AtomicRef.init[LeaseCancelState](LeaseCancelState.Active)
+            leaseDone <- Promise.init[Result[SqlException, LeaseOutcome[A]], Any]
+            leaseFiberRef <-
+              AtomicRef.init[Option[Fiber[Result[SqlException, LeaseOutcome[A]], Any]]](None)
+            leaseResult <- Scope.run {
+              for
+                _ <- Scope.ensure {
+                  Async.uninterruptible {
+                    for
+                      prev <- cancelRef.getAndSet(LeaseCancelState.Cancelled)
+                      _ <- prev match
+                        case LeaseCancelState.Running(cancelBody) => cancelBody()
+                        case LeaseCancelState.Active              => (): Unit < Async
+                        case LeaseCancelState.Cancelled           => (): Unit < Async
+                      lfOpt <- leaseFiberRef.get
+                      _ <- lfOpt match
+                        case Some(lf) =>
+                          lf.getResult.map {
+                            case Result.Success(Result.Success(lo)) if lo.teardownRequired =>
+                              teardownDatabase
+                            case _ => (): Unit < Async
+                          }
+                        case None => (): Unit < Async
+                    yield ()
+                  }
                 }
-              }
+                _ <- Async.uninterruptible {
+                  for
+                    lf <- Fiber.initUnscoped {
+                      Abort
+                        .run[SqlException] {
+                          client.useIndependentConnection { conn =>
+                            ensureSessionHealthy(conn).map {
+                              case Left((err, teardown)) =>
+                                LeaseOutcome[A](Result.fail(err), teardownRequired = teardown)
+                              case Right(_) =>
+                                body(conn, cancelRef)
+                            }
+                          }
+                        }
+                        .map(res => leaseDone.completeDiscard(Result.succeed(res)).map(_ => res))
+                    }
+                    _ <- leaseFiberRef.set(Some(lf))
+                  yield ()
+                }
+                res <- leaseDone.get
+              yield res
             }
-            .map {
+            out <- leaseResult match
               case Result.Success(leaseOutcome) =>
                 finalizeLeaseOutcome(leaseOutcome)
               case Result.Failure(sqlErr) =>
                 Abort.fail(EventStoreError.StorageError(sqlErr.message))
               case Result.Panic(err) => Abort.panic(err)
-            }
+          yield out
       }
+    }
+
+  private def runBodyInterruptibly[B](
+      cancelRef: AtomicRef[LeaseCancelState],
+      action: => B < (Async & Abort[EventStoreError])
+  ): Result[EventStoreError, B] < Async =
+    cancelRef.get.map {
+      case LeaseCancelState.Cancelled =>
+        Result.panic(new InterruptedException("SQLite operation interrupted")): Result[
+          EventStoreError,
+          B
+        ] < Async
+      case LeaseCancelState.Active | LeaseCancelState.Running(_) =>
+        for
+          bf <- Fiber.initUnscoped(Abort.run[EventStoreError](action))
+          runningState = LeaseCancelState.Running(() => bf.interrupt.unit)
+          registered <- cancelRef.compareAndSet(
+            LeaseCancelState.Active,
+            runningState
+          )
+          _ <- if registered then (): Unit < Async else bf.interrupt.unit
+          res <- bf.getResult
+          _ <- cancelRef.compareAndSet(runningState, LeaseCancelState.Active).unit
+        yield res match
+          case Result.Success(inner) => inner
+          case Result.Panic(err)     => Result.panic(err)
+          case Result.Failure(err)   =>
+            Result.panic(new IllegalStateException(s"Unexpected fiber failure: $err"))
+    }
+
+  private def teardownDatabase: Unit < Async =
+    Async.uninterruptible {
+      closedFlag
+        .set(true)
+        .andThen(closeRequested.completeUnitDiscard)
+        .andThen(ownerFiber.getResult.unit)
     }
 
   private def finalizeLeaseOutcome[A](
       outcome: LeaseOutcome[A]
   ): A < (Async & Abort[EventStoreError]) =
-    if outcome.teardownRequired then
-      Async
-        .uninterruptible {
-          closedFlag
-            .set(true)
-            .andThen(closeRequested.completeUnitDiscard)
-            .andThen(ownerFiber.getResult.unit)
-        }
-        .andThen(Abort.get(outcome.result))
+    if outcome.teardownRequired then teardownDatabase.andThen(Abort.get(outcome.result))
     else Abort.get(outcome.result)
 
   private def runImmediateTransaction[A](
       conn: Connection,
+      cancelRef: AtomicRef[LeaseCancelState],
       action: Connection => ImmediateTxOutcome[A] < (Async & Abort[EventStoreError])
   ): LeaseOutcome[A] < Async =
-    for
-      txActive <- AtomicBoolean.init(false)
-      outcome <- Scope.run {
+    cancelRef.get.map {
+      case LeaseCancelState.Cancelled =>
+        LeaseOutcome[A](
+          Result.panic(new InterruptedException("SQLite transaction interrupted")),
+          teardownRequired = false
+        ): LeaseOutcome[A] < Async
+      case LeaseCancelState.Active | LeaseCancelState.Running(_) =>
         for
-          _ <- Scope.ensure {
-            Async.uninterruptible {
-              txActive.compareAndSet(true, false).map { stillOpen =>
-                if stillOpen then rollbackSafely(conn).unit
-                else ()
+          txActive <- AtomicBoolean.init(false)
+          outcome <- Scope.run {
+            for
+              _ <- Scope.ensure {
+                Async.uninterruptible {
+                  txActive.compareAndSet(true, false).map { stillOpen =>
+                    if stillOpen then rollbackSafely(conn).unit
+                    else ()
+                  }
+                }
               }
-            }
-          }
-          beginRes <- Async.uninterruptible {
-            Abort
-              .run[SqlException](conn.beginTransaction(Absent, readOnly = false))
-              .map {
-                case Result.Success(_) =>
-                  txActive.set(true).map(_ => Result.succeed(()))
+              beginRes <- Async.uninterruptible {
+                Abort
+                  .run[SqlException](conn.beginTransaction(Absent, readOnly = false))
+                  .map {
+                    case Result.Success(_) =>
+                      txActive.set(true).map(_ => Result.succeed(()))
+                    case Result.Failure(err) =>
+                      Result.fail(EventStoreError.StorageError(err.message))
+                    case Result.Panic(err) =>
+                      Result.panic(err)
+                  }
+              }
+              finalized <- (beginRes match
                 case Result.Failure(err) =>
-                  Result.fail(EventStoreError.StorageError(err.message))
+                  LeaseOutcome[A](Result.fail(err), teardownRequired = false): LeaseOutcome[A] <
+                    Async
                 case Result.Panic(err) =>
-                  Result.panic(err)
-              }
-          }
-          finalized <- (beginRes match
-            case Result.Failure(err) =>
-              LeaseOutcome[A](Result.fail(err), teardownRequired = false): LeaseOutcome[A] < Async
-            case Result.Panic(err) =>
-              LeaseOutcome[A](Result.panic(err), teardownRequired = false): LeaseOutcome[A] < Async
-            case Result.Success(_) =>
-              for
-                bodyOutcome <- Abort.run[EventStoreError](action(conn))
-                done <- Async.uninterruptible {
-                  bodyOutcome match
-                    case Result.Success(ImmediateTxOutcome.Commit(value)) =>
-                      Abort.run[SqlException](conn.commitTransaction).map {
-                        case Result.Success(_) =>
-                          txActive
-                            .set(false)
-                            .map(_ => LeaseOutcome(Result.succeed(value), teardownRequired = false))
-                        case Result.Failure(commitErr) =>
+                  LeaseOutcome[A](Result.panic(err), teardownRequired = false): LeaseOutcome[A] <
+                    Async
+                case Result.Success(_) =>
+                  for
+                    bodyOutcome <- runBodyInterruptibly(cancelRef, action(conn))
+                    done <- Async.uninterruptible {
+                      bodyOutcome match
+                        case Result.Success(ImmediateTxOutcome.Commit(value)) =>
+                          cancelRef.get.map {
+                            case LeaseCancelState.Cancelled =>
+                              rollbackSafely(conn).map { rbOk =>
+                                txActive.set(false).map { _ =>
+                                  LeaseOutcome[A](
+                                    Result.panic(
+                                      new InterruptedException("SQLite transaction interrupted")
+                                    ),
+                                    teardownRequired = !rbOk && isMemoryStorage
+                                  )
+                                }
+                              }
+                            case LeaseCancelState.Active | LeaseCancelState.Running(_) =>
+                              Abort.run[SqlException](conn.commitTransaction).map {
+                                case Result.Success(_) =>
+                                  txActive
+                                    .set(false)
+                                    .map(_ =>
+                                      LeaseOutcome(Result.succeed(value), teardownRequired = false)
+                                    )
+                                case Result.Failure(commitErr) =>
+                                  rollbackSafely(conn).map { rbOk =>
+                                    txActive.set(false).map { _ =>
+                                      LeaseOutcome[A](
+                                        Result
+                                          .fail(EventStoreError.StorageError(commitErr.message)),
+                                        teardownRequired = !rbOk && isMemoryStorage
+                                      )
+                                    }
+                                  }
+                                case Result.Panic(err) =>
+                                  rollbackSafely(conn).map { rbOk =>
+                                    txActive.set(false).map { _ =>
+                                      LeaseOutcome[A](
+                                        Result.panic(err),
+                                        teardownRequired = !rbOk && isMemoryStorage
+                                      )
+                                    }
+                                  }
+                              }
+                          }
+                        case Result.Success(ImmediateTxOutcome.Rollback(value)) =>
+                          rollbackSafely(conn).map { rbOk =>
+                            txActive.set(false).map { _ =>
+                              if rbOk then
+                                LeaseOutcome(Result.succeed(value), teardownRequired = false)
+                              else
+                                LeaseOutcome[A](
+                                  Result.fail(
+                                    EventStoreError.StorageError(
+                                      "SQLite transaction rollback failed"
+                                    )
+                                  ),
+                                  teardownRequired = isMemoryStorage
+                                )
+                            }
+                          }
+                        case Result.Failure(err) =>
                           rollbackSafely(conn).map { rbOk =>
                             txActive.set(false).map { _ =>
                               LeaseOutcome[A](
-                                Result.fail(EventStoreError.StorageError(commitErr.message)),
+                                Result.fail(err),
                                 teardownRequired = !rbOk && isMemoryStorage
                               )
                             }
@@ -306,44 +442,13 @@ final class SqliteDatabase private (
                               )
                             }
                           }
-                      }
-                    case Result.Success(ImmediateTxOutcome.Rollback(value)) =>
-                      rollbackSafely(conn).map { rbOk =>
-                        txActive.set(false).map { _ =>
-                          if rbOk then LeaseOutcome(Result.succeed(value), teardownRequired = false)
-                          else
-                            LeaseOutcome[A](
-                              Result.fail(
-                                EventStoreError.StorageError("SQLite transaction rollback failed")
-                              ),
-                              teardownRequired = isMemoryStorage
-                            )
-                        }
-                      }
-                    case Result.Failure(err) =>
-                      rollbackSafely(conn).map { rbOk =>
-                        txActive.set(false).map { _ =>
-                          LeaseOutcome[A](
-                            Result.fail(err),
-                            teardownRequired = !rbOk && isMemoryStorage
-                          )
-                        }
-                      }
-                    case Result.Panic(err) =>
-                      rollbackSafely(conn).map { rbOk =>
-                        txActive.set(false).map { _ =>
-                          LeaseOutcome[A](
-                            Result.panic(err),
-                            teardownRequired = !rbOk && isMemoryStorage
-                          )
-                        }
-                      }
-                }
-              yield done
-          )
-        yield finalized
-      }
-    yield outcome
+                    }
+                  yield done
+              )
+            yield finalized
+          }
+        yield outcome
+    }
 
   private def isMemoryStorage: Boolean =
     config.storage match
