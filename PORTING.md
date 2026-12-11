@@ -36,9 +36,9 @@ change to the plan needs a new approval.
 
 | Source capability | Source requirements | Target module | Wave | Status |
 | --- | --- | --- | --- | --- |
-| `event-primitives` | 7 | `eventing-core` | A | in progress |
-| `decider-view-reactor` | 6 | `eventing-core` | A | in progress |
-| `event-codec-upcasting` | 4 | `eventing-core` | A | in progress |
+| `event-primitives` | 7 | `eventing-core` | A | ported |
+| `decider-view-reactor` | 6 | `eventing-core` | A | ported |
+| `event-codec-upcasting` | 4 | `eventing-core` | A | ported |
 | `event-store-contract` | 8 | `eventing-core` (contract), `eventing-conformance` (suite) | B | not started |
 | `in-memory-event-store` | 4 | `eventing-memory` | B | not started |
 | `testing-kits` | 3 | `eventing-testkit` | B | not started |
