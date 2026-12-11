@@ -47,6 +47,9 @@ lazy val commonScalacOptions = Seq(
   "-feature",
   "-unchecked",
   "-Wunused:all",
+  // Kyo 1.0.0-RC7 inline expansions emit an internal `@nowarn` that Scala 3.9.0 flags as unused.
+  // Remove when a Kyo release stops emitting unused `@nowarn` annotations under Scala 3.9.
+  "-Wconf:msg=@nowarn annotation does not suppress any warnings:s",
   "-Werror"
 )
 
@@ -98,6 +101,7 @@ lazy val core = crossProject(JVMPlatform, JSPlatform, NativePlatform)
     libraryDependencies ++= Seq(
       kyo("kyo-data"),
       kyo("kyo-schema"),
+      kyo("kyo-core"),
       kyo("kyo-schema-json") % Test
     ),
     kyoDependencyCheckSettings

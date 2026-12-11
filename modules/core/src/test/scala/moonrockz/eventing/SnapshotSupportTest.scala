@@ -1,0 +1,188 @@
+package moonrockz.eventing
+
+import kyo.<
+import kyo.Abort
+import kyo.Async
+import kyo.AtomicRef
+import kyo.Chunk
+import kyo.Maybe
+import kyo.Result
+import kyo.Structure
+import kyo.test.*
+
+class SnapshotSupportTest extends Test[Any]:
+  private def mustStreamId(raw: String): StreamId =
+    StreamId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+
+  private def mustStreamVersion(raw: Long): StreamVersion =
+    StreamVersion.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+
+  private def mustSchemaVersion(raw: Int): SchemaVersion =
+    SchemaVersion.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+
+  private def mustEventType(raw: String): EventType =
+    EventType.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+
+  private def mustTimestamp(raw: Long): Timestamp =
+    Timestamp.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+
+  private def intCodec(schemaVer: SchemaVersion): SnapshotCodec[Int] =
+    SnapshotCodec.instance[Int](schemaVersion = schemaVer)(
+      encode = n => Right(Payload.Json(Structure.Value.Integer(n.toLong))),
+      decode = {
+        case Payload.Json(Structure.Value.Integer(v)) => Right(v.toInt)
+        case other                                    =>
+          Left(
+            CodecError.MalformedPayload(
+              mustEventType("snapshot.int"),
+              s"expected integer payload, got $other"
+            )
+          )
+      }
+    )
+
+  "SnapshotPolicy" - {
+    "enforces positive intervals and computes shouldSnapshot thresholds" in {
+      assert(SnapshotPolicy.every(0) == Left(SnapshotPolicyError.NonPositiveInterval(0)))
+      assert(SnapshotPolicy.every(-5) == Left(SnapshotPolicyError.NonPositiveInterval(-5)))
+      assert(SnapshotPolicy.never.interval == Maybe.empty)
+      assert(SnapshotPolicy.always.interval == Maybe.Present(1))
+
+      val v1 = StreamVersion.first
+      val v3 = mustStreamVersion(3L)
+      val v5 = mustStreamVersion(5L)
+      val v8 = mustStreamVersion(8L)
+
+      assert(!SnapshotPolicy.never.shouldSnapshot(Maybe.empty, v5))
+      assert(SnapshotPolicy.always.shouldSnapshot(Maybe.empty, v1))
+      assert(SnapshotPolicy.always.shouldSnapshot(Maybe.Present(v3), v5))
+      assert(!SnapshotPolicy.always.shouldSnapshot(Maybe.Present(v5), v5))
+      assert(!SnapshotPolicy.always.shouldSnapshot(Maybe.Present(v8), v5))
+
+      val every3 = SnapshotPolicy.every(3).fold(e => throw new AssertionError(e.toString), identity)
+      assert(every3.interval == Maybe.Present(3))
+      assert(!every3.shouldSnapshot(Maybe.empty, mustStreamVersion(2L)))
+      assert(every3.shouldSnapshot(Maybe.empty, v3))
+      assert(!every3.shouldSnapshot(Maybe.Present(v3), v5))
+      assert(every3.shouldSnapshot(Maybe.Present(v5), v8))
+    }
+  }
+
+  "SnapshotCodec" - {
+    "round-trips snapshots, returns empty on schema mismatch, and errors on malformed matching payload" in {
+      val v1Codec = intCodec(SchemaVersion.first)
+      val v2Codec = intCodec(mustSchemaVersion(2))
+      val sid = mustStreamId("acc-1")
+      val ts = mustTimestamp(500L)
+
+      val encoded = v1Codec.encodeSnapshot(sid, mustStreamVersion(4L), 120, ts)
+      val snap = encoded.fold(e => throw new AssertionError(e.toString), identity)
+      assert(snap.schemaVersion == SchemaVersion.first)
+      assert(v1Codec.decodeSnapshot(snap) == Right(Maybe.Present(120)))
+      assert(v2Codec.decodeSnapshot(snap) == Right(Maybe.empty))
+
+      val corrupt = snap.copy(payload = Payload.Json(Structure.Value.Str("not-an-int")))
+      assert(v1Codec.decodeSnapshot(corrupt).isLeft)
+    }
+  }
+
+  "SnapshotSource and SnapshotConfig" - {
+    "restore matching snapshots, fall back on mismatch or corruption, and propagate store failures" in {
+      given SnapshotCodec[Int] = intCodec(mustSchemaVersion(2))
+      val sid = mustStreamId("acc-2")
+      val otherSid = mustStreamId("acc-other")
+      val ts = mustTimestamp(1000L)
+
+      for
+        ref <- AtomicRef.init(Maybe.empty[Snapshot])
+        store = new SnapshotStore:
+          def load(streamId: StreamId): Maybe[Snapshot] < (Async & Abort[EventStoreError]) =
+            ref.get
+          def save(snapshot: Snapshot): Unit < (Async & Abort[EventStoreError]) =
+            ref.set(Maybe.Present(snapshot))
+        source = SnapshotSource[Int](store)
+        explicitSource = SnapshotSource(store)(using intCodec(SchemaVersion.first))
+        rEmpty <- Abort.run[EventStoreError](source.tryRestore(sid))
+        _ <- ref.set(
+          Maybe.Present(
+            Snapshot(
+              streamId = sid,
+              streamVersion = mustStreamVersion(4L),
+              schemaVersion = mustSchemaVersion(2),
+              payload = Payload.Json(Structure.Value.Integer(99L)),
+              recordedAt = ts
+            )
+          )
+        )
+        rMatch <- Abort.run[EventStoreError](source.tryRestore(sid))
+        rSchemaMismatch <- Abort.run[EventStoreError](explicitSource.tryRestore(sid))
+        _ <- ref.set(
+          Maybe.Present(
+            Snapshot(
+              streamId = otherSid,
+              streamVersion = mustStreamVersion(4L),
+              schemaVersion = mustSchemaVersion(2),
+              payload = Payload.Json(Structure.Value.Integer(99L)),
+              recordedAt = ts
+            )
+          )
+        )
+        rWrongStream <- Abort.run[EventStoreError](source.tryRestore(sid))
+        _ <- ref.set(
+          Maybe.Present(
+            Snapshot(
+              streamId = sid,
+              streamVersion = mustStreamVersion(4L),
+              schemaVersion = mustSchemaVersion(2),
+              payload = Payload.Json(Structure.Value.Str("corrupt")),
+              recordedAt = ts
+            )
+          )
+        )
+        rCorrupt <- Abort.run[EventStoreError](source.tryRestore(sid))
+        failingStore = new SnapshotStore:
+          def load(streamId: StreamId): Maybe[Snapshot] < (Async & Abort[EventStoreError]) =
+            Abort.fail(EventStoreError.StorageError("disk offline"))
+          def save(snapshot: Snapshot): Unit < (Async & Abort[EventStoreError]) = ()
+        rStoreErr <- Abort.run[EventStoreError](SnapshotSource[Int](failingStore).tryRestore(sid))
+      yield
+        assert(rEmpty == Result.Success(Maybe.empty))
+        assert(rMatch == Result.Success(Maybe.Present((99, mustStreamVersion(4L)))))
+        assert(rSchemaMismatch == Result.Success(Maybe.empty))
+        assert(rWrongStream == Result.Success(Maybe.empty))
+        assert(rCorrupt == Result.Success(Maybe.empty))
+        assert(rStoreErr == Result.Failure(EventStoreError.StorageError("disk offline")))
+    }
+
+    "respect ReadOnly and ReadWrite SnapshotConfig policies" in {
+      given SnapshotCodec[Int] = intCodec(SchemaVersion.first)
+      val sid = mustStreamId("acc-cfg")
+      val clock = EventClock.fixed(mustTimestamp(777L))
+
+      for
+        savedRef <- AtomicRef.init(Chunk.empty[Snapshot])
+        store = new SnapshotStore:
+          def load(streamId: StreamId): Maybe[Snapshot] < (Async & Abort[EventStoreError]) =
+            savedRef.get.map(c => Maybe.fromOption(c.lastOption))
+          def save(snapshot: Snapshot): Unit < (Async & Abort[EventStoreError]) =
+            savedRef.updateAndGet(_.append(snapshot)).unit
+        readOnlyCfg = SnapshotConfig.readOnly[Int](store)
+        _ <- Abort.run[EventStoreError](
+          readOnlyCfg.maybeSave(sid, Maybe.empty, mustStreamVersion(5L), 50)
+        )
+        afterReadOnly <- savedRef.get
+        rwCfg = SnapshotConfig[Int](store, clock, SnapshotPolicy.always)
+        _ <- Abort.run[EventStoreError](
+          rwCfg.maybeSave(sid, Maybe.empty, mustStreamVersion(5L), 50)
+        )
+        afterWrite <- savedRef.get
+      yield
+        assert(readOnlyCfg.policy == SnapshotPolicy.never)
+        assert(afterReadOnly.isEmpty)
+        assert(rwCfg.policy == SnapshotPolicy.always)
+        assert(afterWrite.size == 1)
+        assert(afterWrite.headOption.map(_.streamVersion).contains(mustStreamVersion(5L)))
+        assert(afterWrite.headOption.map(_.recordedAt).contains(mustTimestamp(777L)))
+    }
+  }
+end SnapshotSupportTest
