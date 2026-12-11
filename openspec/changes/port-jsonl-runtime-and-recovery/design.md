@@ -26,7 +26,8 @@ cross-family write safety.
 - Issue bounded 64 KiB channel reads in `readRange` (note: `readRange(..., None)` returns a
   materialized `Chunk[Byte]` guarded by the `Int.MaxValue` range cap, so unbounded scan memory is
   bounded by the requested range rather than `O(64 KiB)` — P2-4).
-- Implement `fileStat` via `hostFs.stat` (`Path.PathStat`) and `hostFs.stableIdentity` so
+- Implement `fileStat` via `hostFs.stat` (`Path.PathStat`) and symlink-following
+  `PlatformLock.fileIdentity` (`BasicFileAttributes.fileKey` / Node `statSync` `(dev, ino)`) so
   equal-size and larger file replacements trigger full index reloads cleanly (P1-6).
 - Honor `SyncPolicy` (`NoSync`, `Data` -> `channel.sync(metadata = false)`, `Full` ->
   `channel.sync(metadata = true)`), documenting Scala Native's `FileChannelImpl.force` calling
@@ -101,9 +102,12 @@ Per the 2026-12-11 Owner decisions, `OsFileSystem` delegates all file I/O to
 and spellings (P1-1, P1-5, P1-6, P2-4):
 - `mkdirAll(dir)` -> `hostFs.mkDir(toPath(dir))` (creates missing parent directories idempotently).
 - `fileStat(path)` -> queries `hostFs.stat(p)` (`Path.PathStat(lastModifiedMs, sizeBytes)`) and
-  `hostFs.stableIdentity(p)` (`Maybe[String]`), returning `Maybe.Absent` on `FileNotFoundException`
-  so `JsonlStore` detects shrink, disappearance, equal-size atomic replacement, and larger
-  replacement cleanly (P1-6). `fileSize(path)` delegates to `fileStat(path).map(_.map(_.size))`.
+  `PlatformLock.fileIdentity(p)` (`BasicFileAttributes.fileKey()` on JVM/Native and `node:fs`
+  `statSync` `(dev, ino)` on Node.js, all following symlinks consistently with `hostFs.stat`,
+  because `FileSystem.Read.stableIdentity` is `private[kyo]` in Kyo 1.0.0-RC7), returning
+  `Maybe.Absent` on `FileNotFoundException` so `JsonlStore` detects shrink, disappearance,
+  equal-size atomic replacement, and larger replacement cleanly (P1-6). `fileSize(path)` delegates
+  to `fileStat(path).map(_.map(_.size))`.
 - `readRange(path, offset, length)` -> opens a `Scope`-scoped `Path.ReadChannel` via
   `hostFs.openReadChannel(p)`, checks `offset <= total` in 64-bit `Long` (returning `Chunk.empty`
   at exact EOF, aborting `IoFailure` when `offset > total` or when `length` is `Absent` and
@@ -155,12 +159,14 @@ P2-3):
    - `withInProcessGate(body)` calls `gate.run(body)` directly (untimed drain, mapping
      `Abort[Closed]` explicitly to `IoFailure`).
 4. **Tier 2 (`PlatformLock`) — runtime-family locking & cross-family mutual exclusion (P1-1, P1-2, P1-3, P2-1):**
-   - **JVM (`scala-jvm`):** acquires `hostFs.lock(canonicalBase, mapLockMode(mode), wait, sentinelSuffix = ".lock")`
-     (producing persistent never-unlinked `<realRoot>/store.lock` via NIO `FileChannel.tryLock`).
-     While holding `Exclusive`, checks for any active Node lockfile (`store.lock.exclusive` /
-     `store.lock.shared.*` with live PID, retrying until `deadline` -> `LockTimeoutExceeded`),
-     writes `exclusive:<pid>\n` to `<realRoot>/store.lock`, and truncates it to 0 bytes before
-     releasing `FileLock`.
+   - **JVM (`scala-jvm`):** manages NIO `FileChannel` + `FileLock` (`tryLock(0L, Long.MaxValue, shared)`)
+     on persistent never-unlinked `<realRoot>/store.lock` through a process-wide canonical-path
+     `SlotState` registry (`Pending`, `Releasing`, `Shared(ch, lock, count)`, `Exclusive(ch, lock)`),
+     checking for live Node lockfiles (parsing Kyo RC7's 3-line `<host>\n<pid>\n<token>` format and
+     legacy JSON claims with same-host PID liveness and conservative foreign-host handling),
+     writing/truncating `exclusive:<pid>\n` on that **exact same locked `FileChannel`** (never
+     opening/closing a second descriptor that would drop POSIX `fcntl` locks), and running a Dekker
+     re-check before entering `body`.
    - **Scala Native (`scala-native`):** on POSIX, bypasses Scala Native 0.5.12's broken
      `FileChannelImpl.tryLock` (which throws `IOException` on `EAGAIN` and hardcodes `F_WRLCK` for
      shared locks) using pure `scala.scalanative.posix.fcntl` (`F_RDLCK` for `Shared`, `F_WRLCK`
