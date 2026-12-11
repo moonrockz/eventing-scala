@@ -1,0 +1,541 @@
+package moonrockz.eventing
+
+import kyo.Chunk
+import kyo.test.*
+import kyo.test.prop.*
+import scala.collection.immutable.ListMap
+
+class CodecUpcasterLaws extends PropertyTest[Any]:
+  private enum LawCurrency:
+    case Usd, Eur, Gbp
+
+  private enum LawEvent:
+    case Opened(owner: String)
+    case Deposited(amountMinor: Int, currency: LawCurrency)
+    case Closed
+
+  private final case class LawBinaryFrame(tag: Byte, content: Chunk[Byte])
+
+  private enum LawEvolutionInput:
+    case V1Deposit(amount: Int)
+    case V2Deposit(amount: Int, currency: LawCurrency)
+    case V3Deposit(amountMinor: Int, currency: LawCurrency)
+    case V4Deposit(amountMinor: Int, currency: LawCurrency, source: String)
+    case UnmatchedEvent(label: String)
+
+  private val edgeChars: IndexedSeq[Char] =
+    (('a'.to('z')) ++ ('A'.to('Z')) ++ ('0'.to('9')) ++ Seq('-', '_', '.', ':', '+',
+      '@')).toIndexedSeq
+
+  private def genIntRange(min: Int, max: Int): Gen[Int] =
+    val span = max.toLong - min.toLong + 1L
+    Gen.long.map { raw =>
+      val rem = raw % span
+      val nonNeg = if rem < 0L then rem + span else rem
+      (min.toLong + nonNeg).toInt
+    }
+
+  private val genNonEmptyAscii: Gen[String] =
+    genIntRange(1, 24).flatMap(len => Gen.listOfN(len, Gen.oneOf(edgeChars*)).map(_.mkString))
+
+  private val genCurrency: Gen[LawCurrency] =
+    Gen.oneOf(LawCurrency.Usd, LawCurrency.Eur, LawCurrency.Gbp)
+
+  private val genLawEvent: Gen[LawEvent] =
+    Gen.frequency(
+      1 -> genNonEmptyAscii.map(LawEvent.Opened(_)),
+      1 -> Gen.zip(genIntRange(1, 50_000), genCurrency).map { case (amt, cur) =>
+        LawEvent.Deposited(amt, cur)
+      },
+      1 -> Gen.const(LawEvent.Closed)
+    )
+
+  private val genBinaryFrame: Gen[LawBinaryFrame] =
+    for
+      tag <- Gen.byteGen
+      len <- genIntRange(0, 48)
+      bytes <- Gen.listOfN(len, Gen.byteGen)
+    yield LawBinaryFrame(tag, bytes)
+
+  private val genEvolutionInput: Gen[LawEvolutionInput] =
+    for
+      amount <- genIntRange(1, 10_000)
+      currency <- genCurrency
+      source <- genNonEmptyAscii
+      kind <- genIntRange(0, 4)
+    yield kind match
+      case 0 => LawEvolutionInput.V1Deposit(amount)
+      case 1 => LawEvolutionInput.V2Deposit(amount, currency)
+      case 2 => LawEvolutionInput.V3Deposit(amount * 100, currency)
+      case 3 => LawEvolutionInput.V4Deposit(amount * 100, currency, source)
+      case _ => LawEvolutionInput.UnmatchedEvent(source)
+
+  private def currencyCode(currency: LawCurrency): String = currency match
+    case LawCurrency.Usd => "USD"
+    case LawCurrency.Eur => "EUR"
+    case LawCurrency.Gbp => "GBP"
+
+  private def parseCurrency(
+      eventType: EventType,
+      raw: String
+  ): Either[CodecError, LawCurrency] = raw match
+    case "USD" => Right(LawCurrency.Usd)
+    case "EUR" => Right(LawCurrency.Eur)
+    case "GBP" => Right(LawCurrency.Gbp)
+    case _     => Left(CodecError.MalformedPayload(eventType, "unknown currency"))
+
+  private def requireObj(
+      eventType: EventType,
+      payload: Payload
+  ): Either[CodecError, ListMap[String, JsonValue]] = payload match
+    case Payload.Json(JsonValue.Obj(fields)) => Right(fields)
+    case Payload.Json(_)                     =>
+      Left(CodecError.MalformedPayload(eventType, "expected JSON object"))
+    case Payload.Binary(_, _) =>
+      Left(CodecError.PayloadMismatch(eventType, PayloadKind.Json, payload.kind))
+
+  private def requireInt(
+      eventType: EventType,
+      fields: ListMap[String, JsonValue],
+      key: String
+  ): Either[CodecError, Int] = fields.get(key) match
+    case Some(JsonValue.Number(num)) =>
+      num.toLong.fold(
+        Left(CodecError.MalformedPayload(eventType, s"field $key must be a positive integer"))
+      ) { value =>
+        if value <= 0L || value > Int.MaxValue.toLong then
+          Left(CodecError.MalformedPayload(eventType, s"field $key must be a positive integer"))
+        else Right(value.toInt)
+      }
+    case _ =>
+      Left(CodecError.MalformedPayload(eventType, s"missing or invalid integer field $key"))
+
+  private def requireStr(
+      eventType: EventType,
+      fields: ListMap[String, JsonValue],
+      key: String
+  ): Either[CodecError, String] = fields.get(key) match
+    case Some(JsonValue.Str(value)) => Right(value)
+    case _                          =>
+      Left(CodecError.MalformedPayload(eventType, s"missing or invalid string field $key"))
+
+  private def makeJsonCodec: Either[IdentifierError | NonPositiveError, EventCodec[LawEvent]] =
+    for
+      openedT <- EventType.parse("account.opened.v1")
+      depositedV3T <- EventType.parse("account.deposited.v3")
+      closedT <- EventType.parse("account.closed.v1")
+      v3 <- SchemaVersion.parse(3)
+    yield EventCodec.instance(
+      encode = {
+        case LawEvent.Opened(owner) =>
+          Right(
+            EncodedEvent(
+              eventType = openedT,
+              schemaVersion = SchemaVersion.first,
+              payload = Payload.Json(JsonValue.Obj(ListMap("owner" -> JsonValue.Str(owner))))
+            )
+          )
+        case LawEvent.Deposited(amountMinor, currency) =>
+          Right(
+            EncodedEvent(
+              eventType = depositedV3T,
+              schemaVersion = v3,
+              payload = Payload.Json(
+                JsonValue.Obj(
+                  ListMap(
+                    "amount_minor" -> JsonValue.Number(JsonNumber.fromLong(amountMinor.toLong)),
+                    "currency" -> JsonValue.Str(currencyCode(currency))
+                  )
+                )
+              )
+            )
+          )
+        case LawEvent.Closed =>
+          Right(
+            EncodedEvent(
+              eventType = closedT,
+              schemaVersion = SchemaVersion.first,
+              payload = Payload.Json(JsonValue.Obj(ListMap.empty))
+            )
+          )
+      },
+      decode = (eventType, payload) =>
+        if eventType == openedT then
+          for
+            fields <- requireObj(eventType, payload)
+            owner <- requireStr(eventType, fields, "owner")
+          yield LawEvent.Opened(owner)
+        else if eventType == depositedV3T then
+          for
+            fields <- requireObj(eventType, payload)
+            amountMinor <- requireInt(eventType, fields, "amount_minor")
+            rawCur <- requireStr(eventType, fields, "currency")
+            currency <- parseCurrency(eventType, rawCur)
+          yield LawEvent.Deposited(amountMinor, currency)
+        else if eventType == closedT then
+          for _ <- requireObj(eventType, payload)
+          yield LawEvent.Closed
+        else Left(CodecError.UnknownEventType(eventType))
+    )
+
+  private def makeBinaryCodec: Either[IdentifierError, EventCodec[LawBinaryFrame]] =
+    for
+      frameT <- EventType.parse("frame.recorded.v1")
+      ct <- ContentType.parse("application/vnd.eventing.frame")
+    yield EventCodec.instance(
+      encode = frame =>
+        Right(
+          EncodedEvent(
+            eventType = frameT,
+            payload = Payload.Binary(Chunk(frame.tag).concat(frame.content), ct)
+          )
+        ),
+      decode = (eventType, payload) =>
+        if eventType != frameT then Left(CodecError.UnknownEventType(eventType))
+        else
+          payload match
+            case Payload.Binary(bytes, actualCt) =>
+              if actualCt != ct then
+                Left(CodecError.MalformedPayload(eventType, "unexpected content type"))
+              else
+                bytes.headOption match
+                  case None =>
+                    Left(CodecError.MalformedPayload(eventType, "empty binary frame"))
+                  case Some(tag) =>
+                    Right(LawBinaryFrame(tag, bytes.drop(1)))
+            case Payload.Json(_) =>
+              Left(CodecError.PayloadMismatch(eventType, PayloadKind.Binary, payload.kind))
+    )
+
+  private def makeUpcasterChain: Either[IdentifierError, (Upcaster, Upcaster, Upcaster)] =
+    for
+      v1 <- EventType.parse("account.deposited.v1")
+      v2 <- EventType.parse("account.deposited.v2")
+      v3 <- EventType.parse("account.deposited.v3")
+      v4 <- EventType.parse("account.deposited.v4")
+    yield
+      val u1 = Upcaster.forEventType(
+        v1,
+        payload =>
+          for
+            fields <- requireObj(v1, payload)
+            amount <- requireInt(v1, fields, "amount")
+          yield (
+            v2,
+            Payload.Json(
+              JsonValue.Obj(
+                ListMap(
+                  "amount" -> JsonValue.Number(JsonNumber.fromLong(amount.toLong)),
+                  "currency" -> JsonValue.Str("USD")
+                )
+              )
+            )
+          )
+      )
+      val u2 = Upcaster.forEventType(
+        v2,
+        payload =>
+          for
+            fields <- requireObj(v2, payload)
+            amount <- requireInt(v2, fields, "amount")
+            currency <- requireStr(v2, fields, "currency")
+          yield (
+            v3,
+            Payload.Json(
+              JsonValue.Obj(
+                ListMap(
+                  "amount_minor" -> JsonValue.Number(JsonNumber.fromLong(amount.toLong * 100L)),
+                  "currency" -> JsonValue.Str(currency)
+                )
+              )
+            )
+          )
+      )
+      val u3 = Upcaster.forEventType(
+        v3,
+        payload =>
+          for
+            fields <- requireObj(v3, payload)
+            amountMinor <- requireInt(v3, fields, "amount_minor")
+            currency <- requireStr(v3, fields, "currency")
+          yield (
+            v4,
+            Payload.Json(
+              JsonValue.Obj(
+                ListMap(
+                  "amount_minor" -> JsonValue.Number(JsonNumber.fromLong(amountMinor.toLong)),
+                  "currency" -> JsonValue.Str(currency),
+                  "source" -> JsonValue.Str("legacy")
+                )
+              )
+            )
+          )
+      )
+      (u1, u2, u3)
+
+  private def evolutionToWire(
+      input: LawEvolutionInput
+  ): Either[IdentifierError, (EventType, Payload)] = input match
+    case LawEvolutionInput.V1Deposit(amount) =>
+      EventType
+        .parse("account.deposited.v1")
+        .map(et =>
+          (
+            et,
+            Payload.Json(
+              JsonValue
+                .Obj(ListMap("amount" -> JsonValue.Number(JsonNumber.fromLong(amount.toLong))))
+            )
+          )
+        )
+    case LawEvolutionInput.V2Deposit(amount, currency) =>
+      EventType
+        .parse("account.deposited.v2")
+        .map(et =>
+          (
+            et,
+            Payload.Json(
+              JsonValue.Obj(
+                ListMap(
+                  "amount" -> JsonValue.Number(JsonNumber.fromLong(amount.toLong)),
+                  "currency" -> JsonValue.Str(currencyCode(currency))
+                )
+              )
+            )
+          )
+        )
+    case LawEvolutionInput.V3Deposit(amountMinor, currency) =>
+      EventType
+        .parse("account.deposited.v3")
+        .map(et =>
+          (
+            et,
+            Payload.Json(
+              JsonValue.Obj(
+                ListMap(
+                  "amount_minor" -> JsonValue.Number(JsonNumber.fromLong(amountMinor.toLong)),
+                  "currency" -> JsonValue.Str(currencyCode(currency))
+                )
+              )
+            )
+          )
+        )
+    case LawEvolutionInput.V4Deposit(amountMinor, currency, source) =>
+      EventType
+        .parse("account.deposited.v4")
+        .map(et =>
+          (
+            et,
+            Payload.Json(
+              JsonValue.Obj(
+                ListMap(
+                  "amount_minor" -> JsonValue.Number(JsonNumber.fromLong(amountMinor.toLong)),
+                  "currency" -> JsonValue.Str(currencyCode(currency)),
+                  "source" -> JsonValue.Str(source)
+                )
+              )
+            )
+          )
+        )
+    case LawEvolutionInput.UnmatchedEvent(label) =>
+      EventType
+        .parse("account.audit.v1")
+        .map(et => (et, Payload.Json(JsonValue.Obj(ListMap("label" -> JsonValue.Str(label))))))
+
+  "CodecUpcasterLaws" - {
+    "JSON EventCodec round-trips domain events with explicit wire EventType names" - {
+      forAll(genLawEvent) { event =>
+        val check =
+          for
+            codec <- makeJsonCodec
+            openedT <- EventType.parse("account.opened.v1")
+            depositedV3T <- EventType.parse("account.deposited.v3")
+            closedT <- EventType.parse("account.closed.v1")
+          yield
+            val expectedType = event match
+              case LawEvent.Opened(_)       => openedT
+              case LawEvent.Deposited(_, _) => depositedV3T
+              case LawEvent.Closed          => closedT
+            val roundTrip =
+              for
+                encoded <- codec.encode(event)
+                decodedViaEncoded <- codec.decodeEncoded(encoded)
+                decodedViaPair <- codec.decode(encoded.eventType, encoded.payload)
+              yield encoded.eventType == expectedType &&
+                encoded.payload.kind == PayloadKind.Json &&
+                decodedViaEncoded == event &&
+                decodedViaPair == event
+            roundTrip == Right(true)
+        assert(check == Right(true))
+      }
+    }
+
+    "binary EventCodec round-trips arbitrary byte frames" - {
+      forAll(genBinaryFrame) { frame =>
+        val check =
+          for
+            codec <- makeBinaryCodec
+            frameT <- EventType.parse("frame.recorded.v1")
+          yield
+            val roundTrip =
+              for
+                encoded <- codec.encode(frame)
+                decoded <- codec.decodeEncoded(encoded)
+              yield encoded.eventType == frameT &&
+                encoded.payload.kind == PayloadKind.Binary &&
+                decoded == frame
+            roundTrip == Right(true)
+        assert(check == Right(true))
+      }
+    }
+
+    "unknown EventType and PayloadKind mismatch always give a typed CodecError" - {
+      forAll(genNonEmptyAscii, genBinaryFrame) { (suffix, frame) =>
+        val check =
+          for
+            jsonCodec <- makeJsonCodec
+            binCodec <- makeBinaryCodec
+            unknownType <- EventType.parse(s"unregistered.$suffix")
+            openedT <- EventType.parse("account.opened.v1")
+            frameT <- EventType.parse("frame.recorded.v1")
+            binCt <- ContentType.parse("application/octet-stream")
+          yield jsonCodec.decode(unknownType, Payload.Json(JsonValue.Obj(ListMap.empty))) == Left(
+            CodecError.UnknownEventType(unknownType)
+          ) &&
+            jsonCodec.decode(openedT, Payload.Binary(frame.content, binCt)) == Left(
+              CodecError.PayloadMismatch(openedT, PayloadKind.Json, PayloadKind.Binary)
+            ) &&
+            binCodec.decode(frameT, Payload.Json(JsonValue.Obj(ListMap.empty))) == Left(
+              CodecError.PayloadMismatch(frameT, PayloadKind.Binary, PayloadKind.Json)
+            )
+        assert(check == Right(true))
+      }
+    }
+
+    "Upcaster.identity and an empty pipeline are left and right identities" - {
+      forAll(genEvolutionInput) { input =>
+        val check =
+          for
+            (u1, u2, _) <- makeUpcasterChain
+            (et, payload) <- evolutionToWire(input)
+          yield
+            val combined = Upcaster.pipeline(Chunk(u1, u2))
+            val id = Upcaster.identity
+            val empty = Upcaster.pipeline(Chunk.empty)
+            val direct = combined(et, payload)
+            id(et, payload) == Right((et, payload)) &&
+            empty(et, payload) == Right((et, payload)) &&
+            Upcaster.pipeline(Chunk(id, combined))(et, payload) == direct &&
+            Upcaster.pipeline(Chunk(combined, id))(et, payload) == direct &&
+            id.andThen(combined)(et, payload) == direct &&
+            combined.andThen(id)(et, payload) == direct
+        assert(check == Right(true))
+      }
+    }
+
+    "Upcaster pipeline and andThen composition are associative" - {
+      forAll(genEvolutionInput) { input =>
+        val check =
+          for
+            (u1, u2, u3) <- makeUpcasterChain
+            (et, payload) <- evolutionToWire(input)
+          yield
+            val flat = Upcaster.pipeline(Chunk(u1, u2, u3))
+            val leftGrouped = Upcaster.pipeline(Chunk(Upcaster.pipeline(Chunk(u1, u2)), u3))
+            val rightGrouped = Upcaster.pipeline(Chunk(u1, Upcaster.pipeline(Chunk(u2, u3))))
+            val leftThen = u1.andThen(u2).andThen(u3)
+            val rightThen = u1.andThen(u2.andThen(u3))
+            val expected = flat(et, payload)
+            leftGrouped(et, payload) == expected &&
+            rightGrouped(et, payload) == expected &&
+            leftThen(et, payload) == expected &&
+            rightThen(et, payload) == expected
+        assert(check == Right(true))
+      }
+    }
+
+    "A failed step stops the pipeline" - {
+      forAll(genEvolutionInput) { input =>
+        val check =
+          for
+            (et, payload) <- evolutionToWire(input)
+            sentinel <- EventType.parse("sentinel.step.v1")
+          yield
+            val expectedError = CodecError.UpcastFailed(et, "stop here")
+            val failing = Upcaster((_, _) => Left(expectedError))
+            val later = Upcaster { (_, _) =>
+              assert(false)
+              Left(CodecError.UpcastFailed(sentinel, "must not run"))
+            }
+            Upcaster.pipeline(Chunk(Upcaster.identity, failing, later))(et, payload) == Left(
+              expectedError
+            ) &&
+            failing.andThen(later)(et, payload) == Left(expectedError)
+        assert(check == Right(true))
+      }
+    }
+
+    "withUpcaster keeps encode, respects pipeline composition, and decodes current and historical events" - {
+      forAll(genLawEvent, genEvolutionInput) { (event, evolutionInput) =>
+        val check =
+          for
+            baseCodec <- makeJsonCodec
+            (u1, u2, _) <- makeUpcasterChain
+            eventId <- EventId.parse("evt-law")
+            streamId <- StreamId.parse("account-law")
+            (wireType, wirePayload) <- evolutionToWire(evolutionInput)
+          yield
+            val withId = baseCodec.withUpcaster(Upcaster.identity)
+            val withPipe = baseCodec.withUpcaster(Upcaster.pipeline(Chunk(u1, u2)))
+            val withNested = baseCodec.withUpcaster(u2).withUpcaster(u1)
+            val baseEncoded = baseCodec.encode(event)
+
+            val encodeUnchanged =
+              withId.encode(event) == baseEncoded &&
+                withPipe.encode(event) == baseEncoded &&
+                withNested.encode(event) == baseEncoded
+
+            val currentRoundTrip =
+              baseEncoded.flatMap(withId.decodeEncoded) == Right(event) &&
+                baseEncoded.flatMap(withPipe.decodeEncoded) == Right(event) &&
+                baseEncoded.flatMap(withNested.decodeEncoded) == Right(event)
+
+            val historicalCheck = evolutionInput match
+              case LawEvolutionInput.V1Deposit(amount) =>
+                val stored = StoredEvent(
+                  eventId = eventId,
+                  streamId = streamId,
+                  streamVersion = StreamVersion.first,
+                  globalPosition = GlobalPosition.first,
+                  eventType = wireType,
+                  schemaVersion = SchemaVersion.first,
+                  recordedAt = Timestamp.zero,
+                  data = wirePayload
+                )
+                val decodedPipe = withPipe.decodeStored(stored)
+                val decodedNested = withNested.decodeStored(stored)
+                decodedPipe == decodedNested &&
+                decodedPipe.map(_.data) == Right(
+                  LawEvent.Deposited(amount * 100, LawCurrency.Usd)
+                ) &&
+                decodedPipe.map(_.eventType) == Right(wireType) &&
+                decodedPipe.map(_.schemaVersion) == Right(SchemaVersion.first)
+              case LawEvolutionInput.V2Deposit(amount, currency) =>
+                withPipe.decode(wireType, wirePayload) == Right(
+                  LawEvent.Deposited(amount * 100, currency)
+                ) &&
+                withPipe.decode(wireType, wirePayload) == withNested.decode(wireType, wirePayload)
+              case LawEvolutionInput.V3Deposit(amountMinor, currency) =>
+                withPipe.decode(wireType, wirePayload) == Right(
+                  LawEvent.Deposited(amountMinor, currency)
+                ) &&
+                withPipe.decode(wireType, wirePayload) == withNested.decode(wireType, wirePayload)
+              case LawEvolutionInput.V4Deposit(_, _, _) | LawEvolutionInput.UnmatchedEvent(_) =>
+                true
+
+            encodeUnchanged && currentRoundTrip && historicalCheck
+        assert(check == Right(true))
+      }
+    }
+  }
+end CodecUpcasterLaws
