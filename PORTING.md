@@ -42,9 +42,9 @@ change to the plan needs a new approval.
 | `event-store-contract` | 8 | `eventing-core` (contract), `eventing-conformance` (suite) | B | ported |
 | `in-memory-event-store` | 4 | `eventing-memory` | B | ported |
 | `testing-kits` | 3 | `eventing-testkit` | B | ported |
-| `jsonl-format-and-config` | 5 | `eventing-jsonl` | C | not started |
-| `jsonl-event-store` | 7 | `eventing-jsonl` | C | not started |
-| `jsonl-runtime-and-recovery` | 5 | `eventing-jsonl` | C | not started |
+| `jsonl-format-and-config` | 5 | `eventing-jsonl` | C | in progress |
+| `jsonl-event-store` | 7 | `eventing-jsonl` | C | in progress |
+| `jsonl-runtime-and-recovery` | 5 | `eventing-jsonl` | C | in progress |
 | `sqlite-connection-schema` | 6 | `eventing-sqlite` | D | not started |
 | `sqlite-event-store` | 6 | `eventing-sqlite` | D | not started |
 | `sqlite-inline-projections` | 4 | `eventing-sqlite` | D | not started |
@@ -82,6 +82,7 @@ Record each answer here and in the epic bead of the campaign before the change t
 | Targets | JVM, Scala.js and Scala Native. Each module is a cross project and tests on the three targets. See section 4 of [CODING_STANDARDS.md](CODING_STANDARDS.md) | 2026-12-10 |
 | `kyo-data` in `eventing-core` | Superseded on 2026-12-11: all Kyo modules (`kyo-data`, `kyo-core`, `kyo-schema`, `kyo-schema-json`, etc.) are standard and available as needed across modules, including `eventing-core`. Add only the Kyo dependencies a module needs, and do not reimplement Kyo functionality. Pure domain types, Deciders, Views, Reactors, codecs and upcasters stay pure; `event-store-contract` stays in `eventing-core` with Kyo effects. See sections 1 and 2 of [CODING_STANDARDS.md](CODING_STANDARDS.md) | 2026-12-11 |
 | Campaign flow | Yes. The port uses the campaign flow of [SOFTWARE_FACTORY.md](SOFTWARE_FACTORY.md#campaign-flow), with the wave plan in the capability map (A to D). The epic bead of the campaign records it | 2026-12-10 |
+| Wave C (`eventing-jsonl`) targets | Target all three platforms: JVM, Scala.js (Node.js `fs`), and Scala Native, using pinned Kyo modules (`kyo-schema-json` and `kyo-system`) | 2026-12-11 |
 
 ## Parity rules
 
