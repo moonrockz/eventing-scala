@@ -96,7 +96,10 @@ lazy val root = (project in file("."))
     conformance.native,
     memory.jvm,
     memory.js,
-    memory.native
+    memory.native,
+    jsonl.jvm,
+    jsonl.js,
+    jsonl.native
   )
   .settings(
     name := "eventing-scala",
@@ -167,3 +170,30 @@ lazy val memory = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .jvmSettings(kyoTestJvmSettings)
   .jsSettings(kyoTestJsSettings)
   .nativeSettings(kyoTestNativeSettings)
+
+// Append-only JSONL EventStore, CheckpointStore, and SnapshotStore (JVM, Scala.js, Scala Native).
+lazy val jsonl = crossProject(JVMPlatform, JSPlatform, NativePlatform)
+  .crossType(CrossType.Pure)
+  .in(file("modules/jsonl"))
+  .dependsOn(core, testkit % Test, conformance % Test)
+  .settings(
+    name := "eventing-jsonl",
+    scalacOptions ++= commonScalacOptions,
+    libraryDependencies ++= Seq(
+      kyo("kyo-schema-json"),
+      kyo("kyo-system")
+    ),
+    kyoDependencyCheckSettings
+  )
+  .jvmSettings(
+    kyoTestJvmSettings,
+    Compile / unmanagedSourceDirectories += baseDirectory.value.getParentFile / "src" / "main" / "scala-jvm"
+  )
+  .jsSettings(
+    kyoTestJsSettings,
+    Compile / unmanagedSourceDirectories += baseDirectory.value.getParentFile / "src" / "main" / "scala-js"
+  )
+  .nativeSettings(
+    kyoTestNativeSettings,
+    Compile / unmanagedSourceDirectories += baseDirectory.value.getParentFile / "src" / "main" / "scala-native"
+  )
