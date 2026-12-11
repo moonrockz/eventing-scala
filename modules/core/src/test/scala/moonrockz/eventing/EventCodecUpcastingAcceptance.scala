@@ -1,8 +1,8 @@
 package moonrockz.eventing
 
 import kyo.Chunk
+import kyo.Structure
 import kyo.test.*
-import scala.collection.immutable.ListMap
 
 class EventCodecUpcastingAcceptance extends Test[Any]:
   private enum AccCurrency:
@@ -28,39 +28,41 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
     case "EUR" => Right(AccCurrency.Eur)
     case _     => Left(CodecError.MalformedPayload(eventType, "unsupported currency"))
 
-  private def requireObject(
+  private def requireRecord(
       eventType: EventType,
       payload: Payload
-  ): Either[CodecError, ListMap[String, JsonValue]] = payload match
-    case Payload.Json(JsonValue.Obj(fields)) => Right(fields)
-    case Payload.Json(_)                     =>
+  ): Either[CodecError, Chunk[(String, Structure.Value)]] = payload match
+    case Payload.Json(Structure.Value.Record(fields)) => Right(fields)
+    case Payload.Json(_)                              =>
       Left(CodecError.MalformedPayload(eventType, "expected JSON object"))
     case Payload.Binary(_, _) =>
       Left(CodecError.PayloadMismatch(eventType, PayloadKind.Json, payload.kind))
 
+  private def findField(
+      fields: Chunk[(String, Structure.Value)],
+      key: String
+  ): Option[Structure.Value] =
+    fields.collectFirst { case (k, v) if k == key => v }
+
   private def requirePositiveInt(
       eventType: EventType,
-      fields: ListMap[String, JsonValue],
+      fields: Chunk[(String, Structure.Value)],
       key: String
-  ): Either[CodecError, Int] = fields.get(key) match
-    case Some(JsonValue.Number(num)) =>
-      num.toLong.fold(
+  ): Either[CodecError, Int] = findField(fields, key) match
+    case Some(Structure.Value.Integer(value)) =>
+      if value <= 0L || value > Int.MaxValue.toLong then
         Left(CodecError.MalformedPayload(eventType, s"field $key must be a positive integer"))
-      ) { value =>
-        if value <= 0L || value > Int.MaxValue.toLong then
-          Left(CodecError.MalformedPayload(eventType, s"field $key must be a positive integer"))
-        else Right(value.toInt)
-      }
+      else Right(value.toInt)
     case _ =>
       Left(CodecError.MalformedPayload(eventType, s"missing or invalid field $key"))
 
   private def requireString(
       eventType: EventType,
-      fields: ListMap[String, JsonValue],
+      fields: Chunk[(String, Structure.Value)],
       key: String
-  ): Either[CodecError, String] = fields.get(key) match
-    case Some(JsonValue.Str(value)) => Right(value)
-    case _                          =>
+  ): Either[CodecError, String] = findField(fields, key) match
+    case Some(Structure.Value.Str(value)) => Right(value)
+    case _                                =>
       Left(CodecError.MalformedPayload(eventType, s"missing or invalid field $key"))
 
   private def makeBankCodec: Either[IdentifierError | NonPositiveError, EventCodec[AccBankEvent]] =
@@ -76,7 +78,9 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
             EncodedEvent(
               eventType = openedT,
               schemaVersion = SchemaVersion.first,
-              payload = Payload.Json(JsonValue.Obj(ListMap("owner" -> JsonValue.Str(owner))))
+              payload = Payload.Json(
+                Structure.Value.Record(Chunk("owner" -> Structure.Value.Str(owner)))
+              )
             )
           )
         case AccBankEvent.MoneyDeposited(amount, currency) =>
@@ -85,10 +89,10 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
               eventType = depositedV2T,
               schemaVersion = v2,
               payload = Payload.Json(
-                JsonValue.Obj(
-                  ListMap(
-                    "amount" -> JsonValue.Number(JsonNumber.fromLong(amount.toLong)),
-                    "currency" -> JsonValue.Str(currencyCode(currency))
+                Structure.Value.Record(
+                  Chunk(
+                    "amount" -> Structure.Value.Integer(amount.toLong),
+                    "currency" -> Structure.Value.Str(currencyCode(currency))
                   )
                 )
               )
@@ -99,25 +103,25 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
             EncodedEvent(
               eventType = closedT,
               schemaVersion = SchemaVersion.first,
-              payload = Payload.Json(JsonValue.Obj(ListMap.empty))
+              payload = Payload.Json(Structure.Value.Record(Chunk.empty))
             )
           )
       },
       decode = (eventType, payload) =>
         if eventType == openedT then
           for
-            fields <- requireObject(eventType, payload)
+            fields <- requireRecord(eventType, payload)
             owner <- requireString(eventType, fields, "owner")
           yield AccBankEvent.AccountOpened(owner)
         else if eventType == depositedV2T then
           for
-            fields <- requireObject(eventType, payload)
+            fields <- requireRecord(eventType, payload)
             amount <- requirePositiveInt(eventType, fields, "amount")
             rawCurrency <- requireString(eventType, fields, "currency")
             currency <- parseCurrency(eventType, rawCurrency)
           yield AccBankEvent.MoneyDeposited(amount, currency)
         else if eventType == closedT then
-          for _ <- requireObject(eventType, payload)
+          for _ <- requireRecord(eventType, payload)
           yield AccBankEvent.AccountClosed
         else Left(CodecError.UnknownEventType(eventType))
     )
@@ -129,7 +133,9 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
         Right(
           EncodedEvent(
             eventType = openedT,
-            payload = Payload.Json(JsonValue.Obj(ListMap("owner" -> JsonValue.Str(holder))))
+            payload = Payload.Json(
+              Structure.Value.Record(Chunk("owner" -> Structure.Value.Str(holder)))
+            )
           )
         )
       },
@@ -137,7 +143,7 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
         if eventType != openedT then Left(CodecError.UnknownEventType(eventType))
         else
           for
-            fields <- requireObject(eventType, payload)
+            fields <- requireRecord(eventType, payload)
             holder <- requireString(eventType, fields, "owner")
           yield AccRenamedLedgerEvent.LedgerOpened(holder)
     )
@@ -150,15 +156,15 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
       v1,
       payload =>
         for
-          fields <- requireObject(v1, payload)
+          fields <- requireRecord(v1, payload)
           amount <- requirePositiveInt(v1, fields, "amount")
         yield (
           v2,
           Payload.Json(
-            JsonValue.Obj(
-              ListMap(
-                "amount" -> JsonValue.Number(JsonNumber.fromLong(amount.toLong)),
-                "currency" -> JsonValue.Str("USD")
+            Structure.Value.Record(
+              Chunk(
+                "amount" -> Structure.Value.Integer(amount.toLong),
+                "currency" -> Structure.Value.Str("USD")
               )
             )
           )
@@ -173,16 +179,16 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
       v2,
       payload =>
         for
-          fields <- requireObject(v2, payload)
+          fields <- requireRecord(v2, payload)
           amount <- requirePositiveInt(v2, fields, "amount")
           currency <- requireString(v2, fields, "currency")
         yield (
           v3,
           Payload.Json(
-            JsonValue.Obj(
-              ListMap(
-                "amount_minor" -> JsonValue.Number(JsonNumber.fromLong(amount.toLong * 100L)),
-                "currency" -> JsonValue.Str(currency)
+            Structure.Value.Record(
+              Chunk(
+                "amount_minor" -> Structure.Value.Integer(amount.toLong * 100L),
+                "currency" -> Structure.Value.Str(currency)
               )
             )
           )
@@ -235,7 +241,7 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
           unknown <- EventType.parse("account.unknown.v9")
         yield
           assert(
-            codec.decode(unknown, Payload.Json(JsonValue.Obj(ListMap.empty))) == Left(
+            codec.decode(unknown, Payload.Json(Structure.Value.Record(Chunk.empty))) == Left(
               CodecError.UnknownEventType(unknown)
             )
           )
@@ -268,7 +274,7 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
           depositedType <- EventType.parse("account.deposited.v2")
         yield
           val badPayload =
-            Payload.Json(JsonValue.Obj(ListMap("currency" -> JsonValue.Str("USD"))))
+            Payload.Json(Structure.Value.Record(Chunk("currency" -> Structure.Value.Str("USD"))))
           codec.decode(depositedType, badPayload) match
             case Left(CodecError.MalformedPayload(actualType, reason)) =>
               assert(actualType == depositedType)
@@ -286,7 +292,8 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
           upcaster <- makeV1ToV2Upcaster
           closedType <- EventType.parse("account.closed.v1")
         yield
-          val payload = Payload.Json(JsonValue.Obj(ListMap("closed" -> JsonValue.Bool(true))))
+          val payload =
+            Payload.Json(Structure.Value.Record(Chunk("closed" -> Structure.Value.Bool(true))))
           assert(upcaster(closedType, payload) == Right((closedType, payload)))
           true
 
@@ -302,14 +309,13 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
           v3 <- EventType.parse("account.deposited.v3")
         yield
           val pipeline = Upcaster.pipeline(Chunk(u1, u2))
-          val input = Payload.Json(
-            JsonValue.Obj(ListMap("amount" -> JsonValue.Number(JsonNumber.fromLong(500L))))
-          )
+          val input =
+            Payload.Json(Structure.Value.Record(Chunk("amount" -> Structure.Value.Integer(500L))))
           val expected = Payload.Json(
-            JsonValue.Obj(
-              ListMap(
-                "amount_minor" -> JsonValue.Number(JsonNumber.fromLong(50_000L)),
-                "currency" -> JsonValue.Str("USD")
+            Structure.Value.Record(
+              Chunk(
+                "amount_minor" -> Structure.Value.Integer(50_000L),
+                "currency" -> Structure.Value.Str("USD")
               )
             )
           )
@@ -324,9 +330,8 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
         for v1 <- EventType.parse("account.deposited.v1")
         yield
           val pipeline = Upcaster.pipeline(Chunk.empty)
-          val input = Payload.Json(
-            JsonValue.Obj(ListMap("amount" -> JsonValue.Number(JsonNumber.fromLong(250L))))
-          )
+          val input =
+            Payload.Json(Structure.Value.Record(Chunk("amount" -> Structure.Value.Integer(250L))))
           assert(pipeline(v1, input) == Right((v1, input)))
           true
 
@@ -344,9 +349,8 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
           recordedAt <- Timestamp.parse(1_000L)
         yield
           val codec = baseCodec.withUpcaster(upcaster)
-          val v1Payload = Payload.Json(
-            JsonValue.Obj(ListMap("amount" -> JsonValue.Number(JsonNumber.fromLong(500L))))
-          )
+          val v1Payload =
+            Payload.Json(Structure.Value.Record(Chunk("amount" -> Structure.Value.Integer(500L))))
           val storedV1 = StoredEvent(
             eventId = eventId,
             streamId = streamId,

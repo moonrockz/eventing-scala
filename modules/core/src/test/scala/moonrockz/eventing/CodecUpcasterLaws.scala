@@ -1,9 +1,9 @@
 package moonrockz.eventing
 
 import kyo.Chunk
+import kyo.Structure
 import kyo.test.*
 import kyo.test.prop.*
-import scala.collection.immutable.ListMap
 
 class CodecUpcasterLaws extends PropertyTest[Any]:
   private enum LawCurrency:
@@ -84,39 +84,41 @@ class CodecUpcasterLaws extends PropertyTest[Any]:
     case "GBP" => Right(LawCurrency.Gbp)
     case _     => Left(CodecError.MalformedPayload(eventType, "unknown currency"))
 
-  private def requireObj(
+  private def requireRecord(
       eventType: EventType,
       payload: Payload
-  ): Either[CodecError, ListMap[String, JsonValue]] = payload match
-    case Payload.Json(JsonValue.Obj(fields)) => Right(fields)
-    case Payload.Json(_)                     =>
+  ): Either[CodecError, Chunk[(String, Structure.Value)]] = payload match
+    case Payload.Json(Structure.Value.Record(fields)) => Right(fields)
+    case Payload.Json(_)                              =>
       Left(CodecError.MalformedPayload(eventType, "expected JSON object"))
     case Payload.Binary(_, _) =>
       Left(CodecError.PayloadMismatch(eventType, PayloadKind.Json, payload.kind))
 
+  private def findField(
+      fields: Chunk[(String, Structure.Value)],
+      key: String
+  ): Option[Structure.Value] =
+    fields.collectFirst { case (k, v) if k == key => v }
+
   private def requireInt(
       eventType: EventType,
-      fields: ListMap[String, JsonValue],
+      fields: Chunk[(String, Structure.Value)],
       key: String
-  ): Either[CodecError, Int] = fields.get(key) match
-    case Some(JsonValue.Number(num)) =>
-      num.toLong.fold(
+  ): Either[CodecError, Int] = findField(fields, key) match
+    case Some(Structure.Value.Integer(value)) =>
+      if value <= 0L || value > Int.MaxValue.toLong then
         Left(CodecError.MalformedPayload(eventType, s"field $key must be a positive integer"))
-      ) { value =>
-        if value <= 0L || value > Int.MaxValue.toLong then
-          Left(CodecError.MalformedPayload(eventType, s"field $key must be a positive integer"))
-        else Right(value.toInt)
-      }
+      else Right(value.toInt)
     case _ =>
       Left(CodecError.MalformedPayload(eventType, s"missing or invalid integer field $key"))
 
   private def requireStr(
       eventType: EventType,
-      fields: ListMap[String, JsonValue],
+      fields: Chunk[(String, Structure.Value)],
       key: String
-  ): Either[CodecError, String] = fields.get(key) match
-    case Some(JsonValue.Str(value)) => Right(value)
-    case _                          =>
+  ): Either[CodecError, String] = findField(fields, key) match
+    case Some(Structure.Value.Str(value)) => Right(value)
+    case _                                =>
       Left(CodecError.MalformedPayload(eventType, s"missing or invalid string field $key"))
 
   private def makeJsonCodec: Either[IdentifierError | NonPositiveError, EventCodec[LawEvent]] =
@@ -132,7 +134,9 @@ class CodecUpcasterLaws extends PropertyTest[Any]:
             EncodedEvent(
               eventType = openedT,
               schemaVersion = SchemaVersion.first,
-              payload = Payload.Json(JsonValue.Obj(ListMap("owner" -> JsonValue.Str(owner))))
+              payload = Payload.Json(
+                Structure.Value.Record(Chunk("owner" -> Structure.Value.Str(owner)))
+              )
             )
           )
         case LawEvent.Deposited(amountMinor, currency) =>
@@ -141,10 +145,10 @@ class CodecUpcasterLaws extends PropertyTest[Any]:
               eventType = depositedV3T,
               schemaVersion = v3,
               payload = Payload.Json(
-                JsonValue.Obj(
-                  ListMap(
-                    "amount_minor" -> JsonValue.Number(JsonNumber.fromLong(amountMinor.toLong)),
-                    "currency" -> JsonValue.Str(currencyCode(currency))
+                Structure.Value.Record(
+                  Chunk(
+                    "amount_minor" -> Structure.Value.Integer(amountMinor.toLong),
+                    "currency" -> Structure.Value.Str(currencyCode(currency))
                   )
                 )
               )
@@ -155,25 +159,25 @@ class CodecUpcasterLaws extends PropertyTest[Any]:
             EncodedEvent(
               eventType = closedT,
               schemaVersion = SchemaVersion.first,
-              payload = Payload.Json(JsonValue.Obj(ListMap.empty))
+              payload = Payload.Json(Structure.Value.Record(Chunk.empty))
             )
           )
       },
       decode = (eventType, payload) =>
         if eventType == openedT then
           for
-            fields <- requireObj(eventType, payload)
+            fields <- requireRecord(eventType, payload)
             owner <- requireStr(eventType, fields, "owner")
           yield LawEvent.Opened(owner)
         else if eventType == depositedV3T then
           for
-            fields <- requireObj(eventType, payload)
+            fields <- requireRecord(eventType, payload)
             amountMinor <- requireInt(eventType, fields, "amount_minor")
             rawCur <- requireStr(eventType, fields, "currency")
             currency <- parseCurrency(eventType, rawCur)
           yield LawEvent.Deposited(amountMinor, currency)
         else if eventType == closedT then
-          for _ <- requireObj(eventType, payload)
+          for _ <- requireRecord(eventType, payload)
           yield LawEvent.Closed
         else Left(CodecError.UnknownEventType(eventType))
     )
@@ -218,15 +222,15 @@ class CodecUpcasterLaws extends PropertyTest[Any]:
         v1,
         payload =>
           for
-            fields <- requireObj(v1, payload)
+            fields <- requireRecord(v1, payload)
             amount <- requireInt(v1, fields, "amount")
           yield (
             v2,
             Payload.Json(
-              JsonValue.Obj(
-                ListMap(
-                  "amount" -> JsonValue.Number(JsonNumber.fromLong(amount.toLong)),
-                  "currency" -> JsonValue.Str("USD")
+              Structure.Value.Record(
+                Chunk(
+                  "amount" -> Structure.Value.Integer(amount.toLong),
+                  "currency" -> Structure.Value.Str("USD")
                 )
               )
             )
@@ -236,16 +240,16 @@ class CodecUpcasterLaws extends PropertyTest[Any]:
         v2,
         payload =>
           for
-            fields <- requireObj(v2, payload)
+            fields <- requireRecord(v2, payload)
             amount <- requireInt(v2, fields, "amount")
             currency <- requireStr(v2, fields, "currency")
           yield (
             v3,
             Payload.Json(
-              JsonValue.Obj(
-                ListMap(
-                  "amount_minor" -> JsonValue.Number(JsonNumber.fromLong(amount.toLong * 100L)),
-                  "currency" -> JsonValue.Str(currency)
+              Structure.Value.Record(
+                Chunk(
+                  "amount_minor" -> Structure.Value.Integer(amount.toLong * 100L),
+                  "currency" -> Structure.Value.Str(currency)
                 )
               )
             )
@@ -255,17 +259,17 @@ class CodecUpcasterLaws extends PropertyTest[Any]:
         v3,
         payload =>
           for
-            fields <- requireObj(v3, payload)
+            fields <- requireRecord(v3, payload)
             amountMinor <- requireInt(v3, fields, "amount_minor")
             currency <- requireStr(v3, fields, "currency")
           yield (
             v4,
             Payload.Json(
-              JsonValue.Obj(
-                ListMap(
-                  "amount_minor" -> JsonValue.Number(JsonNumber.fromLong(amountMinor.toLong)),
-                  "currency" -> JsonValue.Str(currency),
-                  "source" -> JsonValue.Str("legacy")
+              Structure.Value.Record(
+                Chunk(
+                  "amount_minor" -> Structure.Value.Integer(amountMinor.toLong),
+                  "currency" -> Structure.Value.Str(currency),
+                  "source" -> Structure.Value.Str("legacy")
                 )
               )
             )
@@ -283,8 +287,7 @@ class CodecUpcasterLaws extends PropertyTest[Any]:
           (
             et,
             Payload.Json(
-              JsonValue
-                .Obj(ListMap("amount" -> JsonValue.Number(JsonNumber.fromLong(amount.toLong))))
+              Structure.Value.Record(Chunk("amount" -> Structure.Value.Integer(amount.toLong)))
             )
           )
         )
@@ -295,10 +298,10 @@ class CodecUpcasterLaws extends PropertyTest[Any]:
           (
             et,
             Payload.Json(
-              JsonValue.Obj(
-                ListMap(
-                  "amount" -> JsonValue.Number(JsonNumber.fromLong(amount.toLong)),
-                  "currency" -> JsonValue.Str(currencyCode(currency))
+              Structure.Value.Record(
+                Chunk(
+                  "amount" -> Structure.Value.Integer(amount.toLong),
+                  "currency" -> Structure.Value.Str(currencyCode(currency))
                 )
               )
             )
@@ -311,10 +314,10 @@ class CodecUpcasterLaws extends PropertyTest[Any]:
           (
             et,
             Payload.Json(
-              JsonValue.Obj(
-                ListMap(
-                  "amount_minor" -> JsonValue.Number(JsonNumber.fromLong(amountMinor.toLong)),
-                  "currency" -> JsonValue.Str(currencyCode(currency))
+              Structure.Value.Record(
+                Chunk(
+                  "amount_minor" -> Structure.Value.Integer(amountMinor.toLong),
+                  "currency" -> Structure.Value.Str(currencyCode(currency))
                 )
               )
             )
@@ -327,11 +330,11 @@ class CodecUpcasterLaws extends PropertyTest[Any]:
           (
             et,
             Payload.Json(
-              JsonValue.Obj(
-                ListMap(
-                  "amount_minor" -> JsonValue.Number(JsonNumber.fromLong(amountMinor.toLong)),
-                  "currency" -> JsonValue.Str(currencyCode(currency)),
-                  "source" -> JsonValue.Str(source)
+              Structure.Value.Record(
+                Chunk(
+                  "amount_minor" -> Structure.Value.Integer(amountMinor.toLong),
+                  "currency" -> Structure.Value.Str(currencyCode(currency)),
+                  "source" -> Structure.Value.Str(source)
                 )
               )
             )
@@ -340,7 +343,9 @@ class CodecUpcasterLaws extends PropertyTest[Any]:
     case LawEvolutionInput.UnmatchedEvent(label) =>
       EventType
         .parse("account.audit.v1")
-        .map(et => (et, Payload.Json(JsonValue.Obj(ListMap("label" -> JsonValue.Str(label))))))
+        .map(et =>
+          (et, Payload.Json(Structure.Value.Record(Chunk("label" -> Structure.Value.Str(label)))))
+        )
 
   "CodecUpcasterLaws" - {
     "JSON EventCodec round-trips domain events with explicit wire EventType names" - {
@@ -399,13 +404,16 @@ class CodecUpcasterLaws extends PropertyTest[Any]:
             openedT <- EventType.parse("account.opened.v1")
             frameT <- EventType.parse("frame.recorded.v1")
             binCt <- ContentType.parse("application/octet-stream")
-          yield jsonCodec.decode(unknownType, Payload.Json(JsonValue.Obj(ListMap.empty))) == Left(
+          yield jsonCodec.decode(
+            unknownType,
+            Payload.Json(Structure.Value.Record(Chunk.empty))
+          ) == Left(
             CodecError.UnknownEventType(unknownType)
           ) &&
             jsonCodec.decode(openedT, Payload.Binary(frame.content, binCt)) == Left(
               CodecError.PayloadMismatch(openedT, PayloadKind.Json, PayloadKind.Binary)
             ) &&
-            binCodec.decode(frameT, Payload.Json(JsonValue.Obj(ListMap.empty))) == Left(
+            binCodec.decode(frameT, Payload.Json(Structure.Value.Record(Chunk.empty))) == Left(
               CodecError.PayloadMismatch(frameT, PayloadKind.Binary, PayloadKind.Json)
             )
         assert(check == Right(true))

@@ -23,11 +23,12 @@ For a Kyo API that this guide does not show, read the module README at the pinne
 - The first `sbt` call starts a server; later calls connect to it and are fast. A running server
   can hold an old build, so a check can pass locally and fail in CI. `sbt shutdown` stops the
   server; `mise run check` does this first.
-- Add a library with one version `val` for each family in `build.sbt`:
+- Add a library with one version `val` for each family in `build.sbt` (and wrap every Kyo
+  dependency in `kyo(...)` so JMH stays excluded):
 
   ```scala
   val kyoVersion = "1.0.0-RC7"
-  libraryDependencies += "io.getkyo" %% "kyo-core" % kyoVersion
+  libraryDependencies += kyo("kyo-core")
   ```
 
 - Scala 3.9 on JDK 25 prints a `sun.misc.Unsafe` warning from `scala.runtime.LazyVals` at run time.
@@ -94,9 +95,11 @@ trait EventStore:
 - `KyoApp` is the entry point of an application: `object Main extends KyoApp: run { ... }`.
 - Kyo value types (`Instant`, `Duration`, `Maybe`, `Result`) are opaque or strict. You cannot compare
   them with `null` or with an unrelated type. Use their own methods.
-- `Maybe`, `Result` and `Chunk` are in `kyo-data`, which works without the effect system.
-  `eventing-core` uses them (Owner decision): `Maybe` for an optional value, `Result[E, A]` or
-  `Either[E, A]` for a parse, and `Chunk` for an immutable sequence. The core uses no effect.
+- All Kyo modules of the pinned release (`kyo-data`, `kyo-core`, `kyo-schema`, `kyo-schema-json`,
+  etc.) are standard and available across the repository (Owner decision, 2026-12-11). Add only the
+  Kyo modules that a module needs, and use Kyo types such as `Maybe`, `Result`, `Chunk` and
+  `Structure.Value` rather than reimplementing them. Pure domain units (identifiers, versions,
+  metadata, Deciders, Views, Reactors, codecs, upcasters) use no Kyo effect.
 
 ## Cross-building (JVM, Scala.js, Scala Native)
 

@@ -1,15 +1,17 @@
 package moonrockz.eventing
 
 import kyo.Chunk
+import kyo.Json
 import kyo.Maybe
+import kyo.Result
+import kyo.Structure
 import kyo.test.*
-import scala.collection.immutable.ListMap
 
 class EventsTest extends Test[Any]:
   "Payload, ProposedEvent, and StoredEvent" - {
     "preserve payload kinds, equality, defaults, coordinates, and map" in {
       val jsonPayload = Payload.Json(
-        JsonValue.Obj(ListMap("amount" -> JsonValue.Number(JsonNumber.fromLong(50L))))
+        Structure.Value.Record(Chunk("amount" -> Structure.Value.Integer(50L)))
       )
       assert(jsonPayload.kind == PayloadKind.Json)
 
@@ -111,6 +113,39 @@ class EventsTest extends Test[Any]:
           true
 
       assert(result == Right(true))
+    }
+
+    "round-trips Payload.Json through kyo.Json and keeps exact integer and big number precision" in {
+      val n1 = Structure.Value.Integer(9007199254740992L)
+      val n2 = Structure.Value.Integer(9007199254740993L)
+      assert(n1 != n2)
+      assert(Payload.Json(n1) != Payload.Json(n2))
+
+      val big1 = Structure.Value.BigNum(BigDecimal("123456789012345678901234567890"))
+      val big2 = Structure.Value.BigNum(BigDecimal("123456789012345678901234567891"))
+      assert(big1 != big2)
+      assert(Payload.Json(big1) != Payload.Json(big2))
+
+      val tree = Structure.Value.Record(
+        Chunk(
+          "owner" -> Structure.Value.Str("Ada"),
+          "balance" -> n2,
+          "ledgerTotal" -> big1,
+          "active" -> Structure.Value.Bool(true),
+          "note" -> Structure.Value.Null,
+          "tags" -> Structure.Value.Sequence(
+            Chunk(Structure.Value.Str("vip"), Structure.Value.Decimal(1.5))
+          )
+        )
+      )
+      val payload: Payload = Payload.Json(tree)
+      payload match
+        case Payload.Json(value) =>
+          val encoded = Json.encode(value)
+          val decoded = Json.decode[Structure.Value](encoded)
+          assert(decoded.map(Payload.Json(_)) == Result.Success(payload))
+        case Payload.Binary(_, _) =>
+          assert(false)
     }
 
     "supports covariance on StoredEvent[+E]" in {

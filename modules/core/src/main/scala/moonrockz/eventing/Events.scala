@@ -2,6 +2,7 @@ package moonrockz.eventing
 
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Structure
 
 /** Identifies the wire format family of a `Payload` without carrying its contents. */
 enum PayloadKind:
@@ -11,12 +12,12 @@ enum PayloadKind:
   /** A typed binary payload (`Payload.Binary`). */
   case Binary
 
-/** Serialized event payload carrying either structured JSON or immutable binary bytes with a
-  * validated `ContentType`.
+/** Serialized event payload carrying either a structured `kyo.Structure.Value` or immutable binary
+  * bytes with a validated `ContentType`.
   */
 enum Payload:
-  /** A structured JSON payload. */
-  case Json(value: JsonValue)
+  /** A structured JSON payload represented as a `kyo.Structure.Value`. */
+  case Json(value: Structure.Value)
 
   /** An immutable binary payload paired with its validated `ContentType`. */
   case Binary(bytes: Chunk[Byte], contentType: ContentType)

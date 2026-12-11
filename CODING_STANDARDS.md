@@ -22,11 +22,16 @@ repository.
 - Pass all dependencies and inputs explicitly, including `Clock`, `IdGenerator`, randomness and
   configuration. Domain code must never read hidden global or process state.
 - Return values, domain events or command lists from the core for the shell to persist or execute.
-- The pure core module `eventing-core` (`modules/core`) has no I/O and no effect system. Its only
-  permitted runtime dependency is `kyo-data` (`Maybe`, `Result`, `Chunk` and the other value types;
-  Owner decision, 2026-12-10). It does not use the effects of `kyo-prelude` or `kyo-core`. An
-  accepted OpenSpec change can allow another dependency, and must state the reason. A change that
-  adds a runtime dependency to `eventing-core` without that is a defect.
+- All Kyo modules (`kyo-data`, `kyo-prelude`, `kyo-core`, `kyo-schema`, `kyo-schema-json`, and
+  the other `kyo-*` artifacts of the pinned release) are standard and available across the
+  repository (Owner decision, 2026-12-11). Add only the Kyo dependencies that a module actually
+  needs, and do not reimplement functionality that Kyo already provides (for example JSON or
+  structured values). Non-Kyo runtime dependencies in `eventing-core` still need an accepted
+  OpenSpec change stating the reason.
+- Keep the functional core and imperative shell split by concern, not by forbidding Kyo in
+  `eventing-core`: domain value types, Deciders, Views, Reactors, codecs and upcasters stay pure
+  with no side effects and no Kyo effects, while the `EventStore` contract, runners, and services
+  in `eventing-core` use Kyo effects (`kyo-core`).
 - Local mutation inside a function is allowed only for a measured performance need. Give the reason
   in a comment. Keep it encapsulated: no mutable alias escapes, and the observable behavior stays
   pure.
@@ -65,11 +70,12 @@ MoonBit code that uses mutation, loops or `raise` becomes immutable values, fold
 - **No `Unit` in the core.** A core function that returns `Unit` can only do a side effect, so the
   core has none. A core function returns a value.
 
-## 2. Effects with Kyo (imperative shell)
+## 2. Effects with Kyo (imperative shell and store contract)
 
-Kyo is the effect library of the shell: EventStore adapters, subscriptions, projections, runners
-and test harnesses. The core uses only the `kyo-data` value types (section 1), not the effect row
-`A < S` and not an effect.
+Kyo is the standard effect and data library of the repository. Domain value types, Deciders, Views,
+Reactors, codecs and upcasters stay pure (no effect row `A < S` and no side effects). The
+`EventStore` contract, adapters, subscriptions, projections, runners, clocks, ID generators and
+test harnesses use Kyo effects.
 
 - Give each effectful operation a precise effect row: `A < (Async & Abort[StoreError])`, not a
   wide row and not `Throwable`. The row is part of the public API.
@@ -217,7 +223,7 @@ behavior.
 
 - Each module is an sbt project under `modules/<name>/`, with the artifact name `eventing-<name>`.
   The root project only aggregates.
-- `eventing-core` is pure (section 1). Each storage adapter (in-memory, JSONL, SQLite, PostgreSQL,
+- `eventing-core` holds the pure domain primitives and the Kyo-based core contracts (section 1). Each storage adapter (in-memory, JSONL, SQLite, PostgreSQL,
   IndexedDB) is its own module, so a user adds only the adapters that they need.
 - Each module is a cross project for the JVM, Scala.js and Scala Native (Owner decision,
   2026-12-10), with `CrossType.Pure` (one source tree). It builds and tests on each of the three

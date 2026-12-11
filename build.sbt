@@ -6,8 +6,8 @@ ThisBuild / versionScheme := Some("early-semver")
 ThisBuild / licenses := Seq(License.Apache2)
 ThisBuild / homepage := Some(uri("https://github.com/moonrockz/eventing-scala"))
 
-// Kyo: the effect library of the imperative shell, kyo-data for the core (Owner decision), and
-// kyo-test, the test framework of every module.
+// Kyo: standard across modules (add only the Kyo modules each sbt project needs; Owner decision),
+// and kyo-test, the test framework of every module.
 val kyoVersion = "1.0.0-RC7"
 
 // Kyo 1.0.0-RC7 publishes kyo-kernel_3 (JVM) with JMH (jmh-core, jmh-generator-bytecode and
@@ -88,14 +88,18 @@ lazy val root = (project in file("."))
     kyoDependencyCheckSettings
   )
 
-// The pure core. It builds and tests on the JVM, Scala.js and Scala Native (Owner decision).
+// Eventing core. It builds and tests on the JVM, Scala.js and Scala Native (Owner decision).
 lazy val core = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .crossType(CrossType.Pure)
   .in(file("modules/core"))
   .settings(
     name := "eventing-core",
     scalacOptions ++= commonScalacOptions,
-    libraryDependencies += kyo("kyo-data"),
+    libraryDependencies ++= Seq(
+      kyo("kyo-data"),
+      kyo("kyo-schema"),
+      kyo("kyo-schema-json") % Test
+    ),
     kyoDependencyCheckSettings
   )
   .jvmSettings(kyoTestJvmSettings)
