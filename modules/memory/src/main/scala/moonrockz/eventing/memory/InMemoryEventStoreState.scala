@@ -1,5 +1,7 @@
 package moonrockz.eventing.memory
 
+import scala.annotation.tailrec
+
 import kyo.Chunk
 import kyo.Maybe
 import kyo.Span
@@ -10,6 +12,9 @@ private[memory] object PayloadIsolation:
   def isolateValue(value: Structure.Value): Structure.Value =
     value match
       case Structure.Value.Bytes(span) =>
+        // `toArrayUnsafe` is safe here because `.clone()` immediately copies the backing array
+        // before wrapping it in a fresh `Span`, so no mutable alias escapes. Replace if/when
+        // `kyo.Span` exposes a safe deep-copy API.
         Structure.Value.Bytes(Span.from(span.toArrayUnsafe.clone()))
       case Structure.Value.Record(fields) =>
         Structure.Value.Record(fields.map { case (k, v) => (k, isolateValue(v)) })
@@ -21,7 +26,10 @@ private[memory] object PayloadIsolation:
         )
       case Structure.Value.VariantCase(name, inner) =>
         Structure.Value.VariantCase(name, isolateValue(inner))
-      case leaf => leaf
+      case leaf @ (Structure.Value.Null | Structure.Value.Bool(_) | Structure.Value.Integer(_) |
+          Structure.Value.Decimal(_) | Structure.Value.BigNum(_) | Structure.Value.Str(_) |
+          Structure.Value.Instant(_) | Structure.Value.Duration(_)) =>
+        leaf
 
   def isolatePayload(payload: Payload): Payload =
     payload match
@@ -38,7 +46,6 @@ end PayloadIsolation
 private[memory] enum AppendPlan:
   case AlreadyDone(result: AppendResult)
   case Commit(
-      actual: Maybe[StreamVersion],
       effectiveStreamType: Maybe[StreamType],
       plannedVersions: Chunk[StreamVersion],
       plannedPositions: Chunk[GlobalPosition]
@@ -116,7 +123,6 @@ private[memory] final case class InMemoryEventStoreState(
               yield
                 val (plannedVersions, plannedPositions) = coords
                 AppendPlan.Commit(
-                  actual = actual,
                   effectiveStreamType = effectiveStreamType,
                   plannedVersions = plannedVersions,
                   plannedPositions = plannedPositions
@@ -134,21 +140,23 @@ private[memory] final case class InMemoryEventStoreState(
       recordedAt: Timestamp
   ): (InMemoryEventStoreState, AppendResult) =
     val storedForLog: Vector[StoredEvent[Payload]] =
-      events.indices.toVector.map { idx =>
-        val proposed = events(idx)
-        StoredEvent(
-          eventId = proposed.eventId,
-          streamId = streamId,
-          streamType = plan.effectiveStreamType,
-          streamVersion = plan.plannedVersions(idx),
-          globalPosition = plan.plannedPositions(idx),
-          eventType = proposed.eventType,
-          schemaVersion = proposed.schemaVersion,
-          recordedAt = recordedAt,
-          metadata = proposed.metadata,
-          data = PayloadIsolation.isolatePayload(proposed.payload)
-        )
-      }
+      events.toVector
+        .lazyZip(plan.plannedVersions.toVector)
+        .lazyZip(plan.plannedPositions.toVector)
+        .map { (proposed, ver, pos) =>
+          StoredEvent(
+            eventId = proposed.eventId,
+            streamId = streamId,
+            streamType = plan.effectiveStreamType,
+            streamVersion = ver,
+            globalPosition = pos,
+            eventType = proposed.eventType,
+            schemaVersion = proposed.schemaVersion,
+            recordedAt = recordedAt,
+            metadata = proposed.metadata,
+            data = PayloadIsolation.isolatePayload(proposed.payload)
+          )
+        }
 
     val existingStream = streams.getOrElse(streamId, Vector.empty)
     val updatedStream = existingStream ++ storedForLog
@@ -255,6 +263,7 @@ private[memory] final case class InMemoryEventStoreState(
       streamId: StreamId,
       events: Chunk[ProposedEvent]
   ): Either[EventStoreError, Unit] =
+    @tailrec
     def loop(idx: Int, seen: Set[EventId]): Either[EventStoreError, Unit] =
       if idx >= events.size then Right(())
       else
@@ -342,6 +351,7 @@ private[memory] final case class InMemoryEventStoreState(
       startPosition: Maybe[GlobalPosition],
       count: Int
   ): Either[EventStoreError, (Chunk[StreamVersion], Chunk[GlobalPosition])] =
+    @tailrec
     def loop(
         remaining: Int,
         curVer: Maybe[StreamVersion],
@@ -355,21 +365,23 @@ private[memory] final case class InMemoryEventStoreState(
           case Maybe.Absent     => Right(StreamVersion.first)
           case Maybe.Present(v) =>
             v.next.left.map(_ => EventStoreError.StorageError("stream version overflow"))
-        val nextPosEither: Either[EventStoreError, GlobalPosition] = curPos match
-          case Maybe.Absent     => Right(GlobalPosition.first)
-          case Maybe.Present(p) =>
-            p.next.left.map(_ => EventStoreError.StorageError("global position overflow"))
-        for
-          nextVer <- nextVerEither
-          nextPos <- nextPosEither
-          rest <- loop(
-            remaining - 1,
-            Maybe.Present(nextVer),
-            Maybe.Present(nextPos),
-            versAcc :+ nextVer,
-            posAcc :+ nextPos
-          )
-        yield rest
+        nextVerEither match
+          case Left(err)      => Left(err)
+          case Right(nextVer) =>
+            val nextPosEither: Either[EventStoreError, GlobalPosition] = curPos match
+              case Maybe.Absent     => Right(GlobalPosition.first)
+              case Maybe.Present(p) =>
+                p.next.left.map(_ => EventStoreError.StorageError("global position overflow"))
+            nextPosEither match
+              case Left(err)      => Left(err)
+              case Right(nextPos) =>
+                loop(
+                  remaining - 1,
+                  Maybe.Present(nextVer),
+                  Maybe.Present(nextPos),
+                  versAcc :+ nextVer,
+                  posAcc :+ nextPos
+                )
 
     loop(count, startVersion, startPosition, Vector.empty, Vector.empty)
 end InMemoryEventStoreState

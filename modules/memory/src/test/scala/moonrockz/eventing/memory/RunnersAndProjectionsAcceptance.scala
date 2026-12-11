@@ -385,7 +385,9 @@ class RunnersAndProjectionsAcceptance extends Test[Any]:
         outcome <- runner.execute(sid, BankCommand.Deposit(50))
         totalAttempts <- attempts.get
       yield
-        assert(outcome.state == Maybe.Present(BankState.Open(175)))
+        assert(outcome match
+          case CommandOutcome.Accepted(BankState.Open(175), evts) => evts.size == 1
+          case _                                                  => false)
         assert(totalAttempts == 2)
     }
 
@@ -451,7 +453,9 @@ class RunnersAndProjectionsAcceptance extends Test[Any]:
         outcome <- runner.execute(sid, BankCommand.Deposit(30))
         readStarts <- starts.get
       yield
-        assert(outcome.state == Maybe.Present(BankState.Open(200)))
+        assert(outcome match
+          case CommandOutcome.Accepted(BankState.Open(200), evts) => evts.size == 1
+          case _                                                  => false)
         assert(readStarts.headOption.contains(Maybe.Present(mustStreamVersion(6L))))
     }
 

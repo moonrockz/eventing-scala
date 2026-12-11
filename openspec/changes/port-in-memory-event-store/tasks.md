@@ -5,9 +5,9 @@ Bead: `eventing-scala-9gj.2.3`
 ## 1. Tracer bullet: build wiring and pure state engine
 
 - [x] 1.1 Add `memory` (`modules/memory`, `eventing-memory`) cross-project to `build.sbt`
-  (depending on `core`; test scope depending on `testkit`, `conformance`, and
-  `kyo("kyo-schema-json")`, aggregated in `root`) and add `memoryJVM`, `memoryJS`, and
-  `memoryNative` to `test:jvm`, `test:js`, and `test:native` in `.config/mise/config.toml`.
+  (depending on `core`; test scope depending on `testkit` and `conformance`, aggregated in `root`)
+  and add `memoryJVM`, `memoryJS`, and `memoryNative` to `test:jvm`, `test:js`, and `test:native`
+  in `.config/mise/config.toml`.
 - [x] 1.2 Implement pure immutable `InMemoryEventStoreState` (validation order, 64-bit bounds
   checks before `Int` indexing, optimistic concurrency, idempotent `EventId` retry reconstructed
   from the stored slice, `StreamType` consistency, global `EventId` uniqueness, overflow preflight
@@ -45,6 +45,6 @@ Bead: `eventing-scala-9gj.2.3`
 
 - [x] 4.1 Run `mise run check` (`Strict`) and confirm non-zero `kyo-test` counts on JVM, Scala.js,
   and Scala Native for all four modules (`core`, `testkit`, `conformance`, `memory`).
-- [ ] 4.2 Run read-only `code-review` against `CODING_STANDARDS.md` and
+- [x] 4.2 Run read-only `code-review` against `CODING_STANDARDS.md` and
   `port-in-memory-event-store`, and fix all confirmed findings before merging into the Wave B
   integration branch.

@@ -52,7 +52,7 @@ Pure workflows on `InMemoryEventStoreState`:
   consistency, empty batch, global `EventId` uniqueness, AND `StreamVersion` / `GlobalPosition`
   64-bit overflow before the shell reads `clock.now`), where `enum AppendPlan` is:
   - `case AlreadyDone(result: AppendResult)` (empty batch or matched idempotent retry)
-  - `case Commit(actual: Maybe[StreamVersion], effectiveStreamType: Maybe[StreamType], plannedVersions: Chunk[StreamVersion], plannedPositions: Chunk[GlobalPosition])`
+  - `case Commit(effectiveStreamType: Maybe[StreamType], plannedVersions: Chunk[StreamVersion], plannedPositions: Chunk[GlobalPosition])`
 - `commitAppend(streamId, plan: AppendPlan.Commit, events, recordedAt): (InMemoryEventStoreState, AppendResult)`
   (total after `validateAndPrepareAppend` preflight; isolates `Structure.Value.Bytes` leaves)
 - `readStream(streamId, options): Chunk[StoredEvent[Payload]]` (checks all `StreamVersion` bounds

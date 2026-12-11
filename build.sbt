@@ -162,9 +162,6 @@ lazy val memory = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .settings(
     name := "eventing-memory",
     scalacOptions ++= commonScalacOptions,
-    libraryDependencies ++= Seq(
-      kyo("kyo-schema-json") % Test
-    ),
     kyoDependencyCheckSettings
   )
   .jvmSettings(kyoTestJvmSettings)

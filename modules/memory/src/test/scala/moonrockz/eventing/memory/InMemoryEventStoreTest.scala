@@ -203,6 +203,36 @@ class InMemoryEventStoreTest extends Test[Any]:
         )
         storedB <- storeB.readStreamSync(sidRetry)
         totalReadsB <- readsB.get
+
+        // Case C: interleaved commit on an unrelated stream forces CAS retry through AppendPlan.Commit,
+        // reusing the cached timestamp so total clock reads equal exactly 2 (1 per committed append)
+        sidPrimary = mustStreamId("mem-cas-primary")
+        sidOther = mustStreamId("mem-cas-other")
+        readsC <- AtomicInt.init(0)
+        clockC = EventClock(readsC.incrementAndGet.map(n => mustTimestamp(3_000L + n.toLong)))
+        storeC <- InMemoryEventStore.init(clockC)
+        injectedC <- AtomicInt.init(0)
+        retriedCommit <- storeC.appendSyncWithHook(
+          streamId = sidPrimary,
+          expectedVersion = ExpectedVersion.NoStream,
+          events = Chunk(evt("cas-primary", 10L)),
+          streamType = Maybe.empty,
+          beforeCas = () =>
+            injectedC.incrementAndGet.flatMap { step =>
+              if step == 1 then
+                Abort
+                  .run[EventStoreError](
+                    storeC
+                      .appendSync(sidOther, ExpectedVersion.NoStream, Chunk(evt("cas-other", 20L)))
+                  )
+                  .unit
+              else ()
+            }
+        )
+        storedPrimary <- storeC.readStreamSync(sidPrimary)
+        storedOther <- storeC.readStreamSync(sidOther)
+        totalReadsC <- readsC.get
+        casAttemptsC <- injectedC.get
       yield
         // Winner committed 1 read + loser made 1 speculative read -> 2 total (1 per invocation)
         assert(
@@ -221,6 +251,14 @@ class InMemoryEventStoreTest extends Test[Any]:
         assert(storedB.size == 1)
         assert(loserRetry.recordedEvents == storedB)
         assert(totalReadsB == 2)
+
+        // Unrelated-stream CAS contention retried AppendPlan.Commit with cached timestamp (3001L)
+        assert(casAttemptsC == 2)
+        assert(totalReadsC == 2)
+        assert(storedOther.map(_.recordedAt) == Chunk(mustTimestamp(3_002L)))
+        assert(storedPrimary.map(_.recordedAt) == Chunk(mustTimestamp(3_001L)))
+        assert(retriedCommit.lastGlobalPosition == Maybe.Present(mustGlobalPosition(2L)))
+        assert(retriedCommit.recordedEvents == storedPrimary)
     }
 
     "isolates Structure.Value.Bytes Span backing arrays on write, receipt, retry, and reads" in {
