@@ -45,6 +45,7 @@ class SnapshotSupportTest extends Test[Any]:
     "enforces positive intervals and computes shouldSnapshot thresholds" in {
       assert(SnapshotPolicy.every(0) == Left(SnapshotPolicyError.NonPositiveInterval(0)))
       assert(SnapshotPolicy.every(-5) == Left(SnapshotPolicyError.NonPositiveInterval(-5)))
+      assert(SnapshotPolicy.every(1) == Right(SnapshotPolicy.always))
       assert(SnapshotPolicy.never.interval == Maybe.empty)
       assert(SnapshotPolicy.always.interval == Maybe.Present(1))
 
@@ -176,6 +177,20 @@ class SnapshotSupportTest extends Test[Any]:
           rwCfg.maybeSave(sid, Maybe.empty, mustStreamVersion(5L), 50)
         )
         afterWrite <- savedRef.get
+        every10 = SnapshotPolicy.every(10).fold(e => throw new AssertionError(e.toString), identity)
+        skipCfg = SnapshotConfig[Int](store, clock, every10)
+        _ <- Abort.run[EventStoreError](
+          skipCfg.maybeSave(sid, Maybe.Present(mustStreamVersion(5L)), mustStreamVersion(8L), 80)
+        )
+        afterSkip <- savedRef.get
+        failingCodec = SnapshotCodec.instance[Int]()(
+          encode = _ => Left(CodecError.EncodeFailed("cannot encode snapshot")),
+          decode = _ => Left(CodecError.MalformedPayload(mustEventType("snapshot.int"), "bad"))
+        )
+        failCfg = SnapshotConfig[Int](store, clock, SnapshotPolicy.always)(using failingCodec)
+        encodeFail <- Abort.run[EventStoreError](
+          failCfg.maybeSave(sid, Maybe.empty, mustStreamVersion(9L), 90)
+        )
       yield
         assert(readOnlyCfg.policy == SnapshotPolicy.never)
         assert(afterReadOnly.isEmpty)
@@ -183,6 +198,12 @@ class SnapshotSupportTest extends Test[Any]:
         assert(afterWrite.size == 1)
         assert(afterWrite.headOption.map(_.streamVersion).contains(mustStreamVersion(5L)))
         assert(afterWrite.headOption.map(_.recordedAt).contains(mustTimestamp(777L)))
+        assert(afterSkip.size == 1)
+        assert(
+          encodeFail == Result.Failure(
+            EventStoreError.CodecError(CodecError.EncodeFailed("cannot encode snapshot"))
+          )
+        )
     }
   }
 end SnapshotSupportTest

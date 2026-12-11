@@ -160,9 +160,11 @@ class EventStoreContractTest extends Test[Any]:
         assert(g1 == mustEventId("gen-3"))
     }
 
-    "convert Kyo Clock instants totally including Instant.Min, negative, Long.MaxValue, and Instant.Max" in {
+    "convert Kyo Clock instants totally including Instant.Min, negative, post-2262, Long.MaxValue - 1, Long.MaxValue, and Instant.Max" in {
       val maxTs = mustTimestamp(Long.MaxValue)
       val lastValidInstant = Instant.fromJava(java.time.Instant.ofEpochMilli(Long.MaxValue))
+      val maxMinusOneInstant = Instant.fromJava(java.time.Instant.ofEpochMilli(Long.MaxValue - 1L))
+      val post2262Instant = Instant.fromJava(java.time.Instant.ofEpochMilli(10_000_000_000_000L))
       val minusOneMs = Instant.fromJava(java.time.Instant.ofEpochMilli(-1L))
       val plus123Ms = Instant.fromJava(java.time.Instant.ofEpochMilli(123L))
 
@@ -176,6 +178,10 @@ class EventStoreContractTest extends Test[Any]:
           atEpoch <- EventClock.fromKyoClock.now
           _ <- control.set(plus123Ms)
           at123 <- EventClock.fromKyoClock.now
+          _ <- control.set(post2262Instant)
+          atPost2262 <- EventClock.fromKyoClock.now
+          _ <- control.set(maxMinusOneInstant)
+          atMaxMinusOne <- EventClock.fromKyoClock.now
           _ <- control.set(lastValidInstant)
           atMaxValid <- EventClock.fromKyoClock.now
           _ <- control.set(Instant.Max)
@@ -185,9 +191,22 @@ class EventStoreContractTest extends Test[Any]:
           assert(atNeg == Timestamp.zero)
           assert(atEpoch == Timestamp.zero)
           assert(at123 == mustTimestamp(123L))
+          assert(atPost2262 == mustTimestamp(10_000_000_000_000L))
+          assert(atMaxMinusOne == mustTimestamp(Long.MaxValue - 1L))
           assert(atMaxValid == maxTs)
           assert(atMax == maxTs)
       }
+    }
+  }
+
+  "RetryPolicy" - {
+    "enforces positive attempt bounds and exposes noRetry and default presets" in {
+      assert(RetryPolicy.parse(-1) == Left(RetryPolicyError.NonPositiveMaxAttempts(-1)))
+      assert(RetryPolicy.parse(0) == Left(RetryPolicyError.NonPositiveMaxAttempts(0)))
+      assert(RetryPolicy.parse(1) == Right(RetryPolicy.noRetry))
+      assert(RetryPolicy.noRetry.maxAttempts == 1)
+      assert(RetryPolicy.default.maxAttempts == 3)
+      assert(RetryPolicy.parse(3) == Right(RetryPolicy.default))
     }
   }
 

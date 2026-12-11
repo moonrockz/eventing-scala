@@ -51,5 +51,5 @@ Bead: `eventing-scala-9gj.2.1`
 
 - [x] 4.1 Run `mise run check` (`Strict`) and confirm non-zero `kyo-test` counts on JVM, Scala.js,
   and Scala Native.
-- [ ] 4.2 Run read-only `code-review` against `CODING_STANDARDS.md` and `port-event-store-contract`,
+- [x] 4.2 Run read-only `code-review` against `CODING_STANDARDS.md` and `port-event-store-contract`,
   and fix all confirmed findings before merging into the Wave B integration branch.

@@ -278,5 +278,78 @@ class ProjectionsTest extends Test[Any]:
         assert(run5 == Result.Success(CatchUpSummary(0, Maybe.Present(mustGlobalPosition(5L)))))
         assert(callsAfterIdle == callsBeforeIdle)
     }
+
+    "drains multiple batches in one catchUpAll call with upcaster and preserves checkpoint on CodecError" in {
+      val sid = mustStreamId("multi-1")
+      val proj = mustProjection("multi-proj")
+      val unknownType = mustEventType("counter.unknown.v9")
+      val upcaster = Upcaster.forEventType(v1Type, p => Right((v2Type, p)))
+
+      val validEvents = Vector(
+        mkEvent(sid, 1L, 1L, 1, eventType = v1Type),
+        mkEvent(sid, 2L, 2L, 2),
+        mkEvent(sid, 3L, 3L, 3, eventType = v1Type),
+        mkEvent(sid, 4L, 4L, 4),
+        mkEvent(sid, 5L, 5L, 5)
+      )
+      val eventsWithBad = validEvents :+ mkEvent(sid, 6L, 6L, 6, eventType = unknownType)
+
+      for
+        t1 <- readOnlyStore(validEvents)
+        (store1, _) = t1
+        cpRef1 <- AtomicRef.init(Maybe.empty[GlobalPosition])
+        savedPositions <- AtomicRef.init(Chunk.empty[GlobalPosition])
+        sumRef <- AtomicInt.init(0)
+        cps1 = new CheckpointStore:
+          def load(projection: ProjectionName) = cpRef1.get
+          def save(projection: ProjectionName, position: GlobalPosition) =
+            savedPositions
+              .updateAndGet(_.append(position))
+              .flatMap(_ => cpRef1.set(Maybe.Present(position)))
+        handler1 = ProjectionHandler[Int](batch => sumRef.addAndGet(batch.map(_.data).sum).unit)
+        runner1 = CatchUpRunner[Int](
+          store = store1,
+          checkpoints = cps1,
+          projectionName = proj,
+          batchSize = mustBatchSize(2),
+          handler = handler1,
+          upcaster = Maybe.Present(upcaster)
+        )
+        summary <- Abort.run[EventStoreError](runner1.catchUpAll)
+        saves <- savedPositions.get
+        total <- sumRef.get
+
+        // Decode failure on page 3 (pos 6) aborts with CodecError while preserving checkpoint at pos 4
+        t2 <- readOnlyStore(eventsWithBad)
+        (store2, _) = t2
+        cpRef2 <- AtomicRef.init(Maybe.empty[GlobalPosition])
+        cps2 = new CheckpointStore:
+          def load(projection: ProjectionName) = cpRef2.get
+          def save(projection: ProjectionName, position: GlobalPosition) =
+            cpRef2.set(Maybe.Present(position))
+        handler2 = ProjectionHandler[Int](_ => ())
+        runner2 = CatchUpRunner[Int](
+          store = store2,
+          checkpoints = cps2,
+          projectionName = proj,
+          batchSize = mustBatchSize(2),
+          handler = handler2,
+          upcaster = Maybe.Present(upcaster)
+        )
+        failRes <- Abort.run[EventStoreError](runner2.catchUpAll)
+        cpAfterCodecErr <- cpRef2.get
+      yield
+        assert(summary == Result.Success(CatchUpSummary(5, Maybe.Present(mustGlobalPosition(5L)))))
+        assert(
+          saves == Chunk(mustGlobalPosition(2L), mustGlobalPosition(4L), mustGlobalPosition(5L))
+        )
+        assert(total == 15)
+        assert(
+          failRes == Result.Failure(
+            EventStoreError.CodecError(CodecError.UnknownEventType(unknownType))
+          )
+        )
+        assert(cpAfterCodecErr == Maybe.Present(mustGlobalPosition(4L)))
+    }
   }
 end ProjectionsTest

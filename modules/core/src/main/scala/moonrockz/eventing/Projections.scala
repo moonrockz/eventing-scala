@@ -10,9 +10,9 @@ import kyo.Maybe
 object Projections:
   /** Runs a Live projection by folding a pure `View[S, E]` over a single stream in `store`.
     *
-    * Always folds from `view.initialState` across the stream (paginating by `batchSize` when
-    * supplied), or restores a consistent `(state, streamVersion)` pair from `snapshots` and folds
-    * only tail events after `snapshot.streamVersion`. Never reads or writes a position-only
+    * Always folds from `view.initial` across the stream (paginating by `batchSize` when supplied),
+    * or restores a consistent `(state, streamVersion)` pair from `snapshots` and folds only tail
+    * events after `snapshot.streamVersion`. Never reads or writes a position-only
     * `CheckpointStore`.
     */
   def projectStream[S, E](

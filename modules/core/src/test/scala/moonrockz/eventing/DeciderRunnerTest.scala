@@ -180,16 +180,18 @@ class DeciderRunnerTest extends Test[Any]:
     }
   )
 
+  private type AppendHook = (
+      Int,
+      StreamId,
+      ExpectedVersion,
+      Chunk[ProposedEvent],
+      Maybe[StreamType],
+      Vector[StoredEvent[Payload]]
+  ) => (Vector[StoredEvent[Payload]], AppendResult) < Abort[EventStoreError]
+
   private def makeStubStore(
       initial: Vector[StoredEvent[Payload]] = Vector.empty,
-      onAppend: (
-          Int,
-          StreamId,
-          ExpectedVersion,
-          Chunk[ProposedEvent],
-          Maybe[StreamType],
-          Vector[StoredEvent[Payload]]
-      ) => (Vector[StoredEvent[Payload]], AppendResult) < Abort[EventStoreError] = null
+      onAppend: Maybe[AppendHook] = Maybe.empty
   ) =
     for
       eventsRef <- AtomicRef.init(initial)
@@ -206,41 +208,41 @@ class DeciderRunnerTest extends Test[Any]:
           for
             callNo <- appendCountRef.incrementAndGet
             current <- eventsRef.get
-            res <-
-              if onAppend != null then
-                onAppend(callNo, streamId, expectedVersion, events, streamType, current).flatMap {
-                  case (nextVec, receipt) =>
-                    eventsRef.set(nextVec).map(_ => receipt)
-                }
+            res <- onAppend.fold[AppendResult < (Async & Abort[EventStoreError])] {
+              val actual = Maybe.fromOption(current.lastOption.map(_.streamVersion))
+              if !expectedVersion.matches(actual) then
+                Abort.fail(EventStoreError.ConcurrencyConflict(streamId, expectedVersion, actual))
               else
-                val actual = Maybe.fromOption(current.lastOption.map(_.streamVersion))
-                if !expectedVersion.matches(actual) then
-                  Abort.fail(EventStoreError.ConcurrencyConflict(streamId, expectedVersion, actual))
-                else
-                  val baseVer = actual.fold(0L)(_.toLong)
-                  val basePos = current.lastOption.map(_.globalPosition.toLong).getOrElse(0L)
-                  val stored = events.zipWithIndex.map { case (p, idx) =>
-                    StoredEvent(
-                      eventId = p.eventId,
-                      streamId = streamId,
-                      streamType = streamType,
-                      streamVersion = mustStreamVersion(baseVer + idx + 1L),
-                      globalPosition = mustGlobalPosition(basePos + idx + 1L),
-                      eventType = p.eventType,
-                      schemaVersion = p.schemaVersion,
-                      recordedAt = mustTimestamp(100L),
-                      metadata = p.metadata,
-                      data = p.payload
-                    )
-                  }
-                  val nextVec = current ++ stored
-                  val receipt = AppendResult(
+                val baseVer = actual.fold(0L)(_.toLong)
+                val basePos = current.lastOption.map(_.globalPosition.toLong).getOrElse(0L)
+                val stored = events.zipWithIndex.map { case (p, idx) =>
+                  StoredEvent(
+                    eventId = p.eventId,
                     streamId = streamId,
-                    nextExpectedVersion = Maybe.fromOption(stored.lastOption.map(_.streamVersion)),
-                    lastGlobalPosition = Maybe.fromOption(stored.lastOption.map(_.globalPosition)),
-                    recordedEvents = stored
+                    streamType = streamType,
+                    streamVersion = mustStreamVersion(baseVer + idx + 1L),
+                    globalPosition = mustGlobalPosition(basePos + idx + 1L),
+                    eventType = p.eventType,
+                    schemaVersion = p.schemaVersion,
+                    recordedAt = mustTimestamp(100L),
+                    metadata = p.metadata,
+                    data = p.payload
                   )
+                }
+                val nextVec = current ++ stored
+                val receipt = AppendResult(
+                  streamId = streamId,
+                  nextExpectedVersion = Maybe.fromOption(stored.lastOption.map(_.streamVersion)),
+                  lastGlobalPosition = Maybe.fromOption(stored.lastOption.map(_.globalPosition)),
+                  recordedEvents = stored
+                )
+                eventsRef.set(nextVec).map(_ => receipt)
+            } { hook =>
+              hook(callNo, streamId, expectedVersion, events, streamType, current).flatMap {
+                case (nextVec, receipt) =>
                   eventsRef.set(nextVec).map(_ => receipt)
+              }
+            }
           yield res
 
         def readStream(
@@ -349,7 +351,7 @@ class DeciderRunnerTest extends Test[Any]:
         // Succeeds on attempt 2 after conflict on attempt 1
         t1 <- makeStubStore(
           initial = Vector(openedStored),
-          onAppend = (callNo, sId, expected, events, st, current) =>
+          onAppend = Maybe.Present { (callNo, sId, expected, events, st, current) =>
             if callNo == 1 then
               Abort.fail(
                 EventStoreError.ConcurrencyConflict(
@@ -380,6 +382,7 @@ class DeciderRunnerTest extends Test[Any]:
                   stored
                 )
               )
+          }
         )
         (store1, eventsRef1, _, count1) = t1
         // Inject concurrent deposit on attempt 1 via wrapper store
@@ -415,7 +418,7 @@ class DeciderRunnerTest extends Test[Any]:
         // Exhausts retry policy
         t2 <- makeStubStore(
           initial = Vector(openedStored),
-          onAppend = (_, sId, expected, _, _, _) =>
+          onAppend = Maybe.Present { (_, sId, expected, _, _, _) =>
             Abort.fail(
               EventStoreError.ConcurrencyConflict(
                 sId,
@@ -423,6 +426,7 @@ class DeciderRunnerTest extends Test[Any]:
                 Maybe.Present(mustStreamVersion(2L))
               )
             )
+          }
         )
         (store2, _, _, count2) = t2
         idGen2 <- makeCounterGen
@@ -438,7 +442,9 @@ class DeciderRunnerTest extends Test[Any]:
         // Non-conflict StorageError does not retry
         t3 <- makeStubStore(
           initial = Vector(openedStored),
-          onAppend = (_, _, _, _, _, _) => Abort.fail(EventStoreError.StorageError("io error"))
+          onAppend = Maybe.Present((_, _, _, _, _, _) =>
+            Abort.fail(EventStoreError.StorageError("io error"))
+          )
         )
         (store3, _, _, count3) = t3
         idGen3 <- makeCounterGen
@@ -455,7 +461,7 @@ class DeciderRunnerTest extends Test[Any]:
         boom = new IllegalStateException("adapter panic")
         t4 <- makeStubStore(
           initial = Vector(openedStored),
-          onAppend = (_, _, _, _, _, _) => Abort.panic(boom)
+          onAppend = Maybe.Present((_, _, _, _, _, _) => Abort.panic(boom))
         )
         (store4, _, _, count4) = t4
         idGen4 <- makeCounterGen
@@ -495,7 +501,7 @@ class DeciderRunnerTest extends Test[Any]:
 
       for
         t <- makeStubStore(
-          onAppend = (_, sId, _, _, _, _) =>
+          onAppend = Maybe.Present { (_, sId, _, _, _, _) =>
             val receipt = AppendResult(
               streamId = sId,
               nextExpectedVersion = Maybe.Present(StreamVersion.first),
@@ -503,6 +509,7 @@ class DeciderRunnerTest extends Test[Any]:
               recordedEvents = Chunk(competingStored)
             )
             (Vector(competingStored), receipt)
+          }
         )
         (store, _, _, _) = t
         snapRef <- AtomicRef.init(Maybe.empty[Snapshot])
@@ -660,6 +667,149 @@ class DeciderRunnerTest extends Test[Any]:
         // Event was already committed (3 events) even though snapshot write failed
         assert(committedEvents.size == 3)
         assert(committedEvents.lastOption.map(_.eventType).contains(depositedV2Type))
+    }
+
+    "accelerates reload from a non-terminal snapshot at version 5 over events 1..8 and applies SnapshotPolicy relative to snapshot version" in {
+      val sid = mustStreamId("acc-tail")
+      val initialEvents: Vector[StoredEvent[Payload]] =
+        (1L to 8L).toVector.map { v =>
+          StoredEvent(
+            eventId = mustEventId(s"tail-$v"),
+            streamId = sid,
+            streamVersion = mustStreamVersion(v),
+            globalPosition = mustGlobalPosition(v),
+            eventType = if v == 1L then openedType else depositedV2Type,
+            recordedAt = mustTimestamp(v * 10L),
+            data = Payload.Json(Structure.Value.Integer(if v == 1L then 100L else 10L))
+          )
+        }
+      val snapAt5 = Snapshot(
+        streamId = sid,
+        streamVersion = mustStreamVersion(5L),
+        payload = summon[SnapshotCodec[BankState]]
+          .encode(BankState.Open(140))
+          .fold(e => throw new AssertionError(e.toString), identity),
+        recordedAt = mustTimestamp(50L)
+      )
+      val every4 = SnapshotPolicy.every(4).fold(e => throw new AssertionError(e.toString), identity)
+      val every5 = SnapshotPolicy.every(5).fold(e => throw new AssertionError(e.toString), identity)
+
+      for
+        tA <- makeStubStore(initial = initialEvents)
+        (storeA, _, readLogA, _) = tA
+        savedA <- AtomicRef.init(Chunk.empty[Snapshot])
+        snapStoreA = new SnapshotStore:
+          def load(streamId: StreamId) = Maybe.Present(snapAt5)
+          def save(snapshot: Snapshot) = savedA.updateAndGet(_.append(snapshot)).unit
+        idGenA <- makeCounterGen
+        runnerA = DeciderRunner(
+          store = storeA,
+          decider = bankDecider,
+          idGenerator = idGenA,
+          snapshots = Maybe.Present(
+            SnapshotConfig[BankState](snapStoreA, EventClock.fixed(mustTimestamp(90L)), every4)
+          )
+        )
+        resA <- Abort.run[EventStoreError](runnerA.execute(sid, BankCommand.Deposit(30)))
+        readsA <- readLogA.get
+        snapsA <- savedA.get
+        fullReplay <- Abort.run[EventStoreError](
+          Projections.projectStream(
+            storeA,
+            sid,
+            View[BankState, BankEvent](bankDecider.initial, bankDecider.evolve)
+          )
+        )
+
+        tB <- makeStubStore(initial = initialEvents)
+        (storeB, _, _, _) = tB
+        savedB <- AtomicRef.init(Chunk.empty[Snapshot])
+        snapStoreB = new SnapshotStore:
+          def load(streamId: StreamId) = Maybe.Present(snapAt5)
+          def save(snapshot: Snapshot) = savedB.updateAndGet(_.append(snapshot)).unit
+        idGenB <- makeCounterGen
+        runnerB = DeciderRunner(
+          store = storeB,
+          decider = bankDecider,
+          idGenerator = idGenB,
+          snapshots = Maybe.Present(
+            SnapshotConfig[BankState](snapStoreB, EventClock.fixed(mustTimestamp(90L)), every5)
+          )
+        )
+        resB <- Abort.run[EventStoreError](runnerB.execute(sid, BankCommand.Deposit(30)))
+        snapsB <- savedB.get
+      yield
+        assert(
+          resA.fold(_.state, _ => Maybe.empty, _ => Maybe.empty) == Maybe.Present(
+            BankState.Open(200)
+          )
+        )
+        assert(fullReplay == Result.Success(BankState.Open(200)))
+        assert(readsA.size == 1)
+        assert(readsA.headOption.flatMap(_.fromVersion.toOption).contains(mustStreamVersion(6L)))
+        assert(
+          resA
+            .fold(_.events, _ => Chunk.empty, _ => Chunk.empty)
+            .headOption
+            .map(_.streamVersion)
+            .contains(mustStreamVersion(9L))
+        )
+        assert(snapsA.size == 1)
+        assert(snapsA.headOption.map(_.streamVersion).contains(mustStreamVersion(9L)))
+        assert(
+          resB.fold(_.state, _ => Maybe.empty, _ => Maybe.empty) == Maybe.Present(
+            BankState.Open(200)
+          )
+        )
+        assert(snapsB.isEmpty)
+    }
+
+    "propagates EventCodec encode and decode failures as EventStoreError.CodecError without modifying the store" in {
+      val sid = mustStreamId("acc-codec-err")
+      val unknownType = mustEventType("bank.unknown.v99")
+      val badStored = StoredEvent(
+        eventId = mustEventId("bad-1"),
+        streamId = sid,
+        streamVersion = StreamVersion.first,
+        globalPosition = GlobalPosition.first,
+        eventType = unknownType,
+        recordedAt = mustTimestamp(10L),
+        data = Payload.Json(Structure.Value.Null)
+      )
+      val failingEncodeCodec = EventCodec.instance[BankEvent](
+        encode = _ => Left(CodecError.EncodeFailed("encode boom")),
+        decode = (_, _) => Left(CodecError.UnknownEventType(unknownType))
+      )
+
+      for
+        tDec <- makeStubStore(initial = Vector(badStored))
+        (storeDec, _, _, countDec) = tDec
+        idGenDec <- makeCounterGen
+        runnerDec = DeciderRunner(store = storeDec, decider = bankDecider, idGenerator = idGenDec)
+        resDec <- Abort.run[EventStoreError](runnerDec.execute(sid, BankCommand.Deposit(10)))
+        appendsDec <- countDec.get
+
+        tEnc <- makeStubStore()
+        (storeEnc, _, _, countEnc) = tEnc
+        idGenEnc <- makeCounterGen
+        runnerEnc = DeciderRunner(store = storeEnc, decider = bankDecider, idGenerator = idGenEnc)(
+          using failingEncodeCodec
+        )
+        resEnc <- Abort.run[EventStoreError](runnerEnc.execute(sid, BankCommand.Open(10)))
+        appendsEnc <- countEnc.get
+      yield
+        assert(
+          resDec == Result.Failure(
+            EventStoreError.CodecError(CodecError.UnknownEventType(unknownType))
+          )
+        )
+        assert(appendsDec == 0)
+        assert(
+          resEnc == Result.Failure(
+            EventStoreError.CodecError(CodecError.EncodeFailed("encode boom"))
+          )
+        )
+        assert(appendsEnc == 0)
     }
   }
 end DeciderRunnerTest

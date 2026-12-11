@@ -151,16 +151,6 @@ final case class SnapshotConfig[S] private (
     source: SnapshotSource[S],
     writeMode: SnapshotWriteMode
 ):
-  /** Returns the `SnapshotPolicy` governing automatic snapshot persistence (`SnapshotPolicy.never`
-    * when read-only).
-    */
-  def policy: SnapshotPolicy = writeMode match
-    case SnapshotWriteMode.ReadOnly           => SnapshotPolicy.never
-    case SnapshotWriteMode.ReadWrite(_, rule) => rule
-
-  /** Returns the read-only `SnapshotSource[S]` backing this configuration. */
-  def toSource: SnapshotSource[S] = source
-
   private[eventing] def maybeSave(
       streamId: StreamId,
       previousSnapshotVersion: Maybe[StreamVersion],
@@ -205,4 +195,15 @@ object SnapshotConfig:
       source = SnapshotSource(store)(using codec),
       writeMode = SnapshotWriteMode.ReadOnly
     )
+
+  extension [S](config: SnapshotConfig[S])
+    /** Returns the `SnapshotPolicy` governing automatic snapshot persistence
+      * (`SnapshotPolicy.never` when read-only).
+      */
+    def policy: SnapshotPolicy = config.writeMode match
+      case SnapshotWriteMode.ReadOnly           => SnapshotPolicy.never
+      case SnapshotWriteMode.ReadWrite(_, rule) => rule
+
+    /** Returns the read-only `SnapshotSource[S]` backing this configuration. */
+    def toSource: SnapshotSource[S] = config.source
 end SnapshotConfig

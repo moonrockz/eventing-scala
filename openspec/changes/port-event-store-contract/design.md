@@ -191,8 +191,9 @@ trait ProjectionHandler[E]:
   def handle(batch: Chunk[StoredEvent[E]]): Unit < (Async & Abort[EventStoreError])
 ```
 
-`SnapshotCodec` provides `SnapshotCodec.apply[S](schemaVersion = SchemaVersion.first)(encode = ..., decode = ...)`
-and pure extension workflows:
+`SnapshotCodec` provides `SnapshotCodec.apply[S](using codec: SnapshotCodec[S])` (summoner),
+`SnapshotCodec.instance[S](schemaVersion = SchemaVersion.first)(encode = ..., decode = ...)`
+(matching `EventCodec`), and pure extension workflows:
 - `encodeSnapshot(streamId, streamVersion, state, recordedAt): Either[CodecError, Snapshot]`
 - `decodeSnapshot(snapshot): Either[CodecError, Maybe[S]]` (returns `Right(Maybe.Absent)` on
   `schemaVersion` mismatch; `Left(err)` on matching `schemaVersion` with malformed payload).
@@ -281,10 +282,10 @@ extreme instants (`Instant.Min`, `Instant.Max`):
 - Compare `instant` BEFORE converting to milliseconds:
   - if `instant <= kyo.Instant.Epoch`, return `Timestamp.zero`;
   - if `instant >= maxRepresentableInstant` (where `maxRepresentableInstant` is
-    `kyo.Instant.of(Long.MaxValue / 1000L, (Long.MaxValue % 1000L) * 1_000_000L)`, i.e.
-    `Long.MaxValue` epoch milliseconds), clamp to `Timestamp(Long.MaxValue)`;
-  - otherwise convert `instant.toDuration.toMillis` (guaranteed within `0L..Long.MaxValue`) into
-    `Timestamp`.
+    `kyo.Instant.fromJava(java.time.Instant.ofEpochMilli(Long.MaxValue))`), clamp to
+    `Timestamp(Long.MaxValue)`;
+  - otherwise convert `instant.toJava.toEpochMilli` (guaranteed within `0L..Long.MaxValue` without
+    nanosecond `kyo.Duration` saturation past year 2262) into `Timestamp`.
 
 ### STORE-3. `SnapshotWriteMode` sum type and single `SnapshotSource.apply` (Call)
 

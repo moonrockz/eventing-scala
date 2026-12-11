@@ -1,7 +1,11 @@
 package moonrockz.eventing
 
+import kyo.<
+import kyo.Abort
+import kyo.Async
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import kyo.Structure
 import kyo.test.*
 import kyo.test.prop.*
@@ -172,6 +176,72 @@ class EventStoreContractLaws extends PropertyTest[Any]:
         assert(rejected.state == Maybe.empty)
         assert(rejected.events.isEmpty)
         assert(rejected.rejection == Maybe.Present(rejVal))
+      }
+    }
+
+    "DeciderRunner.execute returns Accepted only with non-empty events" - {
+      forAll(genIntRange(-10, 10)) { cmd =>
+        given EventCodec[Int] = EventCodec.instance(
+          encode = n =>
+            Right(
+              EncodedEvent(eventType, payload = Payload.Json(Structure.Value.Integer(n.toLong)))
+            ),
+          decode = (_, p) =>
+            p match
+              case Payload.Json(Structure.Value.Integer(v)) => Right(v.toInt)
+              case _ => Left(CodecError.MalformedPayload(eventType, "bad"))
+        )
+        val decider = Decider[Int, Int, Int, String](
+          initial = 0,
+          decide = (c, _) =>
+            if c < 0 then Left("negative")
+            else if c == 0 then Right(Chunk.empty)
+            else Right(Chunk(c)),
+          evolve = (s, e) => s + e
+        )
+        val store = new EventStore:
+          def append(
+              sId: StreamId,
+              expected: ExpectedVersion,
+              events: Chunk[ProposedEvent],
+              st: Maybe[StreamType]
+          ): AppendResult < (Async & Abort[EventStoreError]) =
+            val stored = events.zipWithIndex.map { case (p, i) =>
+              StoredEvent(
+                eventId = p.eventId,
+                streamId = sId,
+                streamType = st,
+                streamVersion =
+                  StreamVersion.parse(i.toLong + 1L).fold(_ => StreamVersion.first, identity),
+                globalPosition =
+                  GlobalPosition.parse(i.toLong + 1L).fold(_ => GlobalPosition.first, identity),
+                eventType = p.eventType,
+                recordedAt = Timestamp.zero,
+                data = p.payload
+              )
+            }
+            AppendResult(
+              sId,
+              Maybe.fromOption(stored.lastOption.map(_.streamVersion)),
+              Maybe.fromOption(stored.lastOption.map(_.globalPosition)),
+              stored
+            )
+          def readStream(sId: StreamId, opts: ReadStreamOptions) = Chunk.empty
+          def readAll(opts: ReadAllOptions) = Chunk.empty
+          def streamVersion(sId: StreamId) = Maybe.empty
+
+        val runner =
+          DeciderRunner(store = store, decider = decider, idGenerator = IdGenerator.fixed(eventId))
+        Abort.run[EventStoreError](runner.execute(streamId, cmd)).map {
+          case Result.Success(CommandOutcome.Accepted(_, events)) =>
+            assert(cmd > 0 && events.nonEmpty)
+          case Result.Success(CommandOutcome.NoOp(_)) =>
+            assert(cmd == 0)
+          case Result.Success(CommandOutcome.Rejected(_)) =>
+            assert(cmd < 0)
+          case _ =>
+            assert(false)
+        }
       }
     }
   }

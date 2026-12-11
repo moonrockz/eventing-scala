@@ -47,7 +47,7 @@ object EventClock:
     if instant <= Instant.Epoch then Timestamp.zero
     else if instant >= maxRepresentableInstant then maxTimestamp
     else
-      val millis = instant.toDuration.toMillis
+      val millis = instant.toJava.toEpochMilli
       Timestamp.parse(millis).fold(_ => Timestamp.zero, identity)
 end EventClock
 

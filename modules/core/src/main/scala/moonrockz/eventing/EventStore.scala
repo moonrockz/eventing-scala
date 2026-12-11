@@ -55,23 +55,24 @@ final case class ReadStreamOptions(
     fromVersion: Maybe[StreamVersion] = Maybe.empty,
     direction: ReadDirection = ReadDirection.Forward,
     batchSize: Maybe[BatchSize] = Maybe.empty
-):
-  /** Returns new `ReadStreamOptions` with `fromVersion` replaced. */
-  def withFromVersion(version: Maybe[StreamVersion]): ReadStreamOptions =
-    copy(fromVersion = version)
-
-  /** Returns new `ReadStreamOptions` with `direction` replaced. */
-  def withDirection(nextDirection: ReadDirection): ReadStreamOptions =
-    copy(direction = nextDirection)
-
-  /** Returns new `ReadStreamOptions` with `batchSize` replaced. */
-  def withBatchSize(size: Maybe[BatchSize]): ReadStreamOptions =
-    copy(batchSize = size)
-end ReadStreamOptions
+)
 
 object ReadStreamOptions:
   /** Default `ReadStreamOptions` (`Forward`, unbounded start, unbounded batch size). */
   val default: ReadStreamOptions = ReadStreamOptions()
+
+  extension (options: ReadStreamOptions)
+    /** Returns new `ReadStreamOptions` with `fromVersion` replaced. */
+    def withFromVersion(version: Maybe[StreamVersion]): ReadStreamOptions =
+      options.copy(fromVersion = version)
+
+    /** Returns new `ReadStreamOptions` with `direction` replaced. */
+    def withDirection(nextDirection: ReadDirection): ReadStreamOptions =
+      options.copy(direction = nextDirection)
+
+    /** Returns new `ReadStreamOptions` with `batchSize` replaced. */
+    def withBatchSize(size: Maybe[BatchSize]): ReadStreamOptions =
+      options.copy(batchSize = size)
 end ReadStreamOptions
 
 /** Immutable options controlling global log reads via `EventStore.readAll`.
@@ -84,23 +85,24 @@ final case class ReadAllOptions(
     afterPosition: Maybe[GlobalPosition] = Maybe.empty,
     streamType: Maybe[StreamType] = Maybe.empty,
     batchSize: Maybe[BatchSize] = Maybe.empty
-):
-  /** Returns new `ReadAllOptions` with `afterPosition` replaced. */
-  def withAfterPosition(position: Maybe[GlobalPosition]): ReadAllOptions =
-    copy(afterPosition = position)
-
-  /** Returns new `ReadAllOptions` with `streamType` replaced. */
-  def withStreamType(category: Maybe[StreamType]): ReadAllOptions =
-    copy(streamType = category)
-
-  /** Returns new `ReadAllOptions` with `batchSize` replaced. */
-  def withBatchSize(size: Maybe[BatchSize]): ReadAllOptions =
-    copy(batchSize = size)
-end ReadAllOptions
+)
 
 object ReadAllOptions:
   /** Default `ReadAllOptions` (from the start of the global log, unfiltered, unbounded). */
   val default: ReadAllOptions = ReadAllOptions()
+
+  extension (options: ReadAllOptions)
+    /** Returns new `ReadAllOptions` with `afterPosition` replaced. */
+    def withAfterPosition(position: Maybe[GlobalPosition]): ReadAllOptions =
+      options.copy(afterPosition = position)
+
+    /** Returns new `ReadAllOptions` with `streamType` replaced. */
+    def withStreamType(category: Maybe[StreamType]): ReadAllOptions =
+      options.copy(streamType = category)
+
+    /** Returns new `ReadAllOptions` with `batchSize` replaced. */
+    def withBatchSize(size: Maybe[BatchSize]): ReadAllOptions =
+      options.copy(batchSize = size)
 end ReadAllOptions
 
 /** An immutable persisted state snapshot for a stream at an exact `StreamVersion`. */
