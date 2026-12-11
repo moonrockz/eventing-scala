@@ -82,7 +82,7 @@ private[sqlite] object SqliteSqlGuard:
         else Right(())
       else
         val c = sql.charAt(i)
-        if c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' then
+        if c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\uFEFF' then
           loop(i + 1, firstKeyword, seenSemicolon, prevWord, prevPrevWord)
         else if c == '-' && i + 1 < len && sql.charAt(i + 1) == '-' then
           loop(skipLineComment(i + 2), firstKeyword, seenSemicolon, prevWord, prevPrevWord)

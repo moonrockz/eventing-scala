@@ -22,6 +22,7 @@ private[sqlite] object PlatformSqliteFiles:
 
   @js.native
   private trait NodeFsModule extends js.Object:
+    def realpathSync(path: String): String = js.native
     def statSync(path: String): NodeFsStat = js.native
     def openSync(path: String, flags: String): Int = js.native
     def readSync(fd: Int, buffer: Uint8Array, offset: Int, length: Int, position: Int): Int =
@@ -61,6 +62,15 @@ private[sqlite] object PlatformSqliteFiles:
         js.Object.entries(obj).exists(entry => entry._1 == "code" && entry._2 == "ENOENT")
       case _ =>
         Option(err.getMessage).exists(_.contains("ENOENT"))
+
+  def resolveRealPath(path: String): Either[SqliteOpenError, Option[String]] =
+    loadNodeFs().flatMap { fs =>
+      try Right(Some(fs.realpathSync(path)))
+      catch
+        case e: Throwable if isEnoent(e) => Right(None)
+        case e: Throwable                =>
+          Left(SqliteOpenError.DriverError(Option(e.getMessage).getOrElse(e.toString)))
+    }
 
   def readPrefix(path: String, maxBytes: Int): Either[SqliteOpenError, FileRead] =
     loadNodeFs().flatMap { fs =>

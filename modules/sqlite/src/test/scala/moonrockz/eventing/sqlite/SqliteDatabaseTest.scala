@@ -88,29 +88,40 @@ class SqliteDatabaseTest extends Test:
   /** Writes a raw SQLite file directly via `SqliteBackendFactory` (bypassing `SqliteDatabase`) to
     * construct legacy/external database fixtures for preflight and interoperability tests.
     */
+  private def awaitSidecarsRemoved(filePath: String, attemptsLeft: Int = 500): Unit < Async =
+    Sync
+      .defer(!SqliteTestFs.exists(s"$filePath-wal") && !SqliteTestFs.exists(s"$filePath-shm"))
+      .map { gone =>
+        if gone || attemptsLeft <= 0 then ()
+        else Async.sleep(2.millis).andThen(awaitSidecarsRemoved(filePath, attemptsLeft - 1))
+      }
+
   private def createExternalFixture(
       filePath: String,
       statements: List[String]
   ): Unit < (Async & Abort[SqlException]) =
-    Scope.run {
-      val url = SqlConfig.Url(
-        SqlConfig.Address.Local("sqlite", filePath),
-        Absent,
-        SqlConfig.Url.Options.default
-      )
-      val cfg = SqlConfig.default.maxConnections(1).minConnections(1).acquireTimeout(10.seconds)
-      for
-        client <- new SqliteBackendFactory().open(url, cfg)
-        _ <- client.useIndependentConnection { conn =>
-          def runAll(rest: List[String]): Unit < (Async & Abort[SqlException]) =
-            rest match
-              case Nil         => ()
-              case sql :: tail =>
-                conn.simpleExecute(sql).andThen(runAll(tail))
-          runAll(statements)
-        }
-      yield ()
-    }
+    for
+      _ <- Scope.run {
+        val url = SqlConfig.Url(
+          SqlConfig.Address.Local("sqlite", filePath),
+          Absent,
+          SqlConfig.Url.Options.default
+        )
+        val cfg = SqlConfig.default.maxConnections(1).minConnections(1).acquireTimeout(10.seconds)
+        for
+          client <- new SqliteBackendFactory().open(url, cfg)
+          _ <- client.useIndependentConnection { conn =>
+            def runAll(rest: List[String]): Unit < (Async & Abort[SqlException]) =
+              rest match
+                case Nil         => ()
+                case sql :: tail =>
+                  conn.simpleExecute(sql).andThen(runAll(tail))
+            runAll(statements).andThen(conn.simpleQuery("PRAGMA wal_checkpoint(TRUNCATE)").unit)
+          }
+        yield ()
+      }
+      _ <- awaitSidecarsRemoved(filePath)
+    yield ()
 
   /** Synthesizes a valid SQLite WAL file containing a page-1 frame with `walUserVersion` (and
     * configurable endianness, commit status, and salt/checksum corruption) from an existing valid
@@ -660,6 +671,47 @@ class SqliteDatabaseTest extends Test:
           assert(badWalBefore == badWalAfter)
           assert(!badHasShm)
           assert(admittedVersion == 1)
+      }
+    }
+
+    "resolves symlink targets before inspecting WAL sidecars without mutating target files" in {
+      withTempDir("eventing-sqlite-symlink-") { dir =>
+        val targetPath = SqliteTestFs.join(SqliteTestFs.join(dir, "real"), "target.sqlite")
+        val linkPath = SqliteTestFs.join(SqliteTestFs.join(dir, "alias"), "link.sqlite")
+        for
+          _ <- Sync.defer(
+            SqliteTestFs.writeBytes(SqliteTestFs.join(dir, "real/.keep"), Chunk.empty)
+          )
+          _ <- createExternalFixture(
+            targetPath,
+            List(
+              "PRAGMA journal_mode = WAL",
+              "CREATE TABLE t (id INTEGER PRIMARY KEY)",
+              "PRAGMA user_version = 1"
+            )
+          )
+          mainBefore <- Sync.defer(SqliteTestFs.readBytes(targetPath))
+          walBefore <- Sync.defer {
+            val wal = buildWalPage1Bytes(mainBefore, walUserVersion = 2, bigEndian = false)
+            SqliteTestFs.writeBytes(s"$targetPath-wal", wal)
+            wal
+          }
+          _ <- Sync.defer(SqliteTestFs.createSymlink(linkPath, targetPath))
+          openRes <- Abort.run[SqliteOpenError] {
+            SqliteDatabase.open(
+              SqliteConfig.file(mustPath(linkPath), fixedClock, FileJournalMode.Wal)
+            )
+          }
+          mainAfter <- Sync.defer(SqliteTestFs.readBytes(targetPath))
+          walAfter <- Sync.defer(SqliteTestFs.readBytes(s"$targetPath-wal"))
+          targetHasShm <- Sync.defer(SqliteTestFs.exists(s"$targetPath-shm"))
+          linkHasShm <- Sync.defer(SqliteTestFs.exists(s"$linkPath-shm"))
+        yield
+          assert(openRes == Result.fail(SqliteOpenError.UnsupportedSchemaVersion(2, 1)))
+          assert(mainBefore == mainAfter)
+          assert(walBefore == walAfter)
+          assert(!targetHasShm)
+          assert(!linkHasShm)
       }
     }
 

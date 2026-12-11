@@ -32,6 +32,8 @@ class SqliteSqlGuardTest extends Test:
       val invalid = List(
         "",
         "   \t\r\n\f  ",
+        "\uFEFF",
+        "\uFEFF;",
         "-- only line comment",
         "/* only block comment */",
         ";",
@@ -53,6 +55,9 @@ class SqliteSqlGuardTest extends Test:
         "begin immediate",
         "BEGIN EXCLUSIVE TRANSACTION",
         "COMMIT",
+        "\uFEFFCOMMIT",
+        "\uFEFF\uFEFFROLLBACK",
+        "/* lead */\uFEFFCOMMIT",
         "commit transaction",
         "END",
         "end transaction",
@@ -82,6 +87,7 @@ class SqliteSqlGuardTest extends Test:
     "rejects OR ROLLBACK and ON CONFLICT ROLLBACK even across comments, CTEs, and mixed case" in {
       val invalid = List(
         "INSERT OR ROLLBACK INTO t (a) VALUES (1)",
+        "INSERT OR \uFEFF ROLLBACK INTO t (a) VALUES (1)",
         "UPDATE OR /* comment */ rollback t SET a = 1",
         "WITH cte AS (SELECT 1) INSERT OR ROLLBACK INTO t SELECT * FROM cte",
         "CREATE TABLE t (id INTEGER PRIMARY KEY ON CONFLICT ROLLBACK)",

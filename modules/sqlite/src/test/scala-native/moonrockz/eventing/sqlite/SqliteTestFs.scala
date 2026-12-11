@@ -26,6 +26,11 @@ private[sqlite] object SqliteTestFs:
     Option(p.getParent).foreach(Files.createDirectories(_))
     val _ = Files.write(p, bytes.toArray)
 
+  def createSymlink(linkPath: String, targetPath: String): Unit =
+    val link = Paths.get(linkPath)
+    Option(link.getParent).foreach(Files.createDirectories(_))
+    val _ = Files.createSymbolicLink(link, Paths.get(targetPath))
+
   def deleteTree(path: String): Unit =
     val root = Paths.get(path)
     if Files.exists(root) then

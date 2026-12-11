@@ -18,6 +18,19 @@ private[sqlite] object PlatformSqliteFiles:
     case Regular(totalSize: Long, bytes: Chunk[Byte])
   end FileRead
 
+  def resolveRealPath(path: String): Either[SqliteOpenError, Option[String]] =
+    try
+      val nioPath = Paths.get(path)
+      if !Files.exists(nioPath, LinkOption.NOFOLLOW_LINKS) && !Files.exists(nioPath) then
+        Right(None)
+      else Right(Some(nioPath.toRealPath().toString))
+    catch
+      case _: NoSuchFileException  => Right(None)
+      case e: InvalidPathException =>
+        Left(SqliteOpenError.DriverError(Option(e.getMessage).getOrElse(e.toString)))
+      case e: Throwable =>
+        Left(SqliteOpenError.DriverError(Option(e.getMessage).getOrElse(e.toString)))
+
   def readPrefix(path: String, maxBytes: Int): Either[SqliteOpenError, FileRead] =
     try
       val nioPath = Paths.get(path)

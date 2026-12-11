@@ -13,6 +13,7 @@ private[sqlite] object SqliteTestFs:
     def readFileSync(path: String): Uint8Array = js.native
     def writeFileSync(path: String, data: Uint8Array): Unit = js.native
     def mkdirSync(path: String, opts: js.Object): Unit = js.native
+    def symlinkSync(target: String, path: String): Unit = js.native
     def rmSync(path: String, opts: js.Object): Unit = js.native
 
   @js.native
@@ -72,6 +73,11 @@ private[sqlite] object SqliteTestFs:
         loop(i + 1)
     loop(0)
     fs.writeFileSync(path, arr)
+
+  def createSymlink(linkPath: String, targetPath: String): Unit =
+    val parent = pathMod.dirname(linkPath)
+    fs.mkdirSync(parent, js.Dynamic.literal(recursive = true))
+    fs.symlinkSync(targetPath, linkPath)
 
   def deleteTree(path: String): Unit =
     if fs.existsSync(path) then fs.rmSync(path, js.Dynamic.literal(recursive = true, force = true))

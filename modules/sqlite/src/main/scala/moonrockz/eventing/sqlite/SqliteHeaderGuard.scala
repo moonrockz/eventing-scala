@@ -45,27 +45,37 @@ private[sqlite] object SqliteHeaderGuard:
     case UnsupportedVersion(found: Int)
   end PreflightOutcome
 
-  /** Inspects a SQLite file and optional `-wal` / `-journal` companion files read-only. */
+  /** Inspects a SQLite file and optional `-wal` / `-journal` companion files read-only.
+    *
+    * Resolves symlink targets before inspecting companion sidecars so preflight checks match
+    * SQLite's own canonical database path resolution (`unixFullPathname`).
+    */
   def inspect(path: SqliteFilePath): Either[SqliteOpenError, PreflightOutcome] =
-    PlatformSqliteFiles.readPrefix(path.value, 100).flatMap {
-      case PlatformSqliteFiles.FileRead.Missing =>
+    PlatformSqliteFiles.resolveRealPath(path.value).flatMap {
+      case None =>
         Right(PreflightOutcome.Proceed)
-      case PlatformSqliteFiles.FileRead.NotRegular =>
-        Right(PreflightOutcome.Proceed)
-      case PlatformSqliteFiles.FileRead.Regular(totalSize, headerBytes) =>
-        if totalSize == 0L || headerBytes.length < 100 then Right(PreflightOutcome.Proceed)
-        else
-          parseMainHeader(totalSize, headerBytes) match
-            case None =>
-              // Not a valid SQLite 3 database header (e.g. corrupt or fake 100-byte file): let
-              // SQLite open and report `DriverError` (`SQLITE_NOTADB`).
-              Right(PreflightOutcome.Proceed)
-            case Some((pageSize, mainUserVersion)) =>
-              inspectEffectiveVersion(path.value, pageSize, mainUserVersion).map { effective =>
-                if effective < 0 || effective > SqliteSchema.currentSchemaVersion then
-                  PreflightOutcome.UnsupportedVersion(effective)
-                else PreflightOutcome.Proceed
-              }
+      case Some(resolvedPath) =>
+        PlatformSqliteFiles.readPrefix(resolvedPath, 100).flatMap {
+          case PlatformSqliteFiles.FileRead.Missing =>
+            Right(PreflightOutcome.Proceed)
+          case PlatformSqliteFiles.FileRead.NotRegular =>
+            Right(PreflightOutcome.Proceed)
+          case PlatformSqliteFiles.FileRead.Regular(totalSize, headerBytes) =>
+            if totalSize == 0L || headerBytes.length < 100 then Right(PreflightOutcome.Proceed)
+            else
+              parseMainHeader(totalSize, headerBytes) match
+                case None =>
+                  // Not a valid SQLite 3 database header (e.g. corrupt or fake 100-byte file): let
+                  // SQLite open and report `DriverError` (`SQLITE_NOTADB`).
+                  Right(PreflightOutcome.Proceed)
+                case Some((pageSize, mainUserVersion)) =>
+                  inspectEffectiveVersion(resolvedPath, pageSize, mainUserVersion).map {
+                    effective =>
+                      if effective < 0 || effective > SqliteSchema.currentSchemaVersion then
+                        PreflightOutcome.UnsupportedVersion(effective)
+                      else PreflightOutcome.Proceed
+                  }
+        }
     }
 
   private def inspectEffectiveVersion(

@@ -558,6 +558,7 @@ class SqliteInlineProjectionAcceptanceTest extends Test:
     "Scenario: Forbidden transaction-control SQL is rejected before reaching SQLite" in {
       val forbiddenStatements = List(
         "COMMIT",
+        "\uFEFFCOMMIT",
         "END TRANSACTION",
         "ROLLBACK",
         "BEGIN IMMEDIATE",
@@ -623,13 +624,18 @@ class SqliteInlineProjectionAcceptanceTest extends Test:
                 Chunk(amountEvent("fqo-1", 10))
               )
           }
-          // 3. Caught forbidden COMMIT followed by INSERT + abort rolls back the INSERT, proving
-          //    the rejected COMMIT never reached SQLite and left the enclosing transaction open.
+          // 3. Caught forbidden COMMIT (and BOM-prefixed COMMIT) followed by INSERT + abort rolls
+          //    back the INSERT, proving the rejected COMMIT never reached SQLite and left the
+          //    enclosing transaction open.
           caughtRollbackHook = SqliteInlineProjection { (tx, _) =>
             for
               badRes <- Abort.run[EventStoreError](tx.execute("COMMIT"))
-              _ <- badRes match
-                case Result.Failure(EventStoreError.StorageError(_)) =>
+              bomBadRes <- Abort.run[EventStoreError](tx.execute("\uFEFFCOMMIT"))
+              _ <- (badRes, bomBadRes) match
+                case (
+                      Result.Failure(EventStoreError.StorageError(_)),
+                      Result.Failure(EventStoreError.StorageError(_))
+                    ) =>
                   tx.execute(
                     "INSERT INTO account_balances (stream_id, balance) VALUES (?, ?)",
                     Chunk(SqliteValue.Text("caught-rollback-proof"), SqliteValue.Integer(77L))
