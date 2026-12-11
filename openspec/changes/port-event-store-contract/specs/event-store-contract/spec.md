@@ -11,18 +11,22 @@ Checkpointed catch-up projection runners. Ported from `event-store-contract` of
 ## ADDED Requirements
 
 ### Requirement: Async EventStore contract without external runtime dependency
-The system SHALL define an open `EventStore` trait in `eventing-core` exposing Kyo-effectful operations `append`, `readStream`, `readAll`, and `streamVersion` with effect row `A < (Async & Abort[EventStoreError])`, using only the Scala standard library and pinned Kyo modules with no database or non-Kyo runtime dependency.
+The system SHALL define an open `EventStore` trait in `eventing-core` exposing Kyo-effectful operations `append`, `readStream`, `readAll`, and `streamVersion` with effect row `A < (Async & Abort[EventStoreError])`, using only the Scala standard library and pinned Kyo modules (with their declared platform transitives) and no database or third-party runtime dependency.
 
 #### Scenario: Backend implements EventStore without core changes
 - **WHEN** a storage backend in `eventing-memory` or a separate adapter module implements `EventStore`
 - **THEN** callers can execute `append`, `readStream`, `readAll`, and `streamVersion` polymorphically against the trait on the JVM, Scala.js, and Scala Native
 
 ### Requirement: Atomic append and optimistic concurrency enforcement
-When `append` writes a non-empty batch of `ProposedEvent` values to a stream with an `ExpectedVersion`, the store SHALL check the precondition and persist all events atomically with consecutive `StreamVersion` values and strictly increasing `GlobalPosition` values, or persist none and abort with `EventStoreError.ConcurrencyConflict`.
+When `append` receives a batch of `ProposedEvent` values with an `ExpectedVersion`, the store SHALL check intra-batch `EventId` uniqueness, `ExpectedVersion` (with eligible idempotent retry), `StreamType` consistency, empty-batch no-op handling, and cross-stream `EventId` uniqueness in that order, and SHALL persist non-empty batches atomically with consecutive `StreamVersion` and strictly increasing `GlobalPosition` values.
 
 #### Scenario: NoStream succeeds on absent stream and fails on existing stream
 - **WHEN** `append` targets a new stream with `ExpectedVersion.NoStream`
 - **THEN** the batch is persisted starting at `StreamVersion` `1`, and a subsequent `append` with `ExpectedVersion.NoStream` and different `EventId` values aborts with `EventStoreError.ConcurrencyConflict` without writing events
+
+#### Scenario: Empty batch checks precondition without modifying stream state
+- **WHEN** `append` targets an absent stream with an empty batch and `ExpectedVersion.NoStream`, or targets that same absent stream with `ExpectedVersion.Exact(1)`
+- **THEN** `NoStream` succeeds with `nextExpectedVersion = Maybe.Absent`, `lastGlobalPosition = Maybe.Absent`, and empty `recordedEvents` while keeping the stream absent, whereas `Exact(1)` aborts with `EventStoreError.ConcurrencyConflict`
 
 #### Scenario: Exact version mismatch rejects the entire batch
 - **WHEN** a stream is at version `2` and `append` supplies `ExpectedVersion.Exact(1)` with two new events
@@ -32,15 +36,23 @@ When `append` writes a non-empty batch of `ProposedEvent` values to a stream wit
 - **WHEN** `append` supplies `ExpectedVersion.StreamExists`
 - **THEN** it aborts with `EventStoreError.ConcurrencyConflict` on an absent stream and appends sequentially on a stream with at least one event
 
+#### Scenario: Existing stream rejects incompatible StreamType
+- **WHEN** `append` targets an existing stream with a `StreamType` that differs from the stream's recorded `StreamType` (or supplies a `StreamType` on an untyped stream)
+- **THEN** `append` aborts with `EventStoreError.InvalidStream` and persists zero events
+
 ### Requirement: Idempotent append retry by EventId
-When `append` is retried on the same stream with the exact same `EventId` sequence and pre-append `ExpectedVersion` as an already-committed batch at that position, the store SHALL treat the retry as idempotent and return the existing commit result without duplicating events.
+When `append` retries a non-empty batch with a positional `ExpectedVersion` (`NoStream` or `Exact(v)`) whose `EventId` sequence matches the contiguous stored slice at that position and passes `StreamType` consistency, the store SHALL return the `AppendResult` reconstructed from that slice without duplicating events.
 
 #### Scenario: Retrying an already committed batch does not duplicate events
 - **WHEN** a batch `[e1, e2]` is appended with `ExpectedVersion.NoStream` and the exact same call is issued a second time
-- **THEN** the second call succeeds with the original committed version and positions and the stream still contains only `[e1, e2]`
+- **THEN** the second call succeeds with the stored slice's committed version and positions and the stream still contains only `[e1, e2]`
+
+#### Scenario: Non-positional ExpectedVersion is not eligible for idempotent retry
+- **WHEN** a caller repeats an already-committed `EventId` using `ExpectedVersion.Any` or `ExpectedVersion.StreamExists`
+- **THEN** the store rejects the append with `EventStoreError.DuplicateEventId` and persists zero events
 
 #### Scenario: Duplicate EventId within one batch is rejected
-- **WHEN** a single `append` call includes two `ProposedEvent` items carrying the same `EventId`
+- **WHEN** a single `append` call includes two `ProposedEvent` items carrying the same `EventId` (even with a stale `ExpectedVersion`)
 - **THEN** the store rejects the batch by aborting with `EventStoreError.DuplicateEventId` and persists zero events
 
 ### Requirement: Stream and global log reading semantics
@@ -113,6 +125,10 @@ The system SHALL provide a Live projection runner (`Projections.projectStream`) 
 #### Scenario: Failed catch-up batch does not advance checkpoint
 - **WHEN** a durable projection handler aborts while processing a batch of events `4..5`
 - **THEN** `CheckpointStore` remains at checkpoint `3` so the subsequent run retries events `4..5`
+
+#### Scenario: Checkpoint save failure replays batch under at-least-once delivery
+- **WHEN** a durable projection handler succeeds on events `4..5` and `CheckpointStore.save` subsequently aborts
+- **THEN** `CatchUpRunner` aborts with the checkpoint failure, the next run redelivers events `4..5` under at-least-once semantics, an idempotent handler produces no duplicate read-model updates, and the checkpoint advances to `5` once `save` succeeds
 
 ### Requirement: Explicit EventClock and IdGenerator service ports
 The system SHALL provide explicit `EventClock` (`now: Timestamp < Sync`) and `IdGenerator` (`next: EventId < Sync`) ports in `eventing-core`, with deterministic `fixed` constructors and a `EventClock.fromKyoClock` adapter backed by `kyo.Clock`, so shell runners and stores never read ambient system time or randomness directly.

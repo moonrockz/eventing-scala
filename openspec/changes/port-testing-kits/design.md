@@ -50,6 +50,7 @@ enum SequentialIdGeneratorError:
   case SurroundingWhitespace(input: String)
   case ControlCharacter(input: String)
   case PrefixTooLong(input: String, maxLength: Int, actualLength: Int)
+  case CounterExhausted(prefix: String)
 ```
 
 #### Pure BDD Specification Kit (`DeciderSpec.scala`)
@@ -101,6 +102,7 @@ final case class SequentialIdGenerator private (
   private val counter: AtomicLong
 ):
   def generatedCount: Long < Sync
+  def nextChecked: EventId < (Sync & Abort[SequentialIdGeneratorError])
   def next: EventId < Sync
   def idGenerator: IdGenerator
 
@@ -109,6 +111,10 @@ object SequentialIdGenerator:
   def parsePrefix(prefix: String): Either[SequentialIdGeneratorError, String]
   def init(prefix: String = "evt"): SequentialIdGenerator < (Sync & Abort[SequentialIdGeneratorError])
   def default: SequentialIdGenerator < Sync
+  private[testing] def initAt(
+    prefix: String,
+    startCount: Long
+  ): SequentialIdGenerator < (Sync & Abort[SequentialIdGeneratorError])
 ```
 
 `parsePrefix` applies the exact same rule order and full source whitespace set as `Identifiers` in
@@ -119,6 +125,9 @@ so every generated `EventId` is valid by construction).
 ### `eventing-conformance` (`package moonrockz.eventing.conformance`)
 
 ```scala
+trait ConformanceAssert:
+  def check(condition: Boolean, message: => String): Unit
+
 final case class ConformanceFixture[
   ES <: EventStore,
   CS <: CheckpointStore,
@@ -128,7 +137,7 @@ final case class ConformanceFixture[
   checkpointStore: CS,
   snapshotStore: SS,
   clock: FakeClock,
-  cleanup: Unit < Async = ()
+  cleanup: Unit < (Async & Abort[EventStoreError]) = ()
 )
 
 final case class ConformanceHarness[
@@ -136,49 +145,60 @@ final case class ConformanceHarness[
   CS <: CheckpointStore,
   SS <: SnapshotStore
 ](
-  createFixture: ConformanceFixture[ES, CS, SS] < (Async & Abort[EventStoreError])
+  createFixture: ConformanceFixture[ES, CS, SS] < (Async & Scope & Abort[EventStoreError])
 )
 
 object ConformanceChecks:
   def checkOptimisticConcurrency[ES <: EventStore, CS <: CheckpointStore, SS <: SnapshotStore](
     harness: ConformanceHarness[ES, CS, SS]
-  )(using AssertScope): Unit < (Async & Abort[EventStoreError])
+  )(using ConformanceAssert): Unit < (Async & Abort[EventStoreError])
 
   def checkStreamOrderingAndPagination[ES <: EventStore, CS <: CheckpointStore, SS <: SnapshotStore](
     harness: ConformanceHarness[ES, CS, SS]
-  )(using AssertScope): Unit < (Async & Abort[EventStoreError])
+  )(using ConformanceAssert): Unit < (Async & Abort[EventStoreError])
 
   def checkIdempotentRetryAndDuplicateIds[ES <: EventStore, CS <: CheckpointStore, SS <: SnapshotStore](
     harness: ConformanceHarness[ES, CS, SS]
-  )(using AssertScope): Unit < (Async & Abort[EventStoreError])
+  )(using ConformanceAssert): Unit < (Async & Abort[EventStoreError])
 
   def checkReadAllOrderingAndFiltering[ES <: EventStore, CS <: CheckpointStore, SS <: SnapshotStore](
     harness: ConformanceHarness[ES, CS, SS]
-  )(using AssertScope): Unit < (Async & Abort[EventStoreError])
+  )(using ConformanceAssert): Unit < (Async & Abort[EventStoreError])
 
   def checkReadTimeUpcasting[ES <: EventStore, CS <: CheckpointStore, SS <: SnapshotStore](
     harness: ConformanceHarness[ES, CS, SS]
-  )(using AssertScope): Unit < (Async & Abort[EventStoreError])
+  )(using ConformanceAssert): Unit < (Async & Abort[EventStoreError])
 
   def checkCheckpointAndCatchUp[ES <: EventStore, CS <: CheckpointStore, SS <: SnapshotStore](
     harness: ConformanceHarness[ES, CS, SS]
-  )(using AssertScope): Unit < (Async & Abort[EventStoreError])
+  )(using ConformanceAssert): Unit < (Async & Abort[EventStoreError])
 
   def checkSnapshotAndReloadEquivalence[ES <: EventStore, CS <: CheckpointStore, SS <: SnapshotStore](
     harness: ConformanceHarness[ES, CS, SS]
-  )(using AssertScope): Unit < (Async & Abort[EventStoreError])
+  )(using ConformanceAssert): Unit < (Async & Abort[EventStoreError])
 
   def runAllConformanceChecks[ES <: EventStore, CS <: CheckpointStore, SS <: SnapshotStore](
     harness: ConformanceHarness[ES, CS, SS]
-  )(using AssertScope): Unit < (Async & Abort[EventStoreError])
+  )(using ConformanceAssert): Unit < (Async & Abort[EventStoreError])
 ```
 
-And a thin reusable `EventStoreConformanceSuite` helper (`registerConformanceChecks`) allows any
-backend `kyo.test.Test[Any]` suite to register all 7 checks as 7 named `kyo-test` leaves with one
-call.
+And a reusable `trait EventStoreConformanceSuite extends kyo.test.Test[Any]` bridges the protected
+`kyo-test` `assert` into `ConformanceAssert` (counting every check as a real `kyo-test` assertion)
+and provides `registerConformanceChecks(suiteName, harness)` to register all 7 checks as 7 named
+`kyo-test` leaves (plus optional aggregate `runAllConformanceChecks` verification).
 
-Internally, `withFixture` acquires the fixture via `Scope.run` + `Scope.acquireRelease` so
-`fixture.cleanup` is guaranteed to execute on success, `Abort` failure, or fiber interruption.
+Internally, `withFixture` runs inside `Scope.run`:
+1. `createFixture` runs inside the harness-owned `Scope`, so any adapter that acquires multiple
+   resources registers each release via `Scope.acquireRelease` at acquisition time. If opening a
+   second resource aborts or interrupts before `ConformanceFixture` returns, the first resource is
+   still released by `Scope`.
+2. `body(fixture)` executes under `Abort.run[EventStoreError]`, followed by `fixture.cleanup`
+   under `Abort.run[EventStoreError]` (and `Scope` finalizers run unconditionally on scope exit,
+   including on fiber interruption).
+3. Cleanup error precedence matches `tests/event-store-conformance/harness.mbt:90-99`: if `body`
+   failed, the body error propagates as primary even if `cleanup` also failed; if `body` succeeded
+   and `cleanup` failed, the cleanup error aborts the check so a cleanup-only failure never leaves
+   a conformance leaf green.
 
 ## Decisions
 
@@ -206,22 +226,40 @@ MoonBit needed `run_async_now` to drive `async fn` calls synchronously in unit t
 event loop. In Scala, `kyo-test` executes `A < (Async & Abort[Any] & Scope)` test leaves natively
 on JVM, Scala.js, and Scala Native, so `run_async_now` is unnecessary.
 
-### KIT-5. Separate `eventing-conformance` module depending on `kyo-test-api` (Call)
+### KIT-5. Separate `eventing-conformance` module with `ConformanceAssert` bridge (Call)
 
 `eventing-conformance` lives in `modules/conformance` (per `PORTING.md`) and depends on `core`,
 `testkit`, and `kyo("kyo-test-api")`. Backend modules (`eventing-memory`, `eventing-jsonl`,
 `eventing-sqlite`, `eventing-postgres`) depend on `conformance % Test` so `kyo-test-api` never
-leaks into any adapter's runtime classpath. `modules/conformance` includes `ConformanceHarnessTest`
-so `conformanceJVM/testFull`, `conformanceJS/testFull`, and `conformanceNative/testFull` each
+leaks into any adapter's runtime classpath. Because `kyo.test.Test`'s `assert` is `protected`,
+standalone `ConformanceChecks` take `using ConformanceAssert` and `EventStoreConformanceSuite`
+extends `kyo.test.Test[Any]` to bridge protected `assert` into `ConformanceAssert` so every
+assertion registers with `kyo-test`. `modules/conformance` includes `ConformanceHarnessTest` so
+`conformanceJVM/testFull`, `conformanceJS/testFull`, and `conformanceNative/testFull` each
 execute non-zero tests under `Strict`.
 
-### KIT-6. `SequentialIdGenerator.next` overflow guard (Call)
+### KIT-6. `SequentialIdGenerator` non-wrapping CAS counter and exhaustion contract (Call)
 
-In `SequentialIdGenerator.next`, `counter.incrementAndGet` produces `1L, 2L, ...`. Because
-`parsePrefix` bounds `prefix.length <= 236` and `Long.MaxValue.toString.length == 19`,
-`s"$prefix-$n"` is at most `256` UTF-16 code units and guaranteed to parse as a valid `EventId`
-without partial `.get` (using `EventId.parse(...).fold(_ => ..., identity)` with an `assert` only
-for the unreachable invariant breach).
+In `SequentialIdGenerator`, incrementing uses a non-wrapping CAS loop on `AtomicLong`:
+- If `current == Long.MaxValue`, the counter does NOT wrap and does NOT mutate `counter` (so
+  concurrent callers also never wrap or issue duplicate IDs).
+- `nextChecked` aborts with `SequentialIdGeneratorError.CounterExhausted(prefix)`.
+- `next` and `idGenerator` (which satisfy the `IdGenerator` port `EventId < Sync`) treat
+  exhaustion after `Long.MaxValue` generated IDs as an unrecoverable test-double invariant failure
+  via `Sync.defer(assert(false, s"SequentialIdGenerator counter exhausted for prefix '$prefix'"))`
+  (tested deterministically via package-private `initAt(prefix, Long.MaxValue - 1)`).
+- For every valid counter `1L..Long.MaxValue` and validated `prefix.length <= 236`, `s"$prefix-$n"`
+  is at most `256` UTF-16 code units and guaranteed to parse as a valid `EventId`.
+
+### KIT-7. Scala 3.9.0 `-Werror` interaction with Kyo `1.0.0-RC7` inline `@nowarn` (Call)
+
+Adversarial testing on Scala `3.9.0` with Kyo `1.0.0-RC7` showed that Kyo's inline effect
+expansions (`AtomicLong`, `AtomicRef`, `Abort.fail`) emit an internal `@nowarn` annotation that
+Scala `3.9.0` reports as `@nowarn annotation does not suppress any warnings` under `-Werror`.
+Task 1.1 verifies the exact minimal `commonScalacOptions` adjustment (such as
+`-Wconf:msg=@nowarn annotation does not suppress any warnings:s` documented with the pinned Kyo
+`1.0.0-RC7` + Scala `3.9.0` removal condition) so all other `-Werror` and `-Wunused:all` checks
+stay strictly enforced across JVM, Scala.js, and Scala Native.
 
 ## Laws
 
@@ -246,7 +284,8 @@ Verified in `TestDoublesLaws` (`modules/testkit/src/test/scala/moonrockz/eventin
 | Source (`moonrockz/eventing` v0.5.0) | Scala (`eventing-scala`) | Reason | Label |
 | --- | --- | --- | --- |
 | `given(decider, history)` | `Given(decider, history)` | `given` is a reserved keyword in Scala 3 (KIT-1) | Call |
-| `then_events(...) -> Unit raise BddAssertionError` | `thenEvents(...): Either[BddAssertionError, WhenResult[S, E, R]]` | Pure core returns typed values with no `Unit` and no exceptions (KIT-2) | Call |
+| `then_events(...) -> Unit raise BddAssertionError` (`E : Eq + Debug`, `R : Debug`) | `thenEvents(...): Either[BddAssertionError, WhenResult[S, E, R]]` using Scala structural `==` and `.toString` | Pure core returns typed values with no `Unit` and no exceptions; Scala ADTs (`enum` / `final case class`) provide structural `equals` and readable `toString` without extra type-class bounds (KIT-2) | Call |
+| `ConformanceFixture` with `cleanup? : async () -> Unit` and body-first error precedence | `createFixture` runs in harness `Scope` (partial-acquisition release) + explicit `cleanup: Unit < (Async & Abort[EventStoreError])` preserving body-first error precedence | Prevents partial-acquisition leaks on failure/interruption while keeping MoonBit's rule that cleanup-only failures fail the check (KIT-5) | Call |
 | `FakeClock` / `SequentialIdGenerator` with `priv mut` fields | `AtomicRef[Timestamp]` / `AtomicLong` returning `A < Sync` (and `Abort[FakeClockError]` / `Abort[SequentialIdGeneratorError]`) | Functional Scala + Kyo explicit effects, fiber-safe across targets (KIT-3) | Call |
 | `run_async_now` and `AsyncRunError` | Omitted | `kyo-test` executes `Async & Abort[Any] & Scope` leaves natively on all three targets (KIT-4) | Call |
 | `tests/event-store-conformance` MoonBit test package | `modules/conformance` (`eventing-conformance`) cross-project module with `Scope`-managed cleanup and `kyo-test-api` | Reusable across sbt adapter modules in Waves B–D without duplicating conformance code (KIT-5) | Call |

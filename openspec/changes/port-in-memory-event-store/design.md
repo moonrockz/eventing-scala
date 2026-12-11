@@ -16,10 +16,14 @@ in-memory codec-store scenario (`CODEC-4` on bead `eventing-scala-9gj.2`).
   immutable state transition engine (`InMemoryEventStoreState`).
 - Wrap state in Kyo `AtomicRef` so concurrent appends are atomic via compare-and-swap (CAS) without
   mutable collections (`Array`, `mutable.Map`) or hidden side effects.
-- Preserve exact source validation ordering and clock-read discipline (do not read `clock.now` on
-  empty append, conflict, duplicate ID, invalid stream type, or idempotent retry).
-- Verify all 7 conformance areas, all 9 runner/projection acceptance scenarios, and the deferred
-  Wave A codec-store scenario on JVM, Scala.js, and Scala Native.
+- Isolate stored payloads against caller-retained `Span[Byte]` backing-array mutations inside
+  `Structure.Value.Bytes` leaves on both write and read boundaries.
+- Preserve exact source validation ordering, 64-bit bounds safety before `Int` indexing, and
+  zero-clock-read preflight on invalid, empty, idempotent-retry, or overflowing appends (while
+  documenting the concurrent CAS-loser speculative read trade-off).
+- Verify all 7 conformance areas (both individually and through `runAllConformanceChecks` with
+  7 creations and 7 cleanups), all 9 runner/projection acceptance scenarios, and the deferred Wave
+  A codec-store scenario on JVM, Scala.js, and Scala Native.
 
 **Non-Goals:**
 
@@ -44,12 +48,18 @@ private[memory] final case class InMemoryEventStoreState(
 
 Pure workflows on `InMemoryEventStoreState`:
 - `validateAndPrepareAppend(streamId, expectedVersion, events, streamType): Either[EventStoreError, AppendPlan]`
-  where `enum AppendPlan` is:
+  (preflights intra-batch uniqueness, `ExpectedVersion` / idempotent retry, `StreamType`
+  consistency, empty batch, global `EventId` uniqueness, AND `StreamVersion` / `GlobalPosition`
+  64-bit overflow before the shell reads `clock.now`), where `enum AppendPlan` is:
   - `case AlreadyDone(result: AppendResult)` (empty batch or matched idempotent retry)
-  - `case Commit(actual: Maybe[StreamVersion], effectiveStreamType: Maybe[StreamType])`
-- `commitAppend(streamId, plan: AppendPlan.Commit, events, recordedAt): Either[EventStoreError, (InMemoryEventStoreState, AppendResult)]`
-- `readStream(streamId, options): Chunk[StoredEvent[Payload]]`
-- `readAll(options): Chunk[StoredEvent[Payload]]`
+  - `case Commit(actual: Maybe[StreamVersion], effectiveStreamType: Maybe[StreamType], plannedVersions: Chunk[StreamVersion], plannedPositions: Chunk[GlobalPosition])`
+- `commitAppend(streamId, plan: AppendPlan.Commit, events, recordedAt): (InMemoryEventStoreState, AppendResult)`
+  (total after `validateAndPrepareAppend` preflight; isolates `Structure.Value.Bytes` leaves)
+- `readStream(streamId, options): Chunk[StoredEvent[Payload]]` (checks all `StreamVersion` bounds
+  in `Long` before converting to `Int`; isolates `Structure.Value.Bytes` leaves)
+- `readAll(options): Chunk[StoredEvent[Payload]]` (checks `GlobalPosition` bounds in `Long` before
+  converting to `Int`; applies `BatchSize` after `StreamType` filtering; isolates
+  `Structure.Value.Bytes` leaves)
 - `streamVersion(streamId): Maybe[StreamVersion]`
 
 ### Public Kyo Shell Types
@@ -112,20 +122,34 @@ and state transitions are pure functions returning `Either[EventStoreError, ...]
 
 1. Read `current <- stateRef.get`.
 2. Run pure `current.validateAndPrepareAppend(...)`:
-   - `Left(err)` -> `Abort.fail(err)` immediately (without calling `clock.now`).
-   - `Right(AppendPlan.AlreadyDone(result))` -> return `result` immediately (without calling
-     `clock.now` or updating `stateRef`).
-   - `Right(commit: AppendPlan.Commit)` -> read `recordedAt <- clock.now` (or reuse `recordedAt`
-     if a CAS retry occurs so a counting clock is read at most once per committed append!), compute
-     `current.commitAppend(streamId, commit, events, recordedAt)` -> `Left(err)` aborts,
-     `Right((nextState, result))` attempts `stateRef.compareAndSet(current, nextState)`. If CAS
-     returns `true`, return `result`; if `false`, recurse with the latest `stateRef.get`.
+   - `Left(err)` -> `Abort.fail(err)` immediately (zero `clock.now` calls, including on version or
+     position overflow because both coordinates are preflighted in step 2).
+   - `Right(AppendPlan.AlreadyDone(result))` -> return `result` immediately (zero `clock.now` calls
+     and no `stateRef` update).
+   - `Right(commit: AppendPlan.Commit)` -> read `recordedAt <- clock.now` once (reusing that
+     cached `recordedAt` across CAS retries within the same invocation), compute
+     `(nextState, result) = current.commitAppend(streamId, commit, events, recordedAt)`, and
+     attempt `stateRef.compareAndSet(current, nextState)`. If CAS returns `true`, return `result`;
+     if `false`, recurse with the latest `stateRef.get` (carrying the cached `recordedAt` so at
+     most one clock read ever occurs per invocation).
 
-This guarantees atomic multi-event commits, zero mutable aliasing, fiber-safe concurrency on JVM,
-Scala.js, and Scala Native, and zero spurious clock ticks on rejected, empty, or idempotent-retry
-appends.
+Because CAS is non-blocking, if two concurrent invocations both pass validation on the same state
+and sample `clock.now`, the losing invocation still consumes at most one speculative `clock.now`
+read before observing conflict or idempotent retry on its next iteration. Sequential conflicts,
+empty batches, idempotent retries, invalid stream types, duplicate IDs, and overflows consume zero
+clock reads. This concurrency trade-off is documented in the differences table below.
 
-### MEM-2. Exact MoonBit validation order and idempotent retry semantics (Call)
+### MEM-1b. Deep isolation of `Structure.Value.Bytes` leaves (Call)
+
+While `Payload.Binary(Chunk[Byte], ContentType)` and `Vector` are immutable, `Payload.Json` holds
+`kyo.Structure.Value`, whose `Structure.Value.Bytes(Span[Byte])` leaf can wrap a caller-retained
+`Array[Byte]` (`Span.fromUnsafe`) or expose its backing array (`toArrayUnsafe`). To preserve
+complete history isolation, `InMemoryEventStore` and `InMemorySnapshotStore` copy `Bytes` leaves
+into freshly allocated `Span.from(span.toArrayUnsafe.clone())` recursively across `Record`,
+`Sequence`, `MapEntries`, and `VariantCase` both when storing a payload and when returning a
+payload in append results, idempotent retry receipts, reads, and snapshots.
+
+### MEM-2. Exact MoonBit validation order, 64-bit bounds safety, and idempotent retry semantics (Call)
 
 `validateAndPrepareAppend` preserves the exact step order of `in_memory_event_store.mbt`:
 
@@ -133,14 +157,22 @@ appends.
    `EventStoreError.DuplicateEventId(streamId, id)` (even before checking `expectedVersion`).
 2. **ExpectedVersion check & idempotent retry:**
    - If `!expectedVersion.matches(actual)`:
-     - Check idempotent retry on existing stream events:
-       - `ExpectedVersion.NoStream` maps to start index `0L`; `ExpectedVersion.Exact(v)` maps to
-         start index `v.value`; `Any` and `StreamExists` never match idempotent retry.
-       - Non-empty `events` whose `EventId` sequence equals `existing.slice(start, start + len)`
-         matches even if newer events were appended afterward.
-       - Verify `resolveExistingStreamType(streamId, existingType, suppliedType)` (failing with
-         `InvalidStream` if a mismatched `StreamType` is supplied on retry).
-       - Return `AppendPlan.AlreadyDone(originalAppendResult)`.
+     - Check idempotent retry on existing stream events using 64-bit bounds BEFORE narrowing to
+       `Int`:
+       - `ExpectedVersion.NoStream` maps to `start64 = 0L`; `ExpectedVersion.Exact(v)` maps to
+         `start64 = v.value`; `Any` and `StreamExists` never match idempotent retry (they proceed
+         through normal version matching and global `DuplicateEventId` checks).
+       - Require `events.nonEmpty`, `start64 >= 0L`, `start64 <= existing.length.toLong`, and
+         `events.length.toLong <= existing.length.toLong - start64` BEFORE converting `start64` to
+         `Int` (preventing 32-bit truncation bugs for values like `2^32` or `Long.MaxValue`).
+       - Matching checks the contiguous `EventId` slice `[start, start + len)` (even if newer
+         events were appended afterward, or if the slice spans events originally committed in
+         separate batches, matching `in_memory_event_store.mbt:110`), then verifies
+         `resolveExistingStreamType(streamId, existingType, suppliedType)` (failing with
+         `InvalidStream` on mismatched `StreamType`).
+       - Reconstruct `AppendResult` from that stored slice (`nextExpectedVersion = last.streamVersion`,
+         `lastGlobalPosition = last.globalPosition`, isolated `recordedEvents = slice`) and return
+         `AppendPlan.AlreadyDone(result)`.
      - Otherwise fail with `EventStoreError.ConcurrencyConflict(streamId, expectedVersion, actual)`.
 3. **StreamType consistency on existing stream:**
    - Omitting `streamType` (`Maybe.Absent`) preserves the stream's existing `StreamType`.
@@ -153,9 +185,13 @@ appends.
    `recordedEvents = Chunk.empty`.
 5. **Global `EventId` uniqueness:** if any event's `EventId` is in `knownEventIds`, fail with
    `EventStoreError.DuplicateEventId(streamId, id)`.
-6. **Version and position assignment:** assign consecutive `StreamVersion` (overflow ->
+6. **Version and position preflight:** compute consecutive `StreamVersion` (overflow ->
    `StorageError("stream version overflow")`) and strictly increasing `GlobalPosition` (overflow ->
-   `StorageError("global position overflow")`), stamping every event in the batch with `recordedAt`.
+   `StorageError("global position overflow")`) in pure code BEFORE reading `clock.now`.
+
+`readStream` and `readAll` apply the same 64-bit bounds discipline (`fromVersion.value` /
+`afterPosition.value` compared against `length.toLong` in `Long` before converting to `Int`), and
+`readAll` applies `BatchSize` AFTER filtering by `StreamType`.
 
 ### MEM-3. `Sync` methods satisfy both zero-event-loop tests and `Async` trait contract (Call)
 
@@ -194,7 +230,8 @@ Verified in `InMemoryStoreLaws` (`modules/memory/src/test/scala/moonrockz/eventi
 | --- | --- | --- | --- |
 | Mutable `Map` / `Array` fields in `InMemoryEventStore` with un-effected `*_sync` methods | Immutable `InMemoryEventStoreState` inside Kyo `AtomicRef` with `*Sync` methods returning `A < Sync` / `A < (Sync & Abort[EventStoreError])` | Functional Scala + Kyo explicit effects, no hidden mutation, fiber-safe CAS commits (MEM-1, MEM-3) | Call |
 | `InMemoryEventStore(clock~)` direct constructor | `InMemoryEventStore.init(clock): InMemoryEventStore < Sync` (and `.init` for checkpoint/snapshot stores) | Allocating an `AtomicRef` is a `Sync` effect in Kyo | Call |
-| `Payload::clone()` on every read and append | No `clone()` needed | `Payload` (`kyo.Structure.Value` / `Chunk[Byte]`) and `Chunk` are deeply immutable | Call |
+| `Payload::clone()` on every read and append | Recursive copy of `Structure.Value.Bytes(Span[Byte])` leaves on store write and read | `Chunk[Byte]` and `Vector` are immutable, but `kyo.Span` can alias a mutable backing `Array[Byte]` via `fromUnsafe`/`toArrayUnsafe` (MEM-1b) | Call |
+| Single-threaded sequential append (`clock.now()` before overflow check) | Non-blocking `AtomicRef` CAS loop with overflow preflighted before `clock.now` | Sequential invalid/empty/retry/overflow appends consume 0 clock reads; a concurrent CAS-losing contender that reached commit consumes at most 1 speculative clock read before observing conflict or retry (MEM-1) | Call |
 | `ReadOnlyArray[T]` and `T?` | `Chunk[T]` and `Maybe[T]` | Standard Kyo immutable data types | Owner |
 | Four targets (`wasm`, `wasm-gc`, `js`, `native`) | Three targets (`jvm`, `js`, `native`) | Scala cross-platform targets (Owner decision, 2026-12-10) | Owner |
 

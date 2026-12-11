@@ -25,7 +25,7 @@ The system SHALL provide `InMemoryEventStore` exposing both direct `Sync` method
 When `InMemoryEventStore` records a non-empty appended batch, it SHALL obtain the recorded `Timestamp` exclusively from the `EventClock` supplied at store construction and SHALL assign strictly increasing `GlobalPosition` values starting from `1`.
 
 #### Scenario: Identical inputs and clock produce identical StoredEvent records
-- **WHEN** two `InMemoryEventStore` instances receive the same `EventClock` and the same sequence of appends
+- **WHEN** two `InMemoryEventStore` instances receive a fixed `EventClock` or independently initialized deterministic `EventClock` instances producing the same timestamp sequence, and the same sequence of appends
 - **THEN** every resulting `StoredEvent` has identical `StreamVersion`, `GlobalPosition`, and `Timestamp` values on the JVM, Scala.js, and Scala Native
 
 ### Requirement: In-memory CheckpointStore and SnapshotStore implementations

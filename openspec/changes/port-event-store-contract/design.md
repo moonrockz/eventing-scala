@@ -200,7 +200,11 @@ and pure extension workflows:
 ### Runner Workflows
 
 ```scala
-final case class SnapshotSource[S](store: SnapshotStore, codec: SnapshotCodec[S])
+final case class SnapshotSource[S] private (store: SnapshotStore, codec: SnapshotCodec[S])
+object SnapshotSource:
+  def apply[S](store: SnapshotStore)(using codec: SnapshotCodec[S]): SnapshotSource[S] =
+    new SnapshotSource(store, codec)
+
 final case class SnapshotConfig[S] private (
   source: SnapshotSource[S],
   writeMode: SnapshotWriteMode
@@ -267,13 +271,22 @@ Every store contract (`EventStore`, `CheckpointStore`, `SnapshotStore`) and runn
 This matches the 2026-12-11 Owner decision and keeps failures strictly typed in `Abort[EventStoreError]`
 without `Throwable` or exceptions.
 
-### STORE-2. `EventClock` name avoids collision with `kyo.Clock` (Call)
+### STORE-2. `EventClock` name and total Kyo clock conversion (Call)
 
 The explicit clock port is named `EventClock` instead of `Clock` because `import kyo.*` brings
-`kyo.Clock` into scope. `EventClock.now` returns `Timestamp < Sync` and `EventClock.fromKyoClock`
-delegates to `kyo.Clock.now` (clamping pre-epoch negative milliseconds to `Timestamp.zero`).
+`kyo.Clock` into scope. `EventClock.now` returns `Timestamp < Sync`.
 
-### STORE-3. `SnapshotWriteMode` sum type eliminates invalid read-only snapshot configs (Call)
+`EventClock.fromKyoClock` converts `kyo.Clock.now` (`kyo.Instant`) totally without panicking on
+extreme instants (`Instant.Min`, `Instant.Max`):
+- Compare `instant` BEFORE converting to milliseconds:
+  - if `instant <= kyo.Instant.Epoch`, return `Timestamp.zero`;
+  - if `instant >= maxRepresentableInstant` (where `maxRepresentableInstant` is
+    `kyo.Instant.of(Long.MaxValue / 1000L, (Long.MaxValue % 1000L) * 1_000_000L)`, i.e.
+    `Long.MaxValue` epoch milliseconds), clamp to `Timestamp(Long.MaxValue)`;
+  - otherwise convert `instant.toDuration.toMillis` (guaranteed within `0L..Long.MaxValue`) into
+    `Timestamp`.
+
+### STORE-3. `SnapshotWriteMode` sum type and single `SnapshotSource.apply` (Call)
 
 In MoonBit, `SnapshotConfig` holds both a `policy: SnapshotPolicy` and an optional `writer`. In
 Scala, `SnapshotConfig` holds `writeMode: SnapshotWriteMode` (`ReadOnly` vs
@@ -281,13 +294,18 @@ Scala, `SnapshotConfig` holds `writeMode: SnapshotWriteMode` (`ReadOnly` vs
 policy or a missing clock. `.policy` returns `SnapshotPolicy.never` for `ReadOnly` and `policy` for
 `ReadWrite`.
 
+`SnapshotSource` uses a `private` primary constructor and exposes a single companion
+`SnapshotSource.apply[S](store: SnapshotStore)(using codec: SnapshotCodec[S])` so there is no
+erasure collision (`E120`) while supporting both inferred `SnapshotSource(store)` and explicit
+`SnapshotSource(store)(using codec)`.
+
 ### STORE-4. `SnapshotCodec[S]` as a type class alongside `EventCodec[E]` (Call)
 
 `SnapshotCodec[S]` is a `trait` type class asked via `using` in `SnapshotSource.apply` and
 `SnapshotConfig.apply` / `readOnly`, consistent with `EventCodec[E]` in Wave A. `SnapshotSource`
 and `SnapshotConfig` also allow explicit passing via `using`.
 
-### STORE-5. Snapshot restore fallback on schema mismatch or unreadable payload (Call)
+### STORE-5. Snapshot restore fallback, terminal version pagination, and replay-consistent post-append decoding (Call)
 
 Matching `snapshot_support.mbt:196-213`, `SnapshotSource.tryRestore` returns `Maybe.Absent` when:
 - no snapshot exists for `streamId`,
@@ -295,23 +313,49 @@ Matching `snapshot_support.mbt:196-213`, `SnapshotSource.tryRestore` returns `Ma
 - `codec.decodeSnapshot` returns `Right(Maybe.Absent)` (schema version mismatch), or
 - `codec.decodeSnapshot` returns `Left(_)` (corrupt/unreadable snapshot payload).
 
-Only `SnapshotStore.load` storage failures abort with `EventStoreError`. When `SnapshotConfig`
-writes a snapshot after a successful append, encode or `SnapshotStore.save` failures abort with
-`EventStoreError` without rolling back the already-committed events.
+Only `SnapshotStore.load` storage failures abort with `EventStoreError`.
 
-### STORE-6. Pure Kyo recursion replaces loops and mutation (Call)
+**Terminal `StreamVersion` (`Long.MaxValue`) pagination rules (`decider_runner.mbt:140-198`):**
+- When `tryRestore` loads a snapshot at `StreamVersion(Long.MaxValue)`, `snapVersion.next` returns
+  `Left(OverflowError)` and `foldStreamWithStore` skips `readStream` completely (zero tail reads),
+  returning the restored snapshot state and version.
+- During paginated `readStream`, when a full page ends at `StreamVersion(Long.MaxValue)`,
+  `pageLast.next` returns `Left(OverflowError)` and pagination terminates cleanly after folding
+  that page without issuing another read.
+
+**Post-append replay consistency (improvement over MoonBit `decider_runner.mbt:348-355`):**
+After `store.append` succeeds, `DeciderRunner.execute` ALWAYS decodes `appendResult.recordedEvents`
+through `effectiveCodec.decodeStored` and computes `newState = decider.foldFrom(currentState,
+decodedEvents.map(_.data))` (instead of optimistically substituting `emitted` when lengths match).
+If an idempotent retry returned a competing commit's stored event for the same `EventId`, both
+`CommandOutcome.Accepted(newState, decodedEvents)` and any persisted `Snapshot` agree with the
+committed event log. When `SnapshotConfig` writes a snapshot after a successful append, encode or
+`SnapshotStore.save` failures abort with `EventStoreError` without rolling back the
+already-committed events.
+
+### STORE-6. Pure Kyo recursion and panic-preserving `Abort.run` retry handling (Call)
 
 - Stream pagination (`foldStreamWithStore`), `DeciderRunner.execute` retry attempts, and
   `CatchUpRunner.catchUpAll` batch loops use recursive Kyo helper functions rather than `var`,
   `while`, or `for ;;` loops.
 - `DeciderRunner.execute` handles `EventStoreError.ConcurrencyConflict` via `Abort.run[EventStoreError]`
-  on the `store.append` step: when `Result.Failure(conflict: EventStoreError.ConcurrencyConflict)`
-  occurs and `attempt < maxAttempts`, it recurses with `attempt + 1`; otherwise it re-aborts with
-  the original `EventStoreError`.
+  on `store.append`, matching ALL THREE `Result` cases explicitly so adapter panics are never
+  swallowed or turned into `MatchError`:
+  - `case Result.Success(appendResult) => ...`
+  - `case Result.Failure(conflict: EventStoreError.ConcurrencyConflict) if attempt < maxAttempts => loop(attempt + 1)`
+  - `case Result.Failure(err) => Abort.fail(err)`
+  - `case Result.Panic(cause) => Abort.panic(cause)`
 - Batch decoding (`decodeEventBatch`) folds over `Chunk[StoredEvent[Payload]]` purely via
   `Either`, lifting the first `Left(codecErr)` into `Abort.fail(EventStoreError.CodecError(codecErr))`.
 - Event encoding in `DeciderRunner.execute` maps `emitted` via `Kyo.foreach`, lifting `CodecError`
   into `Abort.fail(EventStoreError.CodecError(err))` and reading `idGenerator.next` under `Sync`.
+
+### STORE-7. `CommandOutcome.Accepted` constructor vs runner guarantee (Call)
+
+Matching MoonBit's `pub(all) enum CommandOutcome[S, E, R]`, `CommandOutcome` is a public `enum`
+whose `Accepted(state, events)` case accepts any `Chunk[StoredEvent[E]]` for ergonomic pattern
+matching and test construction, while `DeciderRunner.execute` guarantees that `NoOp` is returned
+when `emitted.isEmpty` and `Accepted` is returned only for non-empty committed event batches.
 
 ## Laws
 
@@ -330,8 +374,10 @@ Verified in `EventStoreContractLaws` (`modules/core/src/test/scala/moonrockz/eve
 4. **`ReadStreamOptions` / `ReadAllOptions` immutability laws:** `with*` updaters replace only the
    targeted field and leave the original value unchanged.
 5. **`CommandOutcome` accessor laws:** `isAccepted`, `isNoOp`, `isRejected` partition the sum type
-   exhaustively; `state` is `Present` iff not `Rejected`; `events` is non-empty or empty matching
-   `Accepted` vs `NoOp`/`Rejected`; `rejection` is `Present` iff `Rejected`.
+   exhaustively; `state` is `Present` iff not `Rejected`; `events` returns the carried `Chunk` for
+   `Accepted` and `Chunk.empty` for `NoOp`/`Rejected`; `rejection` is `Present` iff `Rejected`;
+   and every `CommandOutcome.Accepted` returned by `DeciderRunner.execute` carries non-empty
+   `events`.
 
 ## Differences from the source
 
@@ -345,6 +391,7 @@ Verified in `EventStoreContractLaws` (`modules/core/src/test/scala/moonrockz/eve
 | `Payload::clone()` in `AppendResult`, `Snapshot`, `SnapshotCodec` | No `clone()` needed | `Payload` (`kyo.Structure.Value` / `Chunk[Byte]`) is deeply immutable in Scala | Call |
 | `suberror EventStoreError` / `RetryPolicyError` / `SnapshotPolicyError` | Closed `enum` types | Idiomatic Scala 3 sum types with exhaustive matching under `-Werror` | Call |
 | `for ;;` / `let mut` loops in `DeciderRunner` and `CatchUpRunner` | Pure Kyo recursive helpers and `Either` folds | Functional Scala rule (no `var`, no `while`) | Call |
+| `DeciderRunner` optimistic substitution of `emitted` when `recorded.length == emitted.length` | Always decodes `appendResult.recordedEvents` and folds decoded events into `newState` and snapshots | Prevents snapshot/state divergence if an idempotent append retry returns a competing commit's event for the same `EventId` (STORE-5) | Call |
 | Four targets (`wasm`, `wasm-gc`, `js`, `native`) | Three targets (`jvm`, `js`, `native`) | Scala cross-platform targets (Owner decision, 2026-12-10) | Owner |
 
 ## Test Mapping
