@@ -83,6 +83,15 @@ final class SqliteDatabase private (
   /** Returns whether this `SqliteDatabase` has been closed. */
   def isClosed: Boolean < Sync = closedFlag.get
 
+  /** Creates a `SqliteEventStore` backed by this database connection. */
+  def eventStore: SqliteEventStore = new SqliteEventStore(this)
+
+  /** Creates a `SqliteCheckpointStore` backed by this database connection. */
+  def checkpointStore: SqliteCheckpointStore = new SqliteCheckpointStore(this)
+
+  /** Creates a `SqliteSnapshotStore` backed by this database connection. */
+  def snapshotStore: SqliteSnapshotStore = new SqliteSnapshotStore(this)
+
   /** Closes the underlying SQLite client idempotently after waiting uninterruptibly in FIFO order
     * for any in-flight operation to complete.
     *
