@@ -179,7 +179,7 @@ final case class CheckpointRecord(
 )
 
 object JsonlCodec:
-  val maxJsonDepth: Int = 1024
+  val maxJsonDepth: Int = 512
   val maxJsonCollectionEntries: Int = 1_000_000
   def validatePersistableJson(value: Structure.Value): Either[JsonlFormatError, Unit]
   def encodeEventLine(
@@ -346,7 +346,8 @@ Per the 2026-12-11 Owner decision, `JsonlCodec` uses `kyo.Json.encode` and `kyo.
   non-RFC-8259 spellings (`01`, `1.`, `"\q"`, raw NUL/LF in strings) and exhibits platform
   differences on huge exponents (`1e2147483648`), a pure `@tailrec` RFC 8259 lexical/depth/size
   validator runs before `kyo.Json.decode[Structure.Value]` (with configured `Json.Config` depth
-  aligned to `maxJsonDepth = 1024`), rejecting malformed numbers, illegal escapes, raw control
+  aligned to `maxJsonDepth = 512`, matching Kyo's cross-platform default so recursive encode/decode
+  stays safely within JVM, Node.js/V8, and Scala Native call stacks), rejecting malformed numbers, illegal escapes, raw control
   characters `U+0000..U+001F`, unpaired `\uXXXX` escapes, excessive nesting depth (`> maxJsonDepth`),
   excessive collection entry counts (`> maxJsonCollectionEntries`), and out-of-range exponents
   uniformly with `JsonlFormatError.InvalidJson` across JVM, Scala.js, and Scala Native.
