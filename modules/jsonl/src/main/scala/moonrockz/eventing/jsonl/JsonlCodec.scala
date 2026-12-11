@@ -754,7 +754,9 @@ object JsonlCodec:
       case Payload.Binary(_, contentType) =>
         checkScalarText(contentType.value, "payload.binary.content_type")
 
-  private def validateMetadataForEncode(metadata: EventMetadata): Either[JsonlFormatError, Unit] =
+  private[jsonl] def validateMetadataForEncode(
+      metadata: EventMetadata
+  ): Either[JsonlFormatError, Unit] =
     for
       _ <- metadata.correlationId match
         case Maybe.Present(cid) => checkScalarText(cid.value, "metadata.correlation_id")
