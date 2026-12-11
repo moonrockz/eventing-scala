@@ -597,6 +597,10 @@ object JsonlStore:
             yield ()
           }
         yield new JsonlStore[FS](fs, config, paths, indexRef, closedRef)
+
+  /** Opens or initializes a JSONL store on the host OS filesystem (`OsFileSystem`). */
+  def openOs(config: JsonlConfig): JsonlStore[OsFileSystem] < (Async & Abort[JsonlOpenError]) =
+    OsFileSystem.init.map(fs => open(fs, config))
 end JsonlStore
 
 /** `EventStore` implementation backed by a `JsonlStore`. */
