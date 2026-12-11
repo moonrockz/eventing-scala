@@ -5,6 +5,7 @@ import kyo.Abort
 import kyo.Async
 import kyo.AtomicRef
 import kyo.Chunk
+import kyo.Kyo
 import kyo.Maybe
 import kyo.Result
 import kyo.Structure
@@ -39,11 +40,20 @@ object ConformanceChecks:
 
   private final case class BalanceView(balance: Int, eventCount: Int)
 
-  private val openedType = mustEventType("account.opened.v1")
-  private val depositedV1Type = mustEventType("account.deposited.v1")
-  private val depositedV2Type = mustEventType("account.deposited.v2")
-  private val withdrawnType = mustEventType("account.withdrawn.v1")
-  private val closedType = mustEventType("account.closed.v1")
+  private final case class BankDomain(
+      openedType: EventType,
+      depositedV1Type: EventType,
+      depositedV2Type: EventType,
+      withdrawnType: EventType,
+      closedType: EventType,
+      schemaV2: SchemaVersion,
+      eventCodec: EventCodec[BankEvent],
+      upcaster: Upcaster,
+      stateCodecV1: SnapshotCodec[BankState],
+      stateCodecV2: SnapshotCodec[BankState],
+      viewCodecV1: SnapshotCodec[BalanceView],
+      viewCodecV2: SnapshotCodec[BalanceView]
+  )
 
   private val bankDecider: Decider[BankCommand, BankState, BankEvent, BankRejection] =
     Decider(
@@ -94,220 +104,272 @@ object ConformanceChecks:
           case BankEvent.Closed            => BalanceView(view.balance, view.eventCount + 1)
     )
 
-  private given EventCodec[BankEvent] = EventCodec.instance(
-    encode = {
-      case BankEvent.Opened(amt) =>
-        Right(
-          EncodedEvent(
-            openedType,
-            payload = Payload.Json(
-              Structure.Value.Record(Chunk("amount" -> Structure.Value.Integer(amt.toLong)))
-            )
-          )
-        )
-      case BankEvent.Deposited(amt, currency) =>
-        Right(
-          EncodedEvent(
-            depositedV2Type,
-            schemaVersion = mustSchemaVersion(2),
-            payload = Payload.Json(
-              Structure.Value.Record(
-                Chunk(
-                  "amount" -> Structure.Value.Integer(amt.toLong),
-                  "currency" -> Structure.Value.Str(currency)
+  private def parseOrFail[A, E](either: Either[E, A]): A < Abort[EventStoreError] =
+    either match
+      case Right(value) => value
+      case Left(err)    =>
+        Abort.fail(EventStoreError.StorageError(s"conformance fixture construction failed: $err"))
+
+  private def liftCodec[A](either: Either[CodecError, A]): A < Abort[EventStoreError] =
+    either match
+      case Right(value) => value
+      case Left(err)    => Abort.fail(EventStoreError.CodecError(err))
+
+  private def parseStreamId(raw: String): StreamId < Abort[EventStoreError] =
+    parseOrFail(StreamId.parse(raw))
+
+  private def parseStreamType(raw: String): StreamType < Abort[EventStoreError] =
+    parseOrFail(StreamType.parse(raw))
+
+  private def parseEventId(raw: String): EventId < Abort[EventStoreError] =
+    parseOrFail(EventId.parse(raw))
+
+  private def parseEventType(raw: String): EventType < Abort[EventStoreError] =
+    parseOrFail(EventType.parse(raw))
+
+  private def parseProjection(raw: String): ProjectionName < Abort[EventStoreError] =
+    parseOrFail(ProjectionName.parse(raw))
+
+  private def parseContentType(raw: String): ContentType < Abort[EventStoreError] =
+    parseOrFail(ContentType.parse(raw))
+
+  private def parseCorrelationId(raw: String): CorrelationId < Abort[EventStoreError] =
+    parseOrFail(CorrelationId.parse(raw))
+
+  private def parseCausationId(raw: String): CausationId < Abort[EventStoreError] =
+    parseOrFail(CausationId.parse(raw))
+
+  private def parseStreamVersion(raw: Long): StreamVersion < Abort[EventStoreError] =
+    parseOrFail(StreamVersion.parse(raw))
+
+  private def parseGlobalPosition(raw: Long): GlobalPosition < Abort[EventStoreError] =
+    parseOrFail(GlobalPosition.parse(raw))
+
+  private def parseBatchSize(raw: Int): BatchSize < Abort[EventStoreError] =
+    parseOrFail(BatchSize.parse(raw))
+
+  private def initBankDomain: BankDomain < Abort[EventStoreError] =
+    for
+      openedType <- parseEventType("account.opened.v1")
+      depositedV1Type <- parseEventType("account.deposited.v1")
+      depositedV2Type <- parseEventType("account.deposited.v2")
+      withdrawnType <- parseEventType("account.withdrawn.v1")
+      closedType <- parseEventType("account.closed.v1")
+      schemaV2 <- parseOrFail(SchemaVersion.first.next)
+    yield
+      val eventCodec: EventCodec[BankEvent] = EventCodec.instance(
+        encode = {
+          case BankEvent.Opened(amt) =>
+            Right(
+              EncodedEvent(
+                openedType,
+                payload = Payload.Json(
+                  Structure.Value.Record(Chunk("amount" -> Structure.Value.Integer(amt.toLong)))
                 )
               )
             )
-          )
-        )
-      case BankEvent.Withdrawn(amt) =>
-        Right(
-          EncodedEvent(
-            withdrawnType,
-            payload = Payload.Json(
-              Structure.Value.Record(Chunk("amount" -> Structure.Value.Integer(amt.toLong)))
-            )
-          )
-        )
-      case BankEvent.Closed =>
-        Right(EncodedEvent(closedType, payload = Payload.Json(Structure.Value.Record(Chunk.empty))))
-    },
-    decode = (et, payload) =>
-      (et, payload) match
-        case (t, Payload.Json(Structure.Value.Record(fields))) if t == openedType =>
-          fields
-            .collectFirst { case ("amount", Structure.Value.Integer(v)) =>
-              BankEvent.Opened(v.toInt)
-            }
-            .toRight(CodecError.MalformedPayload(t, "missing amount"))
-        case (t, Payload.Json(Structure.Value.Record(fields))) if t == depositedV2Type =>
-          val amtOpt = fields.collectFirst { case ("amount", Structure.Value.Integer(v)) =>
-            v.toInt
-          }
-          val curOpt = fields.collectFirst { case ("currency", Structure.Value.Str(c)) => c }
-          (amtOpt, curOpt) match
-            case (Some(a), Some(c)) => Right(BankEvent.Deposited(a, c))
-            case _ => Left(CodecError.MalformedPayload(t, "missing deposit fields"))
-        case (t, Payload.Json(Structure.Value.Record(fields))) if t == withdrawnType =>
-          fields
-            .collectFirst { case ("amount", Structure.Value.Integer(v)) =>
-              BankEvent.Withdrawn(v.toInt)
-            }
-            .toRight(CodecError.MalformedPayload(t, "missing amount"))
-        case (t, Payload.Json(_)) if t == closedType =>
-          Right(BankEvent.Closed)
-        case (t, _) =>
-          Left(CodecError.UnknownEventType(t))
-  )
-
-  private val depositV1ToV2Upcaster: Upcaster =
-    Upcaster.forEventType(
-      depositedV1Type,
-      payload =>
-        payload match
-          case Payload.Json(Structure.Value.Record(fields)) =>
-            fields
-              .collectFirst { case ("amount", Structure.Value.Integer(v)) =>
-                (
+          case BankEvent.Deposited(amt, currency) =>
+            SchemaVersion.first.next.left
+              .map(err => CodecError.EncodeFailed(err.toString))
+              .map { v2 =>
+                EncodedEvent(
                   depositedV2Type,
-                  Payload.Json(
+                  schemaVersion = v2,
+                  payload = Payload.Json(
                     Structure.Value.Record(
                       Chunk(
-                        "amount" -> Structure.Value.Integer(v),
-                        "currency" -> Structure.Value.Str("USD")
+                        "amount" -> Structure.Value.Integer(amt.toLong),
+                        "currency" -> Structure.Value.Str(currency)
                       )
                     )
                   )
                 )
               }
-              .toRight(CodecError.UpcastFailed(depositedV1Type, "missing v1 amount"))
-          case _ =>
-            Left(CodecError.UpcastFailed(depositedV1Type, "expected JSON record"))
-    )
+          case BankEvent.Withdrawn(amt) =>
+            Right(
+              EncodedEvent(
+                withdrawnType,
+                payload = Payload.Json(
+                  Structure.Value.Record(Chunk("amount" -> Structure.Value.Integer(amt.toLong)))
+                )
+              )
+            )
+          case BankEvent.Closed =>
+            Right(
+              EncodedEvent(closedType, payload = Payload.Json(Structure.Value.Record(Chunk.empty)))
+            )
+        },
+        decode = (et, payload) =>
+          (et, payload) match
+            case (t, Payload.Json(Structure.Value.Record(fields))) if t == openedType =>
+              fields
+                .collectFirst { case ("amount", Structure.Value.Integer(v)) =>
+                  BankEvent.Opened(v.toInt)
+                }
+                .toRight(CodecError.MalformedPayload(t, "missing amount"))
+            case (t, Payload.Json(Structure.Value.Record(fields))) if t == depositedV2Type =>
+              val amtOpt = fields.collectFirst { case ("amount", Structure.Value.Integer(v)) =>
+                v.toInt
+              }
+              val curOpt = fields.collectFirst { case ("currency", Structure.Value.Str(c)) => c }
+              (amtOpt, curOpt) match
+                case (Some(a), Some(c)) => Right(BankEvent.Deposited(a, c))
+                case _ => Left(CodecError.MalformedPayload(t, "missing deposit fields"))
+            case (t, Payload.Json(Structure.Value.Record(fields))) if t == withdrawnType =>
+              fields
+                .collectFirst { case ("amount", Structure.Value.Integer(v)) =>
+                  BankEvent.Withdrawn(v.toInt)
+                }
+                .toRight(CodecError.MalformedPayload(t, "missing amount"))
+            case (t, Payload.Json(_)) if t == closedType =>
+              Right(BankEvent.Closed)
+            case (t, _) =>
+              Left(CodecError.UnknownEventType(t))
+      )
 
-  private def bankStateSnapshotCodec(schemaVer: SchemaVersion): SnapshotCodec[BankState] =
-    SnapshotCodec.instance[BankState](schemaVersion = schemaVer)(
-      encode = {
-        case BankState.Empty =>
-          Right(Payload.Json(Structure.Value.Record(Chunk("kind" -> Structure.Value.Str("empty")))))
-        case BankState.Open(b) =>
-          Right(
-            Payload.Json(
-              Structure.Value.Record(
-                Chunk(
-                  "kind" -> Structure.Value.Str("open"),
-                  "balance" -> Structure.Value.Integer(b.toLong)
-                )
-              )
-            )
-          )
-        case BankState.Closed(b) =>
-          Right(
-            Payload.Json(
-              Structure.Value.Record(
-                Chunk(
-                  "kind" -> Structure.Value.Str("closed"),
-                  "balance" -> Structure.Value.Integer(b.toLong)
-                )
-              )
-            )
-          )
-      },
-      decode = {
-        case Payload.Json(Structure.Value.Record(fields)) =>
-          fields.collectFirst { case ("kind", Structure.Value.Str(k)) => k } match
-            case Some("empty") => Right(BankState.Empty)
-            case Some("open")  =>
+      val upcaster: Upcaster = Upcaster.forEventType(
+        depositedV1Type,
+        payload =>
+          payload match
+            case Payload.Json(Structure.Value.Record(fields)) =>
               fields
-                .collectFirst { case ("balance", Structure.Value.Integer(b)) =>
-                  BankState.Open(b.toInt)
+                .collectFirst { case ("amount", Structure.Value.Integer(v)) =>
+                  (
+                    depositedV2Type,
+                    Payload.Json(
+                      Structure.Value.Record(
+                        Chunk(
+                          "amount" -> Structure.Value.Integer(v),
+                          "currency" -> Structure.Value.Str("USD")
+                        )
+                      )
+                    )
+                  )
                 }
-                .toRight(CodecError.MalformedPayload(openedType, "missing open balance"))
-            case Some("closed") =>
-              fields
-                .collectFirst { case ("balance", Structure.Value.Integer(b)) =>
-                  BankState.Closed(b.toInt)
-                }
-                .toRight(CodecError.MalformedPayload(openedType, "missing closed balance"))
+                .toRight(CodecError.UpcastFailed(depositedV1Type, "missing v1 amount"))
             case _ =>
-              Left(CodecError.MalformedPayload(openedType, "unknown snapshot kind"))
-        case _ =>
-          Left(CodecError.MalformedPayload(openedType, "expected JSON record"))
-      }
-    )
+              Left(CodecError.UpcastFailed(depositedV1Type, "expected JSON record"))
+      )
 
-  private def balanceViewSnapshotCodec(schemaVer: SchemaVersion): SnapshotCodec[BalanceView] =
-    SnapshotCodec.instance[BalanceView](schemaVersion = schemaVer)(
-      encode = v =>
-        Right(
-          Payload.Json(
-            Structure.Value.Record(
-              Chunk(
-                "balance" -> Structure.Value.Integer(v.balance.toLong),
-                "eventCount" -> Structure.Value.Integer(v.eventCount.toLong)
+      def makeStateCodec(schemaVer: SchemaVersion): SnapshotCodec[BankState] =
+        SnapshotCodec.instance[BankState](schemaVersion = schemaVer)(
+          encode = {
+            case BankState.Empty =>
+              Right(
+                Payload.Json(Structure.Value.Record(Chunk("kind" -> Structure.Value.Str("empty"))))
               )
-            )
-          )
-        ),
-      decode = {
-        case Payload.Json(Structure.Value.Record(fields)) =>
-          val bOpt = fields.collectFirst { case ("balance", Structure.Value.Integer(b)) => b.toInt }
-          val cOpt = fields.collectFirst { case ("eventCount", Structure.Value.Integer(c)) =>
-            c.toInt
+            case BankState.Open(b) =>
+              Right(
+                Payload.Json(
+                  Structure.Value.Record(
+                    Chunk(
+                      "kind" -> Structure.Value.Str("open"),
+                      "balance" -> Structure.Value.Integer(b.toLong)
+                    )
+                  )
+                )
+              )
+            case BankState.Closed(b) =>
+              Right(
+                Payload.Json(
+                  Structure.Value.Record(
+                    Chunk(
+                      "kind" -> Structure.Value.Str("closed"),
+                      "balance" -> Structure.Value.Integer(b.toLong)
+                    )
+                  )
+                )
+              )
+          },
+          decode = {
+            case Payload.Json(Structure.Value.Record(fields)) =>
+              fields.collectFirst { case ("kind", Structure.Value.Str(k)) => k } match
+                case Some("empty") => Right(BankState.Empty)
+                case Some("open")  =>
+                  fields
+                    .collectFirst { case ("balance", Structure.Value.Integer(b)) =>
+                      BankState.Open(b.toInt)
+                    }
+                    .toRight(CodecError.MalformedPayload(openedType, "missing open balance"))
+                case Some("closed") =>
+                  fields
+                    .collectFirst { case ("balance", Structure.Value.Integer(b)) =>
+                      BankState.Closed(b.toInt)
+                    }
+                    .toRight(CodecError.MalformedPayload(openedType, "missing closed balance"))
+                case _ =>
+                  Left(CodecError.MalformedPayload(openedType, "unknown snapshot kind"))
+            case _ =>
+              Left(CodecError.MalformedPayload(openedType, "expected JSON record"))
           }
-          (bOpt, cOpt) match
-            case (Some(b), Some(c)) => Right(BalanceView(b, c))
-            case _ => Left(CodecError.MalformedPayload(openedType, "missing view fields"))
-        case _ =>
-          Left(CodecError.MalformedPayload(openedType, "expected JSON record"))
-      }
-    )
+        )
 
-  private def mustStreamId(raw: String): StreamId =
-    StreamId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+      def makeViewCodec(schemaVer: SchemaVersion): SnapshotCodec[BalanceView] =
+        SnapshotCodec.instance[BalanceView](schemaVersion = schemaVer)(
+          encode = v =>
+            Right(
+              Payload.Json(
+                Structure.Value.Record(
+                  Chunk(
+                    "balance" -> Structure.Value.Integer(v.balance.toLong),
+                    "eventCount" -> Structure.Value.Integer(v.eventCount.toLong)
+                  )
+                )
+              )
+            ),
+          decode = {
+            case Payload.Json(Structure.Value.Record(fields)) =>
+              val bOpt =
+                fields.collectFirst { case ("balance", Structure.Value.Integer(b)) => b.toInt }
+              val cOpt =
+                fields.collectFirst { case ("eventCount", Structure.Value.Integer(c)) => c.toInt }
+              (bOpt, cOpt) match
+                case (Some(b), Some(c)) => Right(BalanceView(b, c))
+                case _ => Left(CodecError.MalformedPayload(openedType, "missing view fields"))
+            case _ =>
+              Left(CodecError.MalformedPayload(openedType, "expected JSON record"))
+          }
+        )
 
-  private def mustStreamType(raw: String): StreamType =
-    StreamType.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+      BankDomain(
+        openedType = openedType,
+        depositedV1Type = depositedV1Type,
+        depositedV2Type = depositedV2Type,
+        withdrawnType = withdrawnType,
+        closedType = closedType,
+        schemaV2 = schemaV2,
+        eventCodec = eventCodec,
+        upcaster = upcaster,
+        stateCodecV1 = makeStateCodec(SchemaVersion.first),
+        stateCodecV2 = makeStateCodec(schemaV2),
+        viewCodecV1 = makeViewCodec(SchemaVersion.first),
+        viewCodecV2 = makeViewCodec(schemaV2)
+      )
 
-  private def mustEventId(raw: String): EventId =
-    EventId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
-
-  private def mustEventType(raw: String): EventType =
-    EventType.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
-
-  private def mustProjection(raw: String): ProjectionName =
-    ProjectionName.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
-
-  private def mustContentType(raw: String): ContentType =
-    ContentType.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
-
-  private def mustCorrelationId(raw: String): CorrelationId =
-    CorrelationId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
-
-  private def mustCausationId(raw: String): CausationId =
-    CausationId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
-
-  private def mustStreamVersion(raw: Long): StreamVersion =
-    StreamVersion.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
-
-  private def mustGlobalPosition(raw: Long): GlobalPosition =
-    GlobalPosition.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
-
-  private def mustSchemaVersion(raw: Int): SchemaVersion =
-    SchemaVersion.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
-
-  private def mustBatchSize(raw: Int): BatchSize =
-    BatchSize.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+  private def encodeBankEvent(
+      domain: BankDomain,
+      id: String,
+      evt: BankEvent
+  ): ProposedEvent < Abort[EventStoreError] =
+    for
+      eid <- parseEventId(id)
+      encoded <- liftCodec(domain.eventCodec.encode(evt))
+    yield encoded.toProposedEvent(eid)
 
   private def sampleJsonEvent(
       id: String,
       eventType: String = "sample.recorded.v1",
       n: Long = 1L,
+      schemaVersion: SchemaVersion = SchemaVersion.first,
       metadata: EventMetadata = EventMetadata.empty
-  ): ProposedEvent =
-    ProposedEvent(
-      eventId = mustEventId(id),
-      eventType = mustEventType(eventType),
+  ): ProposedEvent < Abort[EventStoreError] =
+    for
+      eid <- parseEventId(id)
+      et <- parseEventType(eventType)
+    yield ProposedEvent(
+      eventId = eid,
+      eventType = et,
+      schemaVersion = schemaVersion,
       payload = Payload.Json(
         Structure.Value.Record(Chunk("seq" -> Structure.Value.Integer(n)))
       ),
@@ -327,12 +389,17 @@ object ConformanceChecks:
   )(using ca: ConformanceAssert): Unit < (Async & Abort[EventStoreError]) =
     ConformanceHarness.withFixture(harness) { fixture =>
       val store = fixture.eventStore
-      val sid = mustStreamId("conf-occ-1")
-      val accType = mustStreamType("account")
-      val ordType = mustStreamType("order")
-      val untypedSid = mustStreamId("conf-occ-untyped")
 
       for
+        sid <- parseStreamId("conf-occ-1")
+        accType <- parseStreamType("account")
+        ordType <- parseStreamType("order")
+        untypedSid <- parseStreamId("conf-occ-untyped")
+        v2 <- parseStreamVersion(2L)
+        v3 <- parseStreamVersion(3L)
+        v4 <- parseStreamVersion(4L)
+        v5 <- parseStreamVersion(5L)
+
         v0 <- store.streamVersion(sid)
         _ = ca.check(v0 == Maybe.empty, s"absent stream must have empty version, got $v0")
         r0 <- store.readStream(sid)
@@ -365,8 +432,9 @@ object ConformanceChecks:
           ),
           s"empty Exact(1) on absent stream must conflict, got $emptyExactRes"
         )
+        absentEvt <- sampleJsonEvent("occ-absent")
         existsAbsentRes <- Abort.run[EventStoreError](
-          store.append(sid, ExpectedVersion.StreamExists, Chunk(sampleJsonEvent("occ-absent")))
+          store.append(sid, ExpectedVersion.StreamExists, Chunk(absentEvt))
         )
         _ = ca.check(
           existsAbsentRes == Result.Failure(
@@ -376,78 +444,73 @@ object ConformanceChecks:
         )
 
         // NoStream appends 2 events atomically -> version 2
+        e1 <- sampleJsonEvent("occ-1", n = 1L)
+        e2 <- sampleJsonEvent("occ-2", n = 2L)
         res1 <- store.append(
           sid,
           ExpectedVersion.NoStream,
-          Chunk(sampleJsonEvent("occ-1", n = 1L), sampleJsonEvent("occ-2", n = 2L)),
+          Chunk(e1, e2),
           Maybe.Present(accType)
         )
         _ = ca.check(
-          res1.nextExpectedVersion == Maybe.Present(mustStreamVersion(2L)) &&
-            res1.recordedEvents
-              .map(_.streamVersion) == Chunk(StreamVersion.first, mustStreamVersion(2L)),
+          res1.nextExpectedVersion == Maybe.Present(v2) &&
+            res1.recordedEvents.map(_.streamVersion) == Chunk(StreamVersion.first, v2),
           s"NoStream batch must assign versions 1..2, got $res1"
         )
 
+        // Empty Exact(2) append on existing stream succeeds without advancing version or position
+        emptyExisting <- store.append(sid, ExpectedVersion.Exact(v2), Chunk.empty)
+        _ = ca.check(
+          emptyExisting.nextExpectedVersion == Maybe.Present(v2) &&
+            emptyExisting.lastGlobalPosition == res1.lastGlobalPosition &&
+            emptyExisting.recordedEvents.isEmpty,
+          s"empty Exact(2) on existing stream must return existing tip coordinates, got $emptyExisting"
+        )
+
         // Second NoStream with new IDs conflicts without writing
+        dupNoStreamEvt <- sampleJsonEvent("occ-dup-no-stream")
         noStreamConflict <- Abort.run[EventStoreError](
-          store.append(sid, ExpectedVersion.NoStream, Chunk(sampleJsonEvent("occ-dup-no-stream")))
+          store.append(sid, ExpectedVersion.NoStream, Chunk(dupNoStreamEvt))
         )
         _ = ca.check(
           noStreamConflict == Result.Failure(
-            EventStoreError.ConcurrencyConflict(
-              sid,
-              ExpectedVersion.NoStream,
-              Maybe.Present(mustStreamVersion(2L))
-            )
+            EventStoreError.ConcurrencyConflict(sid, ExpectedVersion.NoStream, Maybe.Present(v2))
           ),
           s"second NoStream must conflict, got $noStreamConflict"
         )
 
         // Exact(1) mismatch rejects 2-event batch atomically
+        bad1 <- sampleJsonEvent("occ-bad-1")
+        bad2 <- sampleJsonEvent("occ-bad-2")
         exactMismatch <- Abort.run[EventStoreError](
-          store.append(
-            sid,
-            ExpectedVersion.Exact(StreamVersion.first),
-            Chunk(sampleJsonEvent("occ-bad-1"), sampleJsonEvent("occ-bad-2"))
-          )
+          store.append(sid, ExpectedVersion.Exact(StreamVersion.first), Chunk(bad1, bad2))
         )
         _ = ca.check(
           exactMismatch == Result.Failure(
             EventStoreError.ConcurrencyConflict(
               sid,
               ExpectedVersion.Exact(StreamVersion.first),
-              Maybe.Present(mustStreamVersion(2L))
+              Maybe.Present(v2)
             )
           ),
           s"Exact(1) mismatch must conflict, got $exactMismatch"
         )
         vStill2 <- store.streamVersion(sid)
-        _ = ca.check(
-          vStill2 == Maybe.Present(mustStreamVersion(2L)),
-          s"stream must remain at v2, got $vStill2"
-        )
+        _ = ca.check(vStill2 == Maybe.Present(v2), s"stream must remain at v2, got $vStill2")
 
         // Exact(2) without streamType preserves existing StreamType
-        res2 <- store.append(
-          sid,
-          ExpectedVersion.Exact(mustStreamVersion(2L)),
-          Chunk(sampleJsonEvent("occ-3", n = 3L))
-        )
+        e3 <- sampleJsonEvent("occ-3", n = 3L)
+        res2 <- store.append(sid, ExpectedVersion.Exact(v2), Chunk(e3))
         _ = ca.check(
-          res2.nextExpectedVersion == Maybe.Present(mustStreamVersion(3L)) &&
+          res2.nextExpectedVersion == Maybe.Present(v3) &&
             res2.recordedEvents.headOption.map(_.streamType).contains(Maybe.Present(accType)),
           s"omitting streamType must preserve existing StreamType, got $res2"
         )
 
         // Mismatched StreamType fails with InvalidStream
+        wrongTypeEvt <- sampleJsonEvent("occ-wrong-type")
         wrongTypeRes <- Abort.run[EventStoreError](
-          store.append(
-            sid,
-            ExpectedVersion.Exact(mustStreamVersion(3L)),
-            Chunk(sampleJsonEvent("occ-wrong-type")),
-            Maybe.Present(ordType)
-          )
+          store.append(sid, ExpectedVersion.Exact(v3), Chunk(wrongTypeEvt), Maybe.Present(ordType))
         )
         _ = ca.check(
           wrongTypeRes match
@@ -457,30 +520,34 @@ object ConformanceChecks:
         )
 
         // StreamExists and Any succeed on existing stream
+        e4 <- sampleJsonEvent("occ-4", n = 4L)
         res3 <- store.append(
           sid,
           ExpectedVersion.StreamExists,
-          Chunk(sampleJsonEvent("occ-4", n = 4L)),
+          Chunk(e4),
           Maybe.Present(accType)
         )
         _ = ca.check(
-          res3.nextExpectedVersion == Maybe.Present(mustStreamVersion(4L)),
+          res3.nextExpectedVersion == Maybe.Present(v4),
           s"StreamExists failed: $res3"
         )
 
-        res4 <- store.append(sid, ExpectedVersion.Any, Chunk(sampleJsonEvent("occ-5", n = 5L)))
+        e5 <- sampleJsonEvent("occ-5", n = 5L)
+        res4 <- store.append(sid, ExpectedVersion.Any, Chunk(e5))
         _ = ca.check(
-          res4.nextExpectedVersion == Maybe.Present(mustStreamVersion(5L)),
+          res4.nextExpectedVersion == Maybe.Present(v5),
           s"Any failed: $res4"
         )
 
         // Untyped stream rejects later StreamType
-        _ <- store.append(untypedSid, ExpectedVersion.Any, Chunk(sampleJsonEvent("occ-u1")))
+        u1 <- sampleJsonEvent("occ-u1")
+        u2 <- sampleJsonEvent("occ-u2")
+        _ <- store.append(untypedSid, ExpectedVersion.Any, Chunk(u1))
         untypedWrong <- Abort.run[EventStoreError](
           store.append(
             untypedSid,
             ExpectedVersion.Exact(StreamVersion.first),
-            Chunk(sampleJsonEvent("occ-u2")),
+            Chunk(u2),
             Maybe.Present(accType)
           )
         )
@@ -494,8 +561,8 @@ object ConformanceChecks:
     }
 
   /** Conformance check 2: Contiguous stream ordering, `Forward` and `Backward` pagination,
-    * deterministic `EventClock` timestamping, and lossless JSON/Binary payload and `EventMetadata`
-    * round-trips.
+    * deterministic `EventClock` timestamping, non-default `SchemaVersion` round-trip, and lossless
+    * JSON/Binary payload and `EventMetadata` round-trips.
     */
   def checkStreamOrderingAndPagination[
       ES <: EventStore,
@@ -507,81 +574,59 @@ object ConformanceChecks:
     ConformanceHarness.withFixture(harness) { fixture =>
       val store = fixture.eventStore
       val clock = fixture.clock
-      val sid = mustStreamId("conf-order-1")
-      val meta = EventMetadata.empty
-        .withCorrelationId(Maybe.Present(mustCorrelationId("corr-1")))
-        .withCausationId(Maybe.Present(mustCausationId("cause-1")))
-        .withCustom("tenant", "acme")
-        .withCustom("region", "us")
 
-      val richJson = Payload.Json(
-        Structure.Value.Record(
-          Chunk(
-            "name" -> Structure.Value.Str("Ada"),
-            "exactInt" -> Structure.Value.Integer(9007199254740993L),
-            "decimal" -> Structure.Value.Decimal(1.5),
-            "big" -> Structure.Value.BigNum(BigDecimal("123456789012345678901234567890")),
-            "flag" -> Structure.Value.Bool(true),
-            "empty" -> Structure.Value.Null,
-            "items" -> Structure.Value.Sequence(
-              Chunk(Structure.Value.Str("a"), Structure.Value.Integer(2L))
+      for
+        sid <- parseStreamId("conf-order-1")
+        corrId <- parseCorrelationId("corr-1")
+        causeId <- parseCausationId("cause-1")
+        octetStream <- parseContentType("application/octet-stream")
+        schemaV2 <- parseOrFail(SchemaVersion.first.next)
+        bs2 <- parseBatchSize(2)
+        v2 <- parseStreamVersion(2L)
+        v3 <- parseStreamVersion(3L)
+        v5 <- parseStreamVersion(5L)
+        v99 <- parseStreamVersion(99L)
+        ord1Id <- parseEventId("ord-1")
+        ord2Id <- parseEventId("ord-2")
+        ord1Type <- parseEventType("ord.json.v1")
+        ord2Type <- parseEventType("ord.bin.v2")
+        e3 <- sampleJsonEvent("ord-3", n = 3L)
+        e4 <- sampleJsonEvent("ord-4", n = 4L)
+        e5 <- sampleJsonEvent("ord-5", n = 5L)
+
+        meta = EventMetadata.empty
+          .withCorrelationId(Maybe.Present(corrId))
+          .withCausationId(Maybe.Present(causeId))
+          .withCustom("tenant", "acme")
+          .withCustom("region", "us")
+
+        richJson = Payload.Json(
+          Structure.Value.Record(
+            Chunk(
+              "name" -> Structure.Value.Str("Ada"),
+              "exactInt" -> Structure.Value.Integer(9007199254740993L),
+              "decimal" -> Structure.Value.Decimal(1.5),
+              "big" -> Structure.Value.BigNum(BigDecimal("123456789012345678901234567890")),
+              "flag" -> Structure.Value.Bool(true),
+              "empty" -> Structure.Value.Null,
+              "items" -> Structure.Value.Sequence(
+                Chunk(Structure.Value.Str("a"), Structure.Value.Integer(2L))
+              )
             )
           )
         )
-      )
-      val binPayload = Payload.Binary(
-        bytes = Chunk[Byte](0, 1, 127, -128, -1),
-        contentType = mustContentType("application/octet-stream")
-      )
+        binPayload = Payload.Binary(
+          bytes = Chunk[Byte](0, 1, 127, -128, -1),
+          contentType = octetStream
+        )
 
-      def readForwardPages(
-          cursor: Maybe[StreamVersion],
-          acc: Chunk[StoredEvent[Payload]]
-      ): Chunk[StoredEvent[Payload]] < (Async & Abort[EventStoreError]) =
-        val opts = ReadStreamOptions.default
-          .withFromVersion(cursor)
-          .withBatchSize(Maybe.Present(mustBatchSize(2)))
-        store.readStream(sid, opts).flatMap { page =>
-          if page.isEmpty then acc
-          else
-            val nextAcc = acc ++ page
-            if page.size < 2 then nextAcc
-            else
-              page.lastOption.map(_.streamVersion.next) match
-                case Some(Right(nextVer)) => readForwardPages(Maybe.Present(nextVer), nextAcc)
-                case _                    => nextAcc
-        }
-
-      def readBackwardPages(
-          cursor: Maybe[StreamVersion],
-          acc: Chunk[StoredEvent[Payload]]
-      ): Chunk[StoredEvent[Payload]] < (Async & Abort[EventStoreError]) =
-        val opts = ReadStreamOptions.default
-          .withDirection(ReadDirection.Backward)
-          .withFromVersion(cursor)
-          .withBatchSize(Maybe.Present(mustBatchSize(2)))
-        store.readStream(sid, opts).flatMap { page =>
-          if page.isEmpty then acc
-          else
-            val nextAcc = acc ++ page
-            val oldest = page.lastOption.map(_.streamVersion.toLong).getOrElse(1L)
-            if page.size < 2 || oldest <= 1L then nextAcc
-            else readBackwardPages(Maybe.Present(mustStreamVersion(oldest - 1L)), nextAcc)
-        }
-
-      for
         t0 <- clock.now
-        _ <- store.append(
+        batch1 <- store.append(
           sid,
           ExpectedVersion.NoStream,
           Chunk(
-            ProposedEvent(
-              mustEventId("ord-1"),
-              mustEventType("ord.json.v1"),
-              payload = richJson,
-              metadata = meta
-            ),
-            ProposedEvent(mustEventId("ord-2"), mustEventType("ord.bin.v1"), payload = binPayload)
+            ProposedEvent(ord1Id, ord1Type, payload = richJson, metadata = meta),
+            ProposedEvent(ord2Id, ord2Type, schemaVersion = schemaV2, payload = binPayload)
           )
         )
         t1 <- Abort
@@ -592,24 +637,51 @@ object ConformanceChecks:
               Abort.fail(EventStoreError.StorageError(s"clock advance failed: $err"))
             case Result.Panic(cause) => Abort.panic(cause)
           }
-        _ <- store.append(
+        batch2 <- store.append(
           sid,
-          ExpectedVersion.Exact(mustStreamVersion(2L)),
-          Chunk(
-            sampleJsonEvent("ord-3", n = 3L),
-            sampleJsonEvent("ord-4", n = 4L),
-            sampleJsonEvent("ord-5", n = 5L)
-          )
+          ExpectedVersion.Exact(v2),
+          Chunk(e3, e4, e5)
         )
+
         fullForward <- store.readStream(sid)
-        pagedForward <- readForwardPages(Maybe.empty, Chunk.empty)
+        forwardPages <-
+          def loop(
+              fromVer: Maybe[StreamVersion],
+              pages: Chunk[Chunk[StoredEvent[Payload]]],
+              stepsRemaining: Int
+          ): Chunk[Chunk[StoredEvent[Payload]]] < (Async & Abort[EventStoreError]) =
+            if stepsRemaining <= 0 then
+              Abort.fail(EventStoreError.StorageError("forward pagination failed to terminate"))
+            else
+              val opts = ReadStreamOptions.default
+                .withFromVersion(fromVer)
+                .withBatchSize(Maybe.Present(bs2))
+              store.readStream(sid, opts).flatMap { page =>
+                if page.isEmpty then pages
+                else
+                  ca.check(page.size <= 2, s"forward page exceeded batchSize 2: ${page.size}")
+                  val nextPages = pages.append(page)
+                  if page.size < 2 then nextPages
+                  else
+                    page.lastOption.map(_.streamVersion.next) match
+                      case Some(Right(nextVer)) =>
+                        fromVer.foreach { prev =>
+                          ca.check(
+                            nextVer.toLong > prev.toLong,
+                            s"forward pagination must advance strictly past $prev, got $nextVer"
+                          )
+                        }
+                        loop(Maybe.Present(nextVer), nextPages, stepsRemaining - 1)
+                      case _ => nextPages
+              }
+          loop(Maybe.empty, Chunk.empty, 10)
         fromV3 <- store.readStream(
           sid,
-          ReadStreamOptions.default.withFromVersion(Maybe.Present(mustStreamVersion(3L)))
+          ReadStreamOptions.default.withFromVersion(Maybe.Present(v3))
         )
         pastTip <- store.readStream(
           sid,
-          ReadStreamOptions.default.withFromVersion(Maybe.Present(mustStreamVersion(99L)))
+          ReadStreamOptions.default.withFromVersion(Maybe.Present(v99))
         )
         fullBackward <- store.readStream(
           sid,
@@ -619,20 +691,67 @@ object ConformanceChecks:
           sid,
           ReadStreamOptions.default
             .withDirection(ReadDirection.Backward)
-            .withFromVersion(Maybe.Present(mustStreamVersion(3L)))
+            .withFromVersion(Maybe.Present(v3))
         )
         backPastTip <- store.readStream(
           sid,
           ReadStreamOptions.default
             .withDirection(ReadDirection.Backward)
-            .withFromVersion(Maybe.Present(mustStreamVersion(99L)))
+            .withFromVersion(Maybe.Present(v99))
         )
-        pagedBackward <- readBackwardPages(Maybe.empty, Chunk.empty)
+        backwardPages <-
+          def loop(
+              fromVer: Maybe[StreamVersion],
+              pages: Chunk[Chunk[StoredEvent[Payload]]],
+              stepsRemaining: Int
+          ): Chunk[Chunk[StoredEvent[Payload]]] < (Async & Abort[EventStoreError]) =
+            if stepsRemaining <= 0 then
+              Abort.fail(EventStoreError.StorageError("backward pagination failed to terminate"))
+            else
+              val opts = ReadStreamOptions.default
+                .withDirection(ReadDirection.Backward)
+                .withFromVersion(fromVer)
+                .withBatchSize(Maybe.Present(bs2))
+              store.readStream(sid, opts).flatMap { page =>
+                if page.isEmpty then pages
+                else
+                  ca.check(page.size <= 2, s"backward page exceeded batchSize 2: ${page.size}")
+                  val nextPages = pages.append(page)
+                  val oldest = page.lastOption.map(_.streamVersion.toLong).getOrElse(1L)
+                  if page.size < 2 || oldest <= 1L then nextPages
+                  else
+                    parseStreamVersion(oldest - 1L).flatMap { prevVer =>
+                      fromVer.foreach { prev =>
+                        ca.check(
+                          prevVer.toLong < prev.toLong,
+                          s"backward pagination must move strictly below $prev, got $prevVer"
+                        )
+                      }
+                      loop(Maybe.Present(prevVer), nextPages, stepsRemaining - 1)
+                    }
+              }
+          loop(Maybe.empty, Chunk.empty, 10)
       yield
+        ca.check(
+          batch1.nextExpectedVersion == Maybe.Present(v2) && batch1.lastGlobalPosition.isDefined,
+          s"batch1 AppendResult coordinates invalid: $batch1"
+        )
+        ca.check(
+          batch2.nextExpectedVersion == Maybe.Present(v5) &&
+            batch1.lastGlobalPosition.fold(false)(p1 =>
+              batch2.lastGlobalPosition.fold(false)(p2 => p2.toLong > p1.toLong)
+            ),
+          s"batch2 AppendResult must advance version and global position: $batch2"
+        )
         ca.check(fullForward.size == 5, s"expected 5 events, got ${fullForward.size}")
         ca.check(
           fullForward.map(_.streamVersion.toLong) == Chunk(1L, 2L, 3L, 4L, 5L),
           s"expected versions 1..5, got ${fullForward.map(_.streamVersion.toLong)}"
+        )
+        val globalPositions = fullForward.map(_.globalPosition.toLong)
+        ca.check(
+          globalPositions.zip(globalPositions.drop(1)).forall { case (a, b) => a < b },
+          s"stream global positions must strictly increase: $globalPositions"
         )
         ca.check(
           fullForward.take(2).forall(_.recordedAt == t0),
@@ -655,7 +774,19 @@ object ConformanceChecks:
           "binary payload must round-trip losslessly"
         )
         ca.check(
-          pagedForward == fullForward,
+          fullForward.drop(1).headOption.map(_.schemaVersion).contains(schemaV2),
+          "non-default SchemaVersion(2) must round-trip losslessly"
+        )
+        ca.check(
+          forwardPages.map(_.map(_.streamVersion.toLong)) == Chunk(
+            Chunk(1L, 2L),
+            Chunk(3L, 4L),
+            Chunk(5L)
+          ),
+          s"forward page slices mismatch: ${forwardPages.map(_.map(_.streamVersion.toLong))}"
+        )
+        ca.check(
+          forwardPages.flattenChunk == fullForward,
           "forward pagination must match unbounded forward read"
         )
         ca.check(
@@ -673,15 +804,23 @@ object ConformanceChecks:
         )
         ca.check(backPastTip == fullBackward, "backward past tip must clamp to tip")
         ca.check(
-          pagedBackward == fullBackward,
+          backwardPages.map(_.map(_.streamVersion.toLong)) == Chunk(
+            Chunk(5L, 4L),
+            Chunk(3L, 2L),
+            Chunk(1L)
+          ),
+          s"backward page slices mismatch: ${backwardPages.map(_.map(_.streamVersion.toLong))}"
+        )
+        ca.check(
+          backwardPages.flattenChunk == fullBackward,
           "backward pagination must match unbounded backward read"
         )
     }
 
   /** Conformance check 3: Idempotent `EventId` append retry (at `NoStream` and `Exact(v)`, even
     * after later appends, strict prefix, and cross-batch slice) and atomic
-    * `EventStoreError.DuplicateEventId` rejection (including stale-version precedence and
-    * `Any`/`StreamExists` non-eligibility).
+    * `EventStoreError.DuplicateEventId` rejection (including stale-version precedence, tip reuse,
+    * mismatched sequence conflict, and `Any`/`StreamExists` non-eligibility).
     */
   def checkIdempotentRetryAndDuplicateIds[
       ES <: EventStore,
@@ -692,18 +831,24 @@ object ConformanceChecks:
   )(using ca: ConformanceAssert): Unit < (Async & Abort[EventStoreError]) =
     ConformanceHarness.withFixture(harness) { fixture =>
       val store = fixture.eventStore
-      val sid = mustStreamId("conf-idem-1")
-      val otherSid = mustStreamId("conf-idem-2")
-      val accType = mustStreamType("account")
-      val ordType = mustStreamType("order")
-
-      val e1 = sampleJsonEvent("idem-1", n = 1L)
-      val e2 = sampleJsonEvent("idem-2", n = 2L)
-      val e3 = sampleJsonEvent("idem-3", n = 3L)
-      val e4 = sampleJsonEvent("idem-4", n = 4L)
-      val e5 = sampleJsonEvent("idem-5", n = 5L)
 
       for
+        sid <- parseStreamId("conf-idem-1")
+        otherSid <- parseStreamId("conf-idem-2")
+        accType <- parseStreamType("account")
+        ordType <- parseStreamType("order")
+        v2 <- parseStreamVersion(2L)
+        v3 <- parseStreamVersion(3L)
+        v4 <- parseStreamVersion(4L)
+        v5 <- parseStreamVersion(5L)
+        e1 <- sampleJsonEvent("idem-1", n = 1L)
+        e2 <- sampleJsonEvent("idem-2", n = 2L)
+        e3 <- sampleJsonEvent("idem-3", n = 3L)
+        e4 <- sampleJsonEvent("idem-4", n = 4L)
+        e5 <- sampleJsonEvent("idem-5", n = 5L)
+        eDifferent <- sampleJsonEvent("idem-different", n = 99L)
+        eFresh <- sampleJsonEvent("idem-fresh")
+
         // Intra-batch duplicate rejected with DuplicateEventId even on absent stream
         dupBatchRes <- Abort.run[EventStoreError](
           store.append(sid, ExpectedVersion.NoStream, Chunk(e1, e1))
@@ -754,14 +899,25 @@ object ConformanceChecks:
         )
 
         // Commit [e3, e4] at Exact(2), then [e5] at Exact(4)
-        second <- store.append(sid, ExpectedVersion.Exact(mustStreamVersion(2L)), Chunk(e3, e4))
-        _ <- store.append(sid, ExpectedVersion.Exact(mustStreamVersion(4L)), Chunk(e5))
+        second <- store.append(sid, ExpectedVersion.Exact(v2), Chunk(e3, e4))
+        _ <- store.append(sid, ExpectedVersion.Exact(v4), Chunk(e5))
 
         // Retry [e3, e4] at Exact(2) AFTER e5 was appended still succeeds idempotently
-        retry2 <- store.append(sid, ExpectedVersion.Exact(mustStreamVersion(2L)), Chunk(e3, e4))
+        retry2 <- store.append(sid, ExpectedVersion.Exact(v2), Chunk(e3, e4))
         _ = ca.check(
           retry2 == second,
           s"idempotent retry after later appends must match original slice, got $retry2"
+        )
+
+        // Mismatched EventId sequence at stale Exact(2) yields ConcurrencyConflict
+        mismatchedSeq <- Abort.run[EventStoreError](
+          store.append(sid, ExpectedVersion.Exact(v2), Chunk(e3, eDifferent))
+        )
+        _ = ca.check(
+          mismatchedSeq == Result.Failure(
+            EventStoreError.ConcurrencyConflict(sid, ExpectedVersion.Exact(v2), Maybe.Present(v5))
+          ),
+          s"mismatched EventId sequence at stale version must conflict, got $mismatchedSeq"
         )
 
         // Slice spanning two separate commits ([e2, e3] at Exact(1)) returns stored slice 2..3
@@ -771,9 +927,18 @@ object ConformanceChecks:
           Chunk(e2, e3)
         )
         _ = ca.check(
-          crossBatchRetry.nextExpectedVersion == Maybe.Present(mustStreamVersion(3L)) &&
+          crossBatchRetry.nextExpectedVersion == Maybe.Present(v3) &&
             crossBatchRetry.recordedEvents.map(_.eventId) == Chunk(e2.eventId, e3.eventId),
           s"cross-batch positional retry must return stored slice [e2, e3], got $crossBatchRetry"
+        )
+
+        // Conflicting EventId reuse at current stream tip fails with DuplicateEventId
+        tipDup <- Abort.run[EventStoreError](
+          store.append(sid, ExpectedVersion.Exact(v5), Chunk(e2))
+        )
+        _ = ca.check(
+          tipDup == Result.Failure(EventStoreError.DuplicateEventId(sid, e2.eventId)),
+          s"reusing existing EventId at current stream tip must fail with DuplicateEventId, got $tipDup"
         )
 
         // Any and StreamExists are NOT eligible for idempotent retry -> DuplicateEventId
@@ -792,7 +957,7 @@ object ConformanceChecks:
 
         // Cross-stream reuse of e1 fails atomically with DuplicateEventId
         crossStreamDup <- Abort.run[EventStoreError](
-          store.append(otherSid, ExpectedVersion.NoStream, Chunk(sampleJsonEvent("idem-fresh"), e1))
+          store.append(otherSid, ExpectedVersion.NoStream, Chunk(eFresh, e1))
         )
         _ = ca.check(
           crossStreamDup == Result.Failure(EventStoreError.DuplicateEventId(otherSid, e1.eventId)),
@@ -812,8 +977,8 @@ object ConformanceChecks:
     }
 
   /** Conformance check 4: Global log `readAll` strictly increasing `GlobalPosition` order,
-    * exclusive `afterPosition` cursor pagination, and `StreamType` category filtering across
-    * interleaved typed and untyped streams.
+    * exclusive `afterPosition` GlobalPosition pagination, and `StreamType` category filtering
+    * across interleaved typed and untyped streams.
     */
   def checkReadAllOrderingAndFiltering[
       ES <: EventStore,
@@ -824,63 +989,69 @@ object ConformanceChecks:
   )(using ca: ConformanceAssert): Unit < (Async & Abort[EventStoreError]) =
     ConformanceHarness.withFixture(harness) { fixture =>
       val store = fixture.eventStore
-      val accType = mustStreamType("account")
-      val ordType = mustStreamType("order")
-      val sA = mustStreamId("all-acc-1")
-      val sB = mustStreamId("all-ord-1")
-      val sC = mustStreamId("all-untyped-1")
-
-      def paginateAll(
-          after: Maybe[GlobalPosition],
-          filter: Maybe[StreamType],
-          acc: Chunk[StoredEvent[Payload]]
-      ): Chunk[StoredEvent[Payload]] < (Async & Abort[EventStoreError]) =
-        val opts = ReadAllOptions.default
-          .withAfterPosition(after)
-          .withStreamType(filter)
-          .withBatchSize(Maybe.Present(mustBatchSize(2)))
-        store.readAll(opts).flatMap { page =>
-          if page.isEmpty then acc
-          else
-            val nextAcc = acc ++ page
-            if page.size < 2 then nextAcc
-            else
-              page.lastOption.map(_.globalPosition) match
-                case Some(pos) => paginateAll(Maybe.Present(pos), filter, nextAcc)
-                case None      => nextAcc
-        }
 
       for
-        _ <- store.append(
-          sA,
-          ExpectedVersion.NoStream,
-          Chunk(sampleJsonEvent("ga-1")),
-          Maybe.Present(accType)
-        )
-        _ <- store.append(
-          sB,
-          ExpectedVersion.NoStream,
-          Chunk(sampleJsonEvent("go-1")),
-          Maybe.Present(ordType)
-        )
-        _ <- store.append(sC, ExpectedVersion.NoStream, Chunk(sampleJsonEvent("gu-1")))
-        _ <- store.append(
-          sA,
-          ExpectedVersion.Exact(StreamVersion.first),
-          Chunk(sampleJsonEvent("ga-2"), sampleJsonEvent("ga-3"))
-        )
-        _ <- store.append(
-          sB,
-          ExpectedVersion.Exact(StreamVersion.first),
-          Chunk(sampleJsonEvent("go-2"))
-        )
+        accType <- parseStreamType("account")
+        ordType <- parseStreamType("order")
+        sA <- parseStreamId("all-acc-1")
+        sB <- parseStreamId("all-ord-1")
+        sC <- parseStreamId("all-untyped-1")
+        bs2 <- parseBatchSize(2)
+        ga1 <- sampleJsonEvent("ga-1")
+        go1 <- sampleJsonEvent("go-1")
+        gu1 <- sampleJsonEvent("gu-1")
+        ga2 <- sampleJsonEvent("ga-2")
+        ga3 <- sampleJsonEvent("ga-3")
+        go2 <- sampleJsonEvent("go-2")
+
+        emptyAll <- store.readAll()
+        _ = ca.check(emptyAll.isEmpty, s"empty store readAll must be empty, got $emptyAll")
+
+        _ <- store.append(sA, ExpectedVersion.NoStream, Chunk(ga1), Maybe.Present(accType))
+        _ <- store.append(sB, ExpectedVersion.NoStream, Chunk(go1), Maybe.Present(ordType))
+        _ <- store.append(sC, ExpectedVersion.NoStream, Chunk(gu1))
+        _ <- store.append(sA, ExpectedVersion.Exact(StreamVersion.first), Chunk(ga2, ga3))
+        _ <- store.append(sB, ExpectedVersion.Exact(StreamVersion.first), Chunk(go2))
+
         all <- store.readAll()
-        pagedAll <- paginateAll(Maybe.empty, Maybe.empty, Chunk.empty)
+        paginate = (filter: Maybe[StreamType]) =>
+          def loop(
+              afterPos: Maybe[GlobalPosition],
+              pages: Chunk[Chunk[StoredEvent[Payload]]],
+              stepsRemaining: Int
+          ): Chunk[Chunk[StoredEvent[Payload]]] < (Async & Abort[EventStoreError]) =
+            if stepsRemaining <= 0 then
+              Abort.fail(EventStoreError.StorageError("readAll pagination failed to terminate"))
+            else
+              val opts = ReadAllOptions.default
+                .withAfterPosition(afterPos)
+                .withStreamType(filter)
+                .withBatchSize(Maybe.Present(bs2))
+              store.readAll(opts).flatMap { page =>
+                if page.isEmpty then pages
+                else
+                  ca.check(page.size <= 2, s"readAll page exceeded batchSize 2: ${page.size}")
+                  val nextPages = pages.append(page)
+                  if page.size < 2 then nextPages
+                  else
+                    page.lastOption.map(_.globalPosition) match
+                      case Some(pos) =>
+                        afterPos.foreach { prev =>
+                          ca.check(
+                            pos.toLong > prev.toLong,
+                            s"readAll pagination must advance strictly past $prev, got $pos"
+                          )
+                        }
+                        loop(Maybe.Present(pos), nextPages, stepsRemaining - 1)
+                      case None => nextPages
+              }
+          loop(Maybe.empty, Chunk.empty, 10)
+
+        allPages <- paginate(Maybe.empty)
         accOnly <- store.readAll(ReadAllOptions.default.withStreamType(Maybe.Present(accType)))
-        pagedAcc <- paginateAll(Maybe.empty, Maybe.Present(accType), Chunk.empty)
-        pastEnd <- store.readAll(
-          ReadAllOptions.default.withAfterPosition(Maybe.Present(mustGlobalPosition(999L)))
-        )
+        accPages <- paginate(Maybe.Present(accType))
+        lastPos = Maybe.fromOption(all.lastOption.map(_.globalPosition))
+        pastEnd <- store.readAll(ReadAllOptions.default.withAfterPosition(lastPos))
       yield
         ca.check(all.size == 6, s"expected 6 global events, got ${all.size}")
         ca.check(
@@ -892,20 +1063,36 @@ object ConformanceChecks:
           positions.zip(positions.drop(1)).forall { case (a, b) => a < b },
           s"global positions must strictly increase: $positions"
         )
-        ca.check(pagedAll == all, "paginated readAll must equal unbounded readAll")
+        ca.check(
+          allPages.map(_.map(_.eventId.value)) == Chunk(
+            Chunk("ga-1", "go-1"),
+            Chunk("gu-1", "ga-2"),
+            Chunk("ga-3", "go-2")
+          ),
+          s"unfiltered readAll page slices mismatch: ${allPages.map(_.map(_.eventId.value))}"
+        )
+        ca.check(allPages.flattenChunk == all, "paginated readAll must equal unbounded readAll")
         ca.check(
           accOnly.map(_.eventId.value) == Chunk("ga-1", "ga-2", "ga-3"),
           s"account filter mismatch: ${accOnly.map(_.eventId.value)}"
         )
         ca.check(
-          pagedAcc == accOnly,
+          accPages.map(_.map(_.eventId.value)) == Chunk(
+            Chunk("ga-1", "ga-2"),
+            Chunk("ga-3")
+          ),
+          s"filtered readAll page slices mismatch: ${accPages.map(_.map(_.eventId.value))}"
+        )
+        ca.check(
+          accPages.flattenChunk == accOnly,
           "filtered paginated readAll must equal filtered unbounded readAll"
         )
-        ca.check(pastEnd.isEmpty, "readAll past tip must be empty")
+        ca.check(pastEnd.isEmpty, "readAll after last persisted GlobalPosition must be empty")
     }
 
   /** Conformance check 5: Read-time `Upcaster` schema evolution upgrades historical events during
-    * decoding and Live projection without mutating the persisted event log.
+    * direct decoding and Live projection while leaving existing v2 events and the persisted log
+    * untouched.
     */
   def checkReadTimeUpcasting[
       ES <: EventStore,
@@ -916,42 +1103,66 @@ object ConformanceChecks:
   )(using ca: ConformanceAssert): Unit < (Async & Abort[EventStoreError]) =
     ConformanceHarness.withFixture(harness) { fixture =>
       val store = fixture.eventStore
-      val sid = mustStreamId("conf-upcast-1")
-      val v1Deposit = ProposedEvent(
-        eventId = mustEventId("up-2"),
-        eventType = depositedV1Type,
-        payload = Payload.Json(
-          Structure.Value.Record(Chunk("amount" -> Structure.Value.Integer(500L)))
-        )
-      )
-      val openEncoded = summon[EventCodec[BankEvent]]
-        .encode(BankEvent.Opened(100))
-        .fold(e => throw new AssertionError(e.toString), identity)
-        .toProposedEvent(mustEventId("up-1"))
 
       for
-        _ <- store.append(sid, ExpectedVersion.NoStream, Chunk(openEncoded, v1Deposit))
+        domain <- initBankDomain
+        sid <- parseStreamId("conf-upcast-1")
+        v1Id <- parseEventId("up-2")
+        openEncoded <- encodeBankEvent(domain, "up-1", BankEvent.Opened(100))
+        v2Deposit <- encodeBankEvent(domain, "up-3", BankEvent.Deposited(50, "EUR"))
+        v1Payload = Payload.Json(
+          Structure.Value.Record(Chunk("amount" -> Structure.Value.Integer(500L)))
+        )
+        v1Deposit = ProposedEvent(
+          eventId = v1Id,
+          eventType = domain.depositedV1Type,
+          payload = v1Payload
+        )
+        given EventCodec[BankEvent] = domain.eventCodec
+        _ <- store.append(sid, ExpectedVersion.NoStream, Chunk(openEncoded, v1Deposit, v2Deposit))
         projected <- Projections.projectStream(
           store = store,
           streamId = sid,
           view = balanceView,
-          upcaster = Maybe.Present(depositV1ToV2Upcaster)
+          upcaster = Maybe.Present(domain.upcaster)
         )
         raw <- store.readStream(sid)
+        rawAll <- store.readAll()
+        upcastingCodec = domain.eventCodec.withUpcaster(domain.upcaster)
+        decoded <- Kyo.foreach(raw)(stored => liftCodec(upcastingCodec.decodeStored(stored)))
       yield
         ca.check(
-          projected == BalanceView(600, 2),
-          s"expected projected balance 600 across 2 events, got $projected"
+          projected == BalanceView(650, 3),
+          s"expected projected balance 650 across 3 events, got $projected"
         )
         ca.check(
-          raw.drop(1).headOption.map(_.eventType).contains(depositedV1Type),
-          "stored historical event must remain account.deposited.v1"
+          decoded.map(_.data) == Chunk(
+            BankEvent.Opened(100),
+            BankEvent.Deposited(500, "USD"),
+            BankEvent.Deposited(50, "EUR")
+          ),
+          s"direct decodeStored with upcaster mismatch: ${decoded.map(_.data)}"
+        )
+        val rawV1Stream = raw.drop(1).headOption
+        ca.check(
+          rawV1Stream.map(_.eventType).contains(domain.depositedV1Type) &&
+            rawV1Stream.map(_.schemaVersion).contains(SchemaVersion.first) &&
+            rawV1Stream.map(_.data).contains(v1Payload),
+          s"stored historical event in readStream must remain unmodified v1: $rawV1Stream"
+        )
+        val rawV1All = rawAll.find(_.eventId == v1Id)
+        ca.check(
+          rawV1All.map(_.eventType).contains(domain.depositedV1Type) &&
+            rawV1All.map(_.schemaVersion).contains(SchemaVersion.first) &&
+            rawV1All.map(_.data).contains(v1Payload),
+          s"stored historical event in readAll must remain unmodified v1: $rawV1All"
         )
     }
 
-  /** Conformance check 6: `CheckpointStore` persistence and isolation, plus `CatchUpRunner`
-    * incremental pagination, category filtering, restart resumption without duplicate delivery, and
-    * checkpoint preservation when a handler fails midway.
+  /** Conformance check 6: `CheckpointStore` persistence, overwrite, and isolation, plus
+    * `CatchUpRunner` single-batch `catchUpOnce`, `catchUpAll`, read-time upcasting, category
+    * filtering, fresh-runner restart resumption without duplicate delivery, and checkpoint
+    * preservation when a handler fails midway.
     */
   def checkCheckpointAndCatchUp[
       ES <: EventStore,
@@ -963,118 +1174,143 @@ object ConformanceChecks:
     ConformanceHarness.withFixture(harness) { fixture =>
       val store = fixture.eventStore
       val checkpoints = fixture.checkpointStore
-      val accType = mustStreamType("account")
-      val ordType = mustStreamType("order")
-      val projA = mustProjection("conf-proj-a")
-      val projB = mustProjection("conf-proj-b")
-      val sAcc = mustStreamId("conf-cu-acc")
-      val sOrd = mustStreamId("conf-cu-ord")
-      val codec = summon[EventCodec[BankEvent]]
-
-      def mkBankProposed(id: String, evt: BankEvent): ProposedEvent =
-        codec
-          .encode(evt)
-          .fold(e => throw new AssertionError(e.toString), identity)
-          .toProposedEvent(mustEventId(id))
 
       for
-        cpInit <- checkpoints.load(projA)
-        _ = ca.check(cpInit == Maybe.empty, "unknown projection must load empty checkpoint")
-        _ <- checkpoints.save(projB, mustGlobalPosition(99L))
-        cpB <- checkpoints.load(projB)
-        cpAStillEmpty <- checkpoints.load(projA)
-        _ = ca.check(
-          cpB == Maybe.Present(mustGlobalPosition(99L)),
-          "projB checkpoint must round-trip"
-        )
-        _ = ca.check(cpAStillEmpty == Maybe.empty, "projA must stay isolated from projB")
-
-        _ <- store.append(
-          sAcc,
-          ExpectedVersion.NoStream,
-          Chunk(
-            mkBankProposed("cu-1", BankEvent.Opened(100)),
-            mkBankProposed("cu-2", BankEvent.Deposited(25, "USD")),
-            mkBankProposed("cu-3", BankEvent.Deposited(25, "USD"))
-          ),
-          Maybe.Present(accType)
-        )
-        _ <- store.append(
-          sOrd,
-          ExpectedVersion.NoStream,
-          Chunk(sampleJsonEvent("cu-ord-1")),
-          Maybe.Present(ordType)
-        )
-
-        delivered <- AtomicRef.init(Chunk.empty[GlobalPosition])
-        failOnPos <- AtomicRef.init(Maybe.empty[GlobalPosition])
-        handler = ProjectionHandler[BankEvent] { batch =>
-          failOnPos.get.flatMap { badPos =>
-            if badPos.fold(false)(p => batch.exists(_.globalPosition == p)) then
-              Abort.fail(EventStoreError.StorageError("simulated handler failure"))
-            else delivered.updateAndGet(_ ++ batch.map(_.globalPosition)).unit
-          }
-        }
-        runner = CatchUpRunner[BankEvent](
-          store = store,
-          checkpoints = checkpoints,
-          projectionName = projA,
-          batchSize = mustBatchSize(2),
-          handler = handler,
-          streamType = Maybe.Present(accType)
-        )
-        sum1 <- runner.catchUpAll
-        cp1 <- checkpoints.load(projA)
-        _ = ca.check(
-          sum1.eventsProcessed == 3,
-          s"first catchUpAll must process 3 account events, got $sum1"
-        )
-        _ = ca.check(
-          cp1 == Maybe.Present(mustGlobalPosition(3L)),
-          s"checkpoint after first run must be 3, got $cp1"
-        )
-
-        // Append 2 more account events; fail handler on position 6 -> checkpoint stays at 3
-        _ <- store.append(
-          sAcc,
-          ExpectedVersion.Exact(mustStreamVersion(3L)),
-          Chunk(
-            mkBankProposed("cu-4", BankEvent.Deposited(10, "USD")),
-            mkBankProposed("cu-5", BankEvent.Deposited(40, "USD"))
+        domain <- initBankDomain
+        accType <- parseStreamType("account")
+        ordType <- parseStreamType("order")
+        projA <- parseProjection("conf-proj-a")
+        projB <- parseProjection("conf-proj-b")
+        sAcc <- parseStreamId("conf-cu-acc")
+        sOrd <- parseStreamId("conf-cu-ord")
+        pos42 <- parseGlobalPosition(42L)
+        pos99 <- parseGlobalPosition(99L)
+        bs2 <- parseBatchSize(2)
+        v3 <- parseStreamVersion(3L)
+        cu2Id <- parseEventId("cu-2")
+        cu5Id <- parseEventId("cu-5")
+        cu1 <- encodeBankEvent(domain, "cu-1", BankEvent.Opened(100))
+        cu2V1 = ProposedEvent(
+          eventId = cu2Id,
+          eventType = domain.depositedV1Type,
+          payload = Payload.Json(
+            Structure.Value.Record(Chunk("amount" -> Structure.Value.Integer(25L)))
           )
         )
-        _ <- failOnPos.set(Maybe.Present(mustGlobalPosition(6L)))
-        failRun <- Abort.run[EventStoreError](runner.catchUpAll)
+        cu3 <- encodeBankEvent(domain, "cu-3", BankEvent.Deposited(25, "USD"))
+        cuOrd <- sampleJsonEvent("cu-ord-1")
+        cu4 <- encodeBankEvent(domain, "cu-4", BankEvent.Deposited(10, "USD"))
+        cu5 <- encodeBankEvent(domain, "cu-5", BankEvent.Deposited(40, "USD"))
+        given EventCodec[BankEvent] = domain.eventCodec
+
+        // CheckpointStore persistence, overwrite, and projection isolation
+        cpInit <- checkpoints.load(projA)
+        _ = ca.check(cpInit == Maybe.empty, "unknown projection must load empty checkpoint")
+        _ <- checkpoints.save(projB, pos42)
+        cpB1 <- checkpoints.load(projB)
+        _ = ca.check(cpB1 == Maybe.Present(pos42), "projB initial checkpoint must round-trip")
+        _ <- checkpoints.save(projB, pos99)
+        cpB2 <- checkpoints.load(projB)
+        cpAStillEmpty <- checkpoints.load(projA)
+        _ = ca.check(cpB2 == Maybe.Present(pos99), "projB checkpoint overwrite must persist")
+        _ = ca.check(cpAStillEmpty == Maybe.empty, "projA must stay isolated from projB")
+
+        accAppend1 <- store.append(
+          sAcc,
+          ExpectedVersion.NoStream,
+          Chunk(cu1, cu2V1, cu3),
+          Maybe.Present(accType)
+        )
+        posAfter3 = accAppend1.lastGlobalPosition
+        _ <- store.append(sOrd, ExpectedVersion.NoStream, Chunk(cuOrd), Maybe.Present(ordType))
+
+        delivered <- AtomicRef.init(Chunk.empty[(EventId, BankEvent)])
+        failOnId <- AtomicRef.init(Maybe.empty[EventId])
+        handler = ProjectionHandler[BankEvent] { batch =>
+          failOnId.get.flatMap { badId =>
+            if badId.fold(false)(id => batch.exists(_.eventId == id)) then
+              Abort.fail(EventStoreError.StorageError("simulated handler failure"))
+            else delivered.updateAndGet(_ ++ batch.map(e => (e.eventId, e.data))).unit
+          }
+        }
+        makeRunner = () =>
+          CatchUpRunner[BankEvent](
+            store = store,
+            checkpoints = checkpoints,
+            projectionName = projA,
+            batchSize = bs2,
+            handler = handler,
+            streamType = Maybe.Present(accType),
+            upcaster = Maybe.Present(domain.upcaster)
+          )
+
+        // Single-batch catchUpOnce processes first 2 account events (including v1 upcast)
+        runner1 = makeRunner()
+        onceSum <- runner1.catchUpOnce
+        _ = ca.check(
+          onceSum.eventsProcessed == 2,
+          s"catchUpOnce with batchSize 2 must process 2 events, got $onceSum"
+        )
+
+        // Remaining catchUpAll finishes the 3rd account event and reaches posAfter3
+        restSum <- runner1.catchUpAll
+        cp1 <- checkpoints.load(projA)
+        _ = ca.check(
+          restSum == CatchUpSummary(1, posAfter3),
+          s"catchUpAll after catchUpOnce must process 1 event to $posAfter3, got $restSum"
+        )
+        _ = ca.check(
+          cp1 == posAfter3,
+          s"checkpoint after first run must equal $posAfter3, got $cp1"
+        )
+
+        // Append 2 more account events; fail handler on cu-5 -> checkpoint stays at posAfter3
+        accAppend2 <- store.append(sAcc, ExpectedVersion.Exact(v3), Chunk(cu4, cu5))
+        posAfter5 = accAppend2.lastGlobalPosition
+        _ <- failOnId.set(Maybe.Present(cu5Id))
+        failRun <- Abort.run[EventStoreError](runner1.catchUpAll)
         cpAfterFail <- checkpoints.load(projA)
         _ = ca.check(failRun.isFailure, "failed handler batch must abort catchUpAll")
         _ = ca.check(
-          cpAfterFail == Maybe.Present(mustGlobalPosition(3L)),
-          s"failed batch must preserve checkpoint 3, got $cpAfterFail"
+          cpAfterFail == posAfter3,
+          s"failed batch must preserve checkpoint $posAfter3, got $cpAfterFail"
         )
 
-        // Clear failure and resume -> processes only positions 5 and 6
-        _ <- failOnPos.set(Maybe.empty)
-        sum2 <- runner.catchUpAll
+        // Clear failure and restart with a fresh CatchUpRunner -> resumes without duplicates
+        _ <- failOnId.set(Maybe.empty)
+        restartedRunner = makeRunner()
+        sum2 <- restartedRunner.catchUpAll
         cp2 <- checkpoints.load(projA)
         allDelivered <- delivered.get
         _ = ca.check(
-          sum2 == CatchUpSummary(2, Maybe.Present(mustGlobalPosition(6L))),
-          s"second catchUpAll mismatch: $sum2"
+          sum2 == CatchUpSummary(2, posAfter5),
+          s"restarted catchUpAll mismatch: expected CatchUpSummary(2, $posAfter5), got $sum2"
         )
         _ = ca.check(
-          cp2 == Maybe.Present(mustGlobalPosition(6L)),
-          s"final checkpoint must be 6, got $cp2"
+          cp2 == posAfter5,
+          s"final checkpoint must equal $posAfter5, got $cp2"
         )
         _ = ca.check(
-          allDelivered.map(_.toLong) == Chunk(1L, 2L, 3L, 5L, 6L),
-          s"delivered positions must have no duplicates or order events: ${allDelivered.map(_.toLong)}"
+          allDelivered.map(_._1.value) == Chunk("cu-1", "cu-2", "cu-3", "cu-4", "cu-5"),
+          s"delivered EventIds must have no duplicates or order events: ${allDelivered.map(_._1.value)}"
+        )
+        _ = ca.check(
+          allDelivered.map(_._2) == Chunk(
+            BankEvent.Opened(100),
+            BankEvent.Deposited(25, "USD"),
+            BankEvent.Deposited(25, "USD"),
+            BankEvent.Deposited(10, "USD"),
+            BankEvent.Deposited(40, "USD")
+          ),
+          s"delivered decoded events mismatch (including v1 upcast): ${allDelivered.map(_._2)}"
         )
       yield ()
     }
 
-  /** Conformance check 7: `SnapshotStore` persistence, overwrite, and stream isolation, plus
-    * `DeciderRunner` and `Projections.projectStream` reload equivalence (including snapshot tail
-    * folding, `SchemaVersion` mismatch fallback, and `NoOp`/`Rejected` append skipping).
+  /** Conformance check 7: `SnapshotStore` JSON and Binary persistence, overwrite, and stream
+    * isolation, plus `DeciderRunner` (read-only, automatic `SnapshotPolicy`, and `SchemaVersion`
+    * fallback) and `Projections.projectStream` reload equivalence (including `SchemaVersion`
+    * mismatch fallback and `NoOp`/`Rejected` append skipping).
     */
   def checkSnapshotAndReloadEquivalence[
       ES <: EventStore,
@@ -1087,46 +1323,63 @@ object ConformanceChecks:
       val store = fixture.eventStore
       val snapshots = fixture.snapshotStore
       val clock = fixture.clock
-      val sid1 = mustStreamId("conf-snap-1")
-      val sid2 = mustStreamId("conf-snap-2")
-      given SnapshotCodec[BankState] = bankStateSnapshotCodec(SchemaVersion.first)
-      val viewCodec = balanceViewSnapshotCodec(SchemaVersion.first)
-      val v2StateCodec = bankStateSnapshotCodec(mustSchemaVersion(2))
-      val codec = summon[EventCodec[BankEvent]]
-
-      def mkBankProposed(id: String, evt: BankEvent): ProposedEvent =
-        codec
-          .encode(evt)
-          .fold(e => throw new AssertionError(e.toString), identity)
-          .toProposedEvent(mustEventId(id))
 
       for
-        // SnapshotStore isolation & overwrite
+        domain <- initBankDomain
+        sid1 <- parseStreamId("conf-snap-1")
+        sid2 <- parseStreamId("conf-snap-2")
+        sidAuto <- parseStreamId("conf-snap-auto")
+        octetStream <- parseContentType("application/octet-stream")
+        v2 <- parseStreamVersion(2L)
+        v3 <- parseStreamVersion(3L)
+        v5 <- parseStreamVersion(5L)
+        v8 <- parseStreamVersion(8L)
+        v10 <- parseStreamVersion(10L)
+        every3 <- parseOrFail(SnapshotPolicy.every(3))
+        given EventCodec[BankEvent] = domain.eventCodec
+        given SnapshotCodec[BankState] = domain.stateCodecV1
+
+        // SnapshotStore isolation, JSON & Binary round-trip, and overwrite
         emptySnap <- snapshots.load(sid1)
         _ = ca.check(emptySnap == Maybe.empty, "absent stream snapshot must load empty")
         now <- clock.now
-        snap1 = summon[SnapshotCodec[BankState]]
-          .encodeSnapshot(sid1, mustStreamVersion(2L), BankState.Open(110), now)
-          .fold(e => throw new AssertionError(e.toString), identity)
-        snap2 = summon[SnapshotCodec[BankState]]
-          .encodeSnapshot(sid2, mustStreamVersion(1L), BankState.Open(999), now)
-          .fold(e => throw new AssertionError(e.toString), identity)
+        snap1 <- liftCodec(
+          domain.stateCodecV1.encodeSnapshot(sid1, v2, BankState.Open(110), now)
+        )
+        snap2Json <- liftCodec(
+          domain.stateCodecV1.encodeSnapshot(sid2, StreamVersion.first, BankState.Open(999), now)
+        )
+        snap2Bin = Snapshot(
+          streamId = sid2,
+          streamVersion = v2,
+          schemaVersion = domain.schemaV2,
+          payload = Payload.Binary(Chunk[Byte](10, 20, -1, 0, 127), octetStream),
+          recordedAt = now
+        )
         _ <- snapshots.save(snap1)
-        _ <- snapshots.save(snap2)
+        _ <- snapshots.save(snap2Json)
         loaded1 <- snapshots.load(sid1)
-        loaded2 <- snapshots.load(sid2)
+        loaded2Json <- snapshots.load(sid2)
         _ = ca.check(loaded1 == Maybe.Present(snap1), "sid1 snapshot must round-trip")
-        _ = ca.check(loaded2 == Maybe.Present(snap2), "sid2 snapshot must stay isolated")
+        _ = ca.check(loaded2Json == Maybe.Present(snap2Json), "sid2 snapshot must stay isolated")
+        _ <- snapshots.save(snap2Bin)
+        loaded2Bin <- snapshots.load(sid2)
+        _ = ca.check(
+          loaded2Bin == Maybe.Present(snap2Bin),
+          "Binary snapshot overwrite must round-trip losslessly"
+        )
 
         // Seed 8 events on sid1: Opened(100) + 7 * Deposited(10) = 170
-        seedEvents = Chunk(mkBankProposed("sn-1", BankEvent.Opened(100))) ++
-          Chunk.from((2 to 8).map(i => mkBankProposed(s"sn-$i", BankEvent.Deposited(10, "USD"))))
-        _ <- store.append(sid1, ExpectedVersion.NoStream, seedEvents)
+        openSeed <- encodeBankEvent(domain, "sn-1", BankEvent.Opened(100))
+        depositSeeds <- Kyo.foreach(Chunk.from(2 to 8))(i =>
+          encodeBankEvent(domain, s"sn-$i", BankEvent.Deposited(10, "USD"))
+        )
+        _ <- store.append(sid1, ExpectedVersion.NoStream, Chunk(openSeed) ++ depositSeeds)
 
         // Overwrite snapshot at version 5 (balance 140)
-        snapAt5 = summon[SnapshotCodec[BankState]]
-          .encodeSnapshot(sid1, mustStreamVersion(5L), BankState.Open(140), now)
-          .fold(e => throw new AssertionError(e.toString), identity)
+        snapAt5 <- liftCodec(
+          domain.stateCodecV1.encodeSnapshot(sid1, v5, BankState.Open(140), now)
+        )
         _ <- snapshots.save(snapAt5)
 
         idGen <- SequentialIdGenerator.default
@@ -1143,10 +1396,7 @@ object ConformanceChecks:
           rejOut == CommandOutcome.Rejected(BankRejection.InsufficientFunds(170, 999)),
           s"expected InsufficientFunds(170, 999), got $rejOut"
         )
-        _ = ca.check(
-          verAfterRej == Maybe.Present(mustStreamVersion(8L)),
-          "rejection must not append"
-        )
+        _ = ca.check(verAfterRej == Maybe.Present(v8), "rejection must not append")
 
         // Accepted deposit 30 -> 200 (version 9), matching full replay
         accOut <- runnerWithSnap.execute(sid1, BankCommand.Deposit(30))
@@ -1155,13 +1405,41 @@ object ConformanceChecks:
           s"expected Open(200), got $accOut"
         )
 
-        // SchemaVersion v2 mismatch falls back to full replay cleanly
+        // Automatic snapshot persistence via SnapshotPolicy.every(3)
+        autoRunner = DeciderRunner(
+          store = store,
+          decider = bankDecider,
+          idGenerator = idGen.idGenerator,
+          snapshots = Maybe.Present(SnapshotConfig[BankState](snapshots, clock.clock, every3))
+        )
+        _ <- autoRunner.execute(sidAuto, BankCommand.Open(100))
+        snapAfter1 <- snapshots.load(sidAuto)
+        _ = ca.check(snapAfter1 == Maybe.empty, "SnapshotPolicy.every(3) must not save at v1")
+        _ <- autoRunner.execute(sidAuto, BankCommand.Deposit(20))
+        snapAfter2 <- snapshots.load(sidAuto)
+        _ = ca.check(snapAfter2 == Maybe.empty, "SnapshotPolicy.every(3) must not save at v2")
+        _ <- autoRunner.execute(sidAuto, BankCommand.Deposit(30))
+        snapAfter3 <- snapshots.load(sidAuto)
+        decodedAutoSnap <- (snapAfter3 match
+          case Maybe.Present(s) =>
+            liftCodec(domain.stateCodecV1.decodeSnapshot(s))
+              .map(st => Maybe.Present((s.streamVersion, st)))
+          case Maybe.Absent =>
+            Maybe.empty[(StreamVersion, Maybe[BankState])]
+        ): Maybe[(StreamVersion, Maybe[BankState])] < Abort[EventStoreError]
+        _ = ca.check(
+          decodedAutoSnap == Maybe.Present((v3, Maybe.Present(BankState.Open(150)))),
+          s"SnapshotPolicy.every(3) must persist Open(150) snapshot at v3, got $decodedAutoSnap"
+        )
+
+        // DeciderRunner SchemaVersion v2 mismatch falls back to full replay cleanly
         runnerV2Fallback = DeciderRunner(
           store = store,
           decider = bankDecider,
           idGenerator = idGen.idGenerator,
-          snapshots =
-            Maybe.Present(SnapshotConfig.readOnly[BankState](snapshots)(using v2StateCodec))
+          snapshots = Maybe.Present(
+            SnapshotConfig.readOnly[BankState](snapshots)(using domain.stateCodecV2)
+          )
         )
         closeOut <- runnerV2Fallback.execute(sid1, BankCommand.Close)
         noOpOut <- runnerV2Fallback.execute(sid1, BankCommand.Close)
@@ -1174,24 +1452,34 @@ object ConformanceChecks:
           noOpOut == CommandOutcome.NoOp(BankState.Closed(200)),
           s"second close must be NoOp, got $noOpOut"
         )
-        _ = ca.check(verAfterNoOp == Maybe.Present(mustStreamVersion(10L)), "NoOp must skip append")
+        _ = ca.check(verAfterNoOp == Maybe.Present(v10), "NoOp must skip append")
 
-        // Live projection with and without snapshot produces identical BalanceView(200, 10)
-        viewSnapAt5 = viewCodec
-          .encodeSnapshot(sid1, mustStreamVersion(5L), BalanceView(140, 5), now)
-          .fold(e => throw new AssertionError(e.toString), identity)
+        // Live projection with matching v1 snapshot AND v2 SchemaVersion fallback both equal full replay
+        viewSnapAt5 <- liftCodec(
+          domain.viewCodecV1.encodeSnapshot(sid1, v5, BalanceView(140, 5), now)
+        )
         _ <- snapshots.save(viewSnapAt5)
         fullView <- Projections.projectStream(store, sid1, balanceView)
         snapView <- Projections.projectStream(
           store = store,
           streamId = sid1,
           view = balanceView,
-          snapshots = Maybe.Present(SnapshotSource(snapshots)(using viewCodec))
+          snapshots = Maybe.Present(SnapshotSource(snapshots)(using domain.viewCodecV1))
+        )
+        fallbackView <- Projections.projectStream(
+          store = store,
+          streamId = sid1,
+          view = balanceView,
+          snapshots = Maybe.Present(SnapshotSource(snapshots)(using domain.viewCodecV2))
         )
         _ = ca.check(fullView == BalanceView(200, 10), s"full Live view mismatch: $fullView")
         _ = ca.check(
           snapView == fullView,
           s"snapshot Live view $snapView must equal full view $fullView"
+        )
+        _ = ca.check(
+          fallbackView == fullView,
+          s"SchemaVersion mismatch Live view $fallbackView must fall back to full view $fullView"
         )
       yield ()
     }

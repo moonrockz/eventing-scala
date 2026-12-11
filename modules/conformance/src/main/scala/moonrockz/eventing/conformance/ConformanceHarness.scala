@@ -3,6 +3,7 @@ package moonrockz.eventing.conformance
 import kyo.<
 import kyo.Abort
 import kyo.Async
+import kyo.AtomicBoolean
 import kyo.Scope
 import kyo.test.*
 import moonrockz.eventing.CheckpointStore
@@ -60,18 +61,33 @@ object ConformanceHarness:
   ): A < (Async & Abort[EventStoreError]) =
     Scope.run {
       harness.createFixture.flatMap { fixture =>
-        Abort.run[EventStoreError](body(fixture)).flatMap { bodyRes =>
-          Abort.run[EventStoreError](fixture.cleanup).flatMap { cleanupRes =>
-            bodyRes.fold[A < (Async & Abort[EventStoreError])](
-              value =>
-                cleanupRes.fold[A < (Async & Abort[EventStoreError])](
-                  _ => value,
-                  err => Abort.fail(err),
-                  cause => Abort.panic(cause)
-                ),
-              err => Abort.fail(err),
-              cause => Abort.panic(cause)
-            )
+        AtomicBoolean.init(false).flatMap { cleanupRan =>
+          val fallbackCleanup: Unit < Async =
+            cleanupRan.compareAndSet(false, true).flatMap { shouldRun =>
+              if shouldRun then Abort.run[EventStoreError](fixture.cleanup).unit
+              else ()
+            }
+
+          Scope.ensure(fallbackCleanup).flatMap { _ =>
+            Abort.run[EventStoreError](body(fixture)).flatMap { bodyRes =>
+              cleanupRan.compareAndSet(false, true).flatMap { shouldRun =>
+                val cleanupEffect: Unit < (Async & Abort[EventStoreError]) =
+                  if shouldRun then fixture.cleanup
+                  else ()
+                Abort.run[EventStoreError](cleanupEffect).flatMap { cleanupRes =>
+                  bodyRes.fold[A < (Async & Abort[EventStoreError])](
+                    value =>
+                      cleanupRes.fold[A < (Async & Abort[EventStoreError])](
+                        _ => value,
+                        err => Abort.fail(err),
+                        cause => Abort.panic(cause)
+                      ),
+                    err => Abort.fail(err),
+                    cause => Abort.panic(cause)
+                  )
+                }
+              }
+            }
           }
         }
       }

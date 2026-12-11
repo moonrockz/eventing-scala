@@ -111,6 +111,47 @@ class TestDoublesLaws extends PropertyTest[Any]:
       }
     }
 
+    "SequentialIdGenerator.init aborts with exact first broken rule for invalid prefixes" - {
+      val wsChars = IndexedSeq(' ', '\t', '\n', '\r', '\u0085', '\u00a0', '\u2000', '\u3000')
+      val ctrlChars = IndexedSeq('\u0000', '\u0007', '\u001f', '\u007f')
+      val genWs = Gen.oneOf(wsChars*)
+      val genCtrl = Gen.oneOf(ctrlChars*)
+      val genExtraLen = genIntRange(1, 30)
+
+      forAll(genValidPrefix, genWs, genCtrl, genExtraLen) { (valid, ws, ctrl, extraLen) =>
+        val wsOnly = ws.toString * ((extraLen % 5) + 1)
+        val leadingWs = s"$ws$valid"
+        val trailingWs = s"$valid$ws"
+        val withCtrl = s"${valid}$ctrl$valid"
+        val tooLong = ("a" * (SequentialIdGenerator.maxPrefixLength + extraLen))
+
+        for
+          rEmpty <- Abort.run[SequentialIdGeneratorError](SequentialIdGenerator.init(wsOnly))
+          rLead <- Abort.run[SequentialIdGeneratorError](SequentialIdGenerator.init(leadingWs))
+          rTrail <- Abort.run[SequentialIdGeneratorError](SequentialIdGenerator.init(trailingWs))
+          rCtrl <- Abort.run[SequentialIdGeneratorError](SequentialIdGenerator.init(withCtrl))
+          rLong <- Abort.run[SequentialIdGeneratorError](SequentialIdGenerator.init(tooLong))
+        yield
+          assert(rEmpty == Result.Failure(SequentialIdGeneratorError.EmptyPrefix(wsOnly)))
+          assert(
+            rLead == Result.Failure(SequentialIdGeneratorError.SurroundingWhitespace(leadingWs))
+          )
+          assert(
+            rTrail == Result.Failure(SequentialIdGeneratorError.SurroundingWhitespace(trailingWs))
+          )
+          assert(rCtrl == Result.Failure(SequentialIdGeneratorError.ControlCharacter(withCtrl)))
+          assert(
+            rLong == Result.Failure(
+              SequentialIdGeneratorError.PrefixTooLong(
+                tooLong,
+                SequentialIdGenerator.maxPrefixLength,
+                tooLong.length
+              )
+            )
+          )
+      }
+    }
+
     "Given / WhenResult matches Decider.decideFrom and fold algebra" - {
       forAll(Gen.listOfN(5, genIntRange(-50, 50)), genIntRange(-100, 100)) { (histList, cmd) =>
         val decider = Decider[Int, Int, Int, String](

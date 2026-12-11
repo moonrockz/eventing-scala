@@ -81,16 +81,25 @@ class ConformanceHarnessTest extends EventStoreConformanceSuite:
         rel1 <- relBefore.get
         acqBody <- AtomicInt.init(0)
         relBody <- AtomicInt.init(0)
+        cleanupBody <- AtomicInt.init(0)
         enteredBody <- Latch.init(1)
         blockBody <- Latch.init(1)
         releasedBody <- Latch.init(1)
+        cleanupDone <- Latch.init(1)
         bodyHarness = ConformanceHarness[EventStore, CheckpointStore, SnapshotStore](
-          createFixture = for
-            _ <- Scope.acquireRelease(acqBody.incrementAndGet)(_ =>
-              relBody.incrementAndGet.flatMap(_ => releasedBody.release.unit)
+          createFixture =
+            for
+              _ <- Scope.acquireRelease(acqBody.incrementAndGet)(_ =>
+                relBody.incrementAndGet.flatMap(_ => releasedBody.release.unit)
+              )
+              clock <- FakeClock.init(Timestamp.zero)
+            yield ConformanceFixture(
+              noopStore,
+              noopCheckpoints,
+              noopSnapshots,
+              clock,
+              cleanup = cleanupBody.incrementAndGet.flatMap(_ => cleanupDone.release.unit)
             )
-            clock <- FakeClock.init(Timestamp.zero)
-          yield ConformanceFixture(noopStore, noopCheckpoints, noopSnapshots, clock)
         )
         fiber2 <- Fiber.initUnscoped(
           ConformanceHarness.withFixture(bodyHarness) { _ =>
@@ -103,13 +112,42 @@ class ConformanceHarnessTest extends EventStoreConformanceSuite:
         _ <- enteredBody.await
         _ <- fiber2.interrupt
         _ <- releasedBody.await
+        _ <- cleanupDone.await
         acq2 <- acqBody.get
         rel2 <- relBody.get
+        clean2 <- cleanupBody.get
       yield
         assert(acq1 == 1)
         assert(rel1 == 1)
         assert(acq2 == 1)
         assert(rel2 == 1)
+        assert(clean2 == 1)
+    }
+
+    "runs explicit cleanup and preserves AssertionFailed panic as primary when body fails an assertion" in {
+      val cleanupErr = EventStoreError.StorageError("cleanup failed after assertion")
+      val assertionPanic = new AssertionError("simulated assertion failure")
+
+      for
+        cleanupCalls <- AtomicInt.init(0)
+        harness = ConformanceHarness[EventStore, CheckpointStore, SnapshotStore](
+          createFixture = FakeClock.init(Timestamp.zero).map { clock =>
+            ConformanceFixture(
+              eventStore = noopStore,
+              checkpointStore = noopCheckpoints,
+              snapshotStore = noopSnapshots,
+              clock = clock,
+              cleanup = cleanupCalls.incrementAndGet.flatMap(_ => Abort.fail(cleanupErr))
+            )
+          }
+        )
+        res <- Abort.run[EventStoreError](
+          ConformanceHarness.withFixture(harness)(_ => Abort.panic(assertionPanic))
+        )
+        totalCleanups <- cleanupCalls.get
+      yield
+        assert(res == Result.Panic(assertionPanic))
+        assert(totalCleanups == 1)
     }
 
     "propagates cleanup-only failure and preserves body failure as primary when both fail" in {
