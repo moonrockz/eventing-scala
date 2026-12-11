@@ -89,7 +89,7 @@ object SchemaVersion:
   given Ordering[SchemaVersion] = Ordering.Int
 end SchemaVersion
 
-/** A strictly positive (1 or more) monotonic snapshot revision number. */
+/** A strictly positive (1 or more) monotonic snapshot version number. */
 opaque type SnapshotVersion = Long
 
 object SnapshotVersion:

@@ -166,13 +166,25 @@ class PrimitivesLaws extends PropertyTest[Any]:
       }
     }
 
-    "ContentType round-trips valid type/subtype and rejects surrounding whitespace" - {
-      forAll(genValidContentTypeText, Gen.oneOf(sourceWhitespaces*)) { (raw, ws) =>
-        val parsed = ContentType.parse(raw)
-        val leftPadded = s"$ws$raw"
-        val rightPadded = s"$raw$ws"
-        assert(parsed.map(_.value) == Right(raw))
-        assert(parsed.flatMap(ct => ContentType.parse(ct.value)) == parsed)
+    "ContentType round-trips valid type/subtype, preserves ordering, and rejects surrounding whitespace" - {
+      forAll(
+        genValidContentTypeText,
+        genValidContentTypeText,
+        Gen.oneOf(sourceWhitespaces*)
+      ) { (rawA, rawB, ws) =>
+        val parsedA = ContentType.parse(rawA)
+        val parsedB = ContentType.parse(rawB)
+        val expectedSign = Integer.signum(SourceStringOrdering.compare(rawA, rawB))
+        val orderCheck =
+          for
+            ctA <- parsedA
+            ctB <- parsedB
+          yield Integer.signum(summon[Ordering[ContentType]].compare(ctA, ctB)) == expectedSign
+        val leftPadded = s"$ws$rawA"
+        val rightPadded = s"$rawA$ws"
+        assert(parsedA.map(_.value) == Right(rawA))
+        assert(parsedA.flatMap(ct => ContentType.parse(ct.value)) == parsedA)
+        assert(orderCheck == Right(true))
         assert(
           ContentType.parse(leftPadded) == Left(
             IdentifierError(
