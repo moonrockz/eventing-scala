@@ -13,8 +13,9 @@ ports the deferred Wave A determinism law (`PRIM-8` on bead `eventing-scala-9gj.
 
 - Keep the BDD Given-When-Then `Decider` specification kit 100% pure (no Kyo effects, no `Unit`,
   no `throw`) with zero backtick syntax in Scala 3.
-- Model `FakeClock` and `SequentialIdGenerator` with Kyo `AtomicRef` / `AtomicLong` so mutable test
-  double state is explicit in the `Sync` effect row and fiber-safe across targets.
+- Model `FakeClock` and `SequentialIdGenerator` with Kyo `AtomicLong` so mutable test
+  double state is explicit in the `Sync` effect row, unboxed (avoiding `AtomicRef` reference-equality
+  boxing hazards on opaque `Long` values), and fiber-safe across targets.
 - Model `ConformanceHarness` with Kyo `Scope.acquireRelease` so fixture cleanup runs reliably on
   success, failure, and interruption.
 - Port all seven shared conformance areas from `tests/event-store-conformance/checks.mbt` so every
@@ -89,7 +90,7 @@ allow chaining inspection on the returned `WhenResult`.
 #### Deterministic Test Doubles (`FakeClock.scala`, `SequentialIdGenerator.scala`)
 
 ```scala
-final case class FakeClock private (private val ref: AtomicRef[Timestamp]):
+final case class FakeClock private (private val millisRef: AtomicLong):
   def now: Timestamp < Sync
   def advance(millis: Long): Timestamp < (Sync & Abort[FakeClockError])
   def clock: EventClock
@@ -182,7 +183,7 @@ object ConformanceChecks:
   )(using ConformanceAssert): Unit < (Async & Abort[EventStoreError])
 ```
 
-And a reusable `trait EventStoreConformanceSuite extends kyo.test.Test[Any]` bridges the protected
+And a reusable `abstract class EventStoreConformanceSuite extends kyo.test.Test[Any]` bridges the protected
 `kyo-test` `assert` into `ConformanceAssert` (counting every check as a real `kyo-test` assertion)
 and provides `registerConformanceChecks(suiteName, harness)` to register all 7 checks as 7 named
 `kyo-test` leaves (plus optional aggregate `runAllConformanceChecks` verification).
@@ -213,11 +214,12 @@ Returning `Either[BddAssertionError, WhenResult[S, E, R]]` instead of raising an
 returning `Unit` keeps the BDD kit 100% pure, obeys `CODING_STANDARDS.md` ("No `Unit` in the core",
 "Errors are values"), and composes cleanly with `kyo-test` `assert`.
 
-### KIT-3. `FakeClock` and `SequentialIdGenerator` use Kyo `AtomicRef` / `AtomicLong` under `Sync` (Call)
+### KIT-3. `FakeClock` and `SequentialIdGenerator` use Kyo `AtomicLong` under `Sync` (Call)
 
 MoonBit's `FakeClock` and `SequentialIdGenerator` use `priv mut` struct fields. In functional
-Scala + Kyo, mutable test-double state lives in Kyo `AtomicRef[Timestamp]` and `AtomicLong`,
-exposing `Sync` in the effect row so there is no hidden mutation and every operation is fiber-safe.
+Scala + Kyo, mutable test-double state lives in Kyo `AtomicLong`, exposing `Sync` in the effect row
+so there is no hidden mutation and every operation is fiber-safe (using `AtomicLong` rather than
+`AtomicRef[Timestamp]` avoids `java.lang.Long` boxing identity mismatches on opaque `Timestamp` CAS).
 `FakeClock.advance` returns the updated `Timestamp < (Sync & Abort[FakeClockError])`.
 
 ### KIT-4. Omit `run_async_now` and `AsyncRunError` (Call)
@@ -286,7 +288,7 @@ Verified in `TestDoublesLaws` (`modules/testkit/src/test/scala/moonrockz/eventin
 | `given(decider, history)` | `Given(decider, history)` | `given` is a reserved keyword in Scala 3 (KIT-1) | Call |
 | `then_events(...) -> Unit raise BddAssertionError` (`E : Eq + Debug`, `R : Debug`) | `thenEvents(...): Either[BddAssertionError, WhenResult[S, E, R]]` using Scala structural `==` and `.toString` | Pure core returns typed values with no `Unit` and no exceptions; Scala ADTs (`enum` / `final case class`) provide structural `equals` and readable `toString` without extra type-class bounds (KIT-2) | Call |
 | `ConformanceFixture` with `cleanup? : async () -> Unit` and body-first error precedence | `createFixture` runs in harness `Scope` (partial-acquisition release) + explicit `cleanup: Unit < (Async & Abort[EventStoreError])` preserving body-first error precedence | Prevents partial-acquisition leaks on failure/interruption while keeping MoonBit's rule that cleanup-only failures fail the check (KIT-5) | Call |
-| `FakeClock` / `SequentialIdGenerator` with `priv mut` fields | `AtomicRef[Timestamp]` / `AtomicLong` returning `A < Sync` (and `Abort[FakeClockError]` / `Abort[SequentialIdGeneratorError]`) | Functional Scala + Kyo explicit effects, fiber-safe across targets (KIT-3) | Call |
+| `FakeClock` / `SequentialIdGenerator` with `priv mut` fields | `AtomicLong` returning `A < Sync` (and `Abort[FakeClockError]` / `Abort[SequentialIdGeneratorError]`) | Functional Scala + Kyo explicit effects, unboxed CAS, fiber-safe across targets (KIT-3) | Call |
 | `run_async_now` and `AsyncRunError` | Omitted | `kyo-test` executes `Async & Abort[Any] & Scope` leaves natively on all three targets (KIT-4) | Call |
 | `tests/event-store-conformance` MoonBit test package | `modules/conformance` (`eventing-conformance`) cross-project module with `Scope`-managed cleanup and `kyo-test-api` | Reusable across sbt adapter modules in Waves B–D without duplicating conformance code (KIT-5) | Call |
 | `Payload::Json(@json.Json)` in conformance check 2 & 5 | `Payload.Json(kyo.Structure.Value)` | Follows `event-primitives` `kyo-schema` Owner decision (PR #6) | Owner |
@@ -301,7 +303,7 @@ Verified in `TestDoublesLaws` (`modules/testkit/src/test/scala/moonrockz/eventin
 | `pkgs/eventing/testing/sequential_id_generator_test.mbt` | `modules/testkit/.../SequentialIdGeneratorTest.scala` |
 | `tests/core-acceptance/testing_kit_acceptance_test.mbt` (`testing_kit.feature`, 6 scenarios) | `modules/testkit/.../TestingKitAcceptance.scala` |
 | `tests/core-laws/primitives_laws_test.mbt` (Clock/IdGenerator law) + testkit laws | `modules/testkit/.../TestDoublesLaws.scala` |
-| `tests/event-store-conformance/harness.mbt` + `checks.mbt` (7 areas) | `modules/conformance/src/main/scala/moonrockz/eventing/conformance/{ConformanceHarness,ConformanceChecks,EventStoreConformanceSuite}.scala` + `ConformanceHarnessTest.scala` |
+| `tests/event-store-conformance/harness.mbt` + `checks.mbt` (7 areas) | `modules/conformance/src/main/scala/moonrockz/eventing/conformance/{ConformanceHarness,ConformanceChecks}.scala` + `ConformanceHarnessTest.scala` |
 
 ## Risks / Trade-offs
 
