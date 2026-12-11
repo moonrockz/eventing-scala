@@ -340,7 +340,39 @@ object JsonlStore:
         if !fullRebuild && toScan.isEmpty then
           (SyncOutcome.Synced(currentIndex): SyncOutcome < (Async & Abort[InternalSyncError]))
         else
-          // Phase 1: scan all changed/new files without mutating disk or indexRef.
+          // Phase 1: scan all changed/new files in bounded chunks without mutating disk or indexRef.
+          def scanFileChunked(
+              path: FsPath,
+              startOffset: ByteOffset
+          ): LogScanOutcome < (Async & Abort[InternalSyncError]) =
+            def loop(
+                cursor: ByteOffset,
+                scanner: LogScanner.Incremental
+            ): LogScanOutcome < (Async & Abort[InternalSyncError]) =
+              Abort
+                .run[JsonlFsError](
+                  fs.readRange(path, cursor, Maybe.Present(ByteLength.defaultScanChunkSize))
+                )
+                .map {
+                  case Result.Failure(err)   => Abort.fail(InternalSyncError.FsFailure(err))
+                  case Result.Panic(cause)   => Abort.panic(cause)
+                  case Result.Success(chunk) =>
+                    if chunk.isEmpty then scanner.finish()
+                    else
+                      scanner.feed(chunk) match
+                        case Left(terminal)     => terminal
+                        case Right(nextScanner) =>
+                          cursor.advanceLong(chunk.size.toLong) match
+                            case Left(_) =>
+                              LogScanOutcome.OffsetOverflow(
+                                0,
+                                s"byte offset overflow advancing cursor from ${cursor.value} by ${chunk.size}"
+                              )
+                            case Right(nextCursor) =>
+                              loop(nextCursor, nextScanner)
+                }
+            loop(startOffset, LogScanner.Incremental.init(startOffset))
+
           def scanAll(
               idx: Int,
               staged: Vector[StagedFileUpdate]
@@ -351,47 +383,41 @@ object JsonlStore:
               val startOffset =
                 if fullRebuild then ByteOffset.zero
                 else currentIndex.watermarks.get(path).map(_.size).getOrElse(ByteOffset.zero)
-              Abort
-                .run[JsonlFsError](fs.readRange(path, startOffset, Maybe.empty))
-                .map {
-                  case Result.Failure(err)      => Abort.fail(InternalSyncError.FsFailure(err))
-                  case Result.Panic(cause)      => Abort.panic(cause)
-                  case Result.Success(rawBytes) =>
-                    LogScanner.scanLogBytes(rawBytes, startOffset) match
-                      case LogScanOutcome.Complete(recs, nextOffset) =>
+              scanFileChunked(path, startOffset).map {
+                case LogScanOutcome.Complete(recs, nextOffset) =>
+                  val nextUpdate = StagedFileUpdate(
+                    path = path,
+                    records = recs,
+                    watermark = stat.copy(size = nextOffset),
+                    repairTarget = Maybe.empty
+                  )
+                  scanAll(idx + 1, staged :+ nextUpdate)
+                case LogScanOutcome.TornTail(recs, validPrefix, reason) =>
+                  config.recoveryPolicy match
+                    case RecoveryPolicy.Strict =>
+                      Abort.fail(InternalSyncError.CorruptLog(path, reason))
+                    case RecoveryPolicy.RepairTornTail =>
+                      if !allowRepair then Left(())
+                      else
                         val nextUpdate = StagedFileUpdate(
                           path = path,
                           records = recs,
-                          watermark = stat.copy(size = nextOffset),
-                          repairTarget = Maybe.empty
+                          watermark = stat.copy(size = validPrefix),
+                          repairTarget = Maybe.Present(validPrefix)
                         )
                         scanAll(idx + 1, staged :+ nextUpdate)
-                      case LogScanOutcome.TornTail(recs, validPrefix, reason) =>
-                        config.recoveryPolicy match
-                          case RecoveryPolicy.Strict =>
-                            Abort.fail(InternalSyncError.CorruptLog(path, reason))
-                          case RecoveryPolicy.RepairTornTail =>
-                            if !allowRepair then Left(())
-                            else
-                              val nextUpdate = StagedFileUpdate(
-                                path = path,
-                                records = recs,
-                                watermark = stat.copy(size = validPrefix),
-                                repairTarget = Maybe.Present(validPrefix)
-                              )
-                              scanAll(idx + 1, staged :+ nextUpdate)
-                      case LogScanOutcome.MidFileCorruption(line, off, reason) =>
-                        Abort.fail(
-                          InternalSyncError.CorruptLog(
-                            path,
-                            s"line $line at offset ${off.value}: $reason"
-                          )
-                        )
-                      case LogScanOutcome.OffsetOverflow(line, reason) =>
-                        Abort.fail(
-                          InternalSyncError.CorruptLog(path, s"line $line: $reason")
-                        )
-                }
+                case LogScanOutcome.MidFileCorruption(line, off, reason) =>
+                  Abort.fail(
+                    InternalSyncError.CorruptLog(
+                      path,
+                      s"line $line at offset ${off.value}: $reason"
+                    )
+                  )
+                case LogScanOutcome.OffsetOverflow(line, reason) =>
+                  Abort.fail(
+                    InternalSyncError.CorruptLog(path, s"line $line: $reason")
+                  )
+              }
 
           scanAll(0, Vector.empty).map {
             case Left(())             => SyncOutcome.NeedsExclusiveRepair

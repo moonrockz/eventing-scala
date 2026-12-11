@@ -3,7 +3,10 @@ package moonrockz.eventing.jsonl
 import java.net.InetAddress
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.nio.file.Path as JPath
+import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
+import java.util.concurrent.atomic.AtomicLong as JAtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kyo.<
 import kyo.Abort
@@ -36,11 +39,12 @@ import scala.util.Try
 
 private[jsonl] object PlatformLock:
   private val pollInterval: Duration = 5.millis
+  private val sharedClaimSeq: JAtomicLong = new JAtomicLong(0L)
 
   private enum SlotState:
     case Pending
     case Releasing
-    case Shared(fd: Int, count: Int)
+    case Shared(fd: Int, sharedClaimPath: JPath, count: Int)
     case Exclusive(fd: Int)
 
   private enum AcquireAttempt:
@@ -72,13 +76,15 @@ private[jsonl] object PlatformLock:
     loop()
 
   private[jsonl] lazy val localHostname: String =
-    Try(InetAddress.getLocalHost.getHostName).toOption.getOrElse("")
+    Try(InetAddress.getLocalHost.getHostName).toOption
+      .filter(_.nonEmpty)
+      .getOrElse("localhost")
 
   def fileIdentity(path: FsPath): Maybe[String] < Sync =
     Sync.defer {
       Try {
         val attrs = Files.readAttributes(
-          java.nio.file.Path.of(path.value),
+          JPath.of(path.value),
           classOf[BasicFileAttributes]
         )
         Option(attrs.fileKey()).map(_.toString)
@@ -182,7 +188,28 @@ private[jsonl] object PlatformLock:
         val _ = unistd.write(fd, buf, bytes.length.toUSize)
       }
 
-  private def closeFdQuietly(fd: Int, clearMarker: Boolean): Unit =
+  private def writeSharedClaim(sentinelStr: String): JPath =
+    val pid = unistd.getpid()
+    val token = s"posix-$pid-${sharedClaimSeq.incrementAndGet()}"
+    val claimPath = JPath.of(s"$sentinelStr.shared.$token")
+    val payload = s"$localHostname\n$pid\n$token".getBytes(StandardCharsets.UTF_8)
+    val _ = Files.write(
+      claimPath,
+      payload,
+      StandardOpenOption.CREATE,
+      StandardOpenOption.TRUNCATE_EXISTING,
+      StandardOpenOption.WRITE
+    )
+    claimPath
+
+  private def closeFdQuietly(
+      fd: Int,
+      clearMarker: Boolean,
+      sharedClaimPath: Option[JPath]
+  ): Unit =
+    sharedClaimPath.foreach { p =>
+      val _ = Try(Files.deleteIfExists(p))
+    }
     if clearMarker then writeMarkerToFd(fd, "")
     val _ = fcntlSetLk(fd, fcntl.F_UNLCK)
     val _ = unistd.close(fd)
@@ -191,20 +218,21 @@ private[jsonl] object PlatformLock:
     err == posixErrno.EAGAIN || err == posixErrno.EACCES
 
   private def releaseLocal(key: String, mode: LockMode): Unit < Sync =
-    modifyRegistry[Maybe[(Int, Boolean)]] { map =>
+    modifyRegistry[Maybe[(Int, Boolean, Option[JPath])]] { map =>
       map.get(key) match
         case Some(SlotState.Exclusive(fd)) if mode == LockMode.Exclusive =>
-          (map.updated(key, SlotState.Releasing), Maybe.Present((fd, true)))
-        case Some(SlotState.Shared(fd, count)) if mode == LockMode.Shared =>
-          if count <= 1 then (map.updated(key, SlotState.Releasing), Maybe.Present((fd, false)))
-          else (map.updated(key, SlotState.Shared(fd, count - 1)), Maybe.empty)
+          (map.updated(key, SlotState.Releasing), Maybe.Present((fd, true, None)))
+        case Some(SlotState.Shared(fd, claimPath, count)) if mode == LockMode.Shared =>
+          if count <= 1 then
+            (map.updated(key, SlotState.Releasing), Maybe.Present((fd, false, Some(claimPath))))
+          else (map.updated(key, SlotState.Shared(fd, claimPath, count - 1)), Maybe.empty)
         case _ =>
           (map, Maybe.empty)
     }.map {
-      case Maybe.Absent                      => ()
-      case Maybe.Present((fd, wasExclusive)) =>
+      case Maybe.Absent                                 => ()
+      case Maybe.Present((fd, wasExclusive, claimPath)) =>
         Sync.defer {
-          try closeFdQuietly(fd, clearMarker = wasExclusive)
+          try closeFdQuietly(fd, clearMarker = wasExclusive, claimPath)
           finally removeRegistrySync(key)
         }
     }
@@ -231,9 +259,9 @@ private[jsonl] object PlatformLock:
             map.get(sentinelStr) match
               case None =>
                 (map.updated(sentinelStr, SlotState.Pending), AcquireAttempt.ClaimedPending)
-              case Some(SlotState.Shared(fd, count)) if shared =>
+              case Some(SlotState.Shared(fd, claimPath, count)) if shared =>
                 (
-                  map.updated(sentinelStr, SlotState.Shared(fd, count + 1)),
+                  map.updated(sentinelStr, SlotState.Shared(fd, claimPath, count + 1)),
                   AcquireAttempt.ReusedShared
                 )
               case _ =>
@@ -258,10 +286,25 @@ private[jsonl] object PlatformLock:
                     case Right(fd) =>
                       fcntlSetLk(fd, lockType) match
                         case Right(()) =>
-                          if !shared then
+                          if shared then
+                            Try(writeSharedClaim(sentinelStr)) match
+                              case scala.util.Success(claimPath) =>
+                                Right((fd, Option(claimPath)))
+                              case scala.util.Failure(ex) =>
+                                closeFdQuietly(fd, clearMarker = false, sharedClaimPath = None)
+                                Left(
+                                  Some(
+                                    JsonlFsError.IoFailure(
+                                      "withLock",
+                                      lockPath,
+                                      s"failed to publish shared lock claim for '$sentinelStr': ${ex.getMessage}"
+                                    )
+                                  )
+                                )
+                          else
                             val pid = unistd.getpid()
                             writeMarkerToFd(fd, s"${OsFileSystem.exclusiveMarkerPrefix}$pid\n")
-                          Right(fd)
+                            Right((fd, Option.empty[JPath]))
                         case Left(lkErr) =>
                           val _ = unistd.close(fd)
                           if isContendedErrno(lkErr) then Left(None)
@@ -279,25 +322,25 @@ private[jsonl] object PlatformLock:
                 .map {
                   case Left(errOpt) =>
                     modifyRegistry(map => (map - sentinelStr, Left(errOpt)))
-                  case Right(fd) =>
-                    // Dekker re-check after publishing our lock/marker to close cross-family TOCTOU.
+                  case Right((fd, claimPathOpt)) =>
+                    // Dekker re-check after publishing our lock + marker/shared claim to close cross-family TOCTOU.
                     Abort.run[Nothing](hasLiveNodeContender(hostFs, canonicalBase, mode)).map {
                       case Result.Success(false) =>
-                        val installed =
-                          if shared then SlotState.Shared(fd, 1)
-                          else SlotState.Exclusive(fd)
+                        val installed = claimPathOpt match
+                          case Some(claimPath) => SlotState.Shared(fd, claimPath, 1)
+                          case None            => SlotState.Exclusive(fd)
                         modifyRegistry(map => (map.updated(sentinelStr, installed), Right(())))
                       case Result.Success(true) =>
                         Sync
                           .defer {
-                            try closeFdQuietly(fd, clearMarker = !shared)
+                            try closeFdQuietly(fd, clearMarker = !shared, claimPathOpt)
                             finally removeRegistrySync(sentinelStr)
                           }
                           .map(_ => Left(None))
                       case Result.Panic(cause) =>
                         Sync
                           .defer {
-                            try closeFdQuietly(fd, clearMarker = !shared)
+                            try closeFdQuietly(fd, clearMarker = !shared, claimPathOpt)
                             finally removeRegistrySync(sentinelStr)
                           }
                           .map(_ => Abort.panic(cause))

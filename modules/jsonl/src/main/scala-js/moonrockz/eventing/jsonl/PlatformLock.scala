@@ -25,7 +25,7 @@ private[jsonl] object PlatformLock:
     Try {
       val osMod = js.Dynamic.global.require("node:os")
       osMod.hostname().toString
-    }.toOption.getOrElse("")
+    }.toOption.filter(_.nonEmpty).getOrElse("localhost")
 
   def fileIdentity(path: FsPath): Maybe[String] < Sync =
     Sync.defer {

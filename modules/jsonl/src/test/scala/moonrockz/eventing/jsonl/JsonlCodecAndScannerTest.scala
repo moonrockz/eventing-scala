@@ -436,5 +436,50 @@ class JsonlCodecAndScannerTest extends Test[Any]:
         case LogScanOutcome.OffsetOverflow(1, _) => true
         case _                                   => false)
     }
+
+    "produces identical outcomes under Incremental chunked scanning across arbitrary chunk boundaries" in {
+      val e1 = makeEvent(version = 1L, pos = 1L, id = "e1")
+      val e2 = makeEvent(version = 2L, pos = 2L, id = "e2")
+      val e3 = makeEvent(version = 3L, pos = 3L, id = "e3")
+      val batch2 = JsonlCodec.encodeEventBatch(Chunk(e1, e2)).toOption.get
+      val single3 = JsonlCodec.encodeEventBatch(Chunk(e3)).toOption.get
+      val line1 = JsonlCodec
+        .encodeEventLine(e1, Maybe.Present(BatchPosition.parse(0, 2).toOption.get))
+        .toOption
+        .get
+      val v2Line =
+        """{"v":2,"global_position":9,"stream_id":"s1","stream_version":9,"event_id":"e9","event_type":"t","recorded_at":1,"payload":{"json":1}}"""
+
+      val samples = Chunk(
+        batch2 ++ single3,
+        utf8(s"$line1\r\n") ++ single3,
+        batch2 ++ utf8("{\"v\":1,truncated"),
+        batch2 ++ utf8("{broken json}\n"),
+        batch2 ++ utf8("{broken json}\n") ++ single3,
+        batch2 ++ utf8(s"$line1\n"),
+        batch2 ++ utf8(s"$v2Line\n"),
+        batch2 ++ utf8("\n") ++ single3
+      )
+
+      def runChunked(bytes: Chunk[Byte], chunkSize: Int): LogScanOutcome =
+        @scala.annotation.tailrec
+        def loop(pos: Int, state: LogScanner.Incremental): LogScanOutcome =
+          if pos >= bytes.size then state.finish()
+          else
+            val nextEnd = math.min(bytes.size, pos + chunkSize)
+            state.feed(bytes.slice(pos, nextEnd)) match
+              case Left(terminal)   => terminal
+              case Right(nextState) => loop(nextEnd, nextState)
+        loop(0, LogScanner.Incremental.init(ByteOffset.zero))
+
+      val chunkSizes = Chunk(1, 7, 37, 128, 1024)
+      samples.foreach { sample =>
+        val expected = LogScanner.scanLogBytes(sample, ByteOffset.zero)
+        chunkSizes.foreach { cs =>
+          val actual = runChunked(sample, cs)
+          assert(actual == expected, s"chunkSize=$cs diverged: expected=$expected actual=$actual")
+        }
+      }
+    }
   }
 end JsonlCodecAndScannerTest

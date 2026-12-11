@@ -593,7 +593,70 @@ class OsFileSystemTest extends Test[Async]:
                 .unit
               _ <- Abort.run[CommandException](sleeper.waitFor).unit
 
-              // 5. Deleted claim file during body execution preserves body result (ownership loss never masks body).
+              // 5. Shared reader publishes 3-line RC7 `<sentinel>.shared.*` claim so Node exclusive
+              //    writers wait for existing POSIX shared readers (and dead shared claims are reclaimed)!
+              sharedClaimDuringHold <- Abort.run[JsonlFsError](
+                fs.withLock(lockPath, LockMode.Shared, LockTimeout.default, StaleLockTtl.default) {
+                  fs.listFiles(root).map { names =>
+                    names.filter(_.startsWith("store.lock.shared."))
+                  }
+                }
+              )
+              sharedClaimsAfterRelease <- Abort.run[JsonlFsError](
+                fs.listFiles(root).map(_.filter(_.startsWith("store.lock.shared.")))
+              )
+              // Simulate a live POSIX shared reader claim file (`store.lock.shared.posix-<livePid2>-1`):
+              // Exclusive MUST block (LockTimeoutExceeded) on ALL 3 targets (including Node.js!),
+              // while Shared MUST succeed concurrently!
+              nodePidPath2 <- unwrap(root.join("sleeper2.pid"))
+              pySleeperScript2 =
+                s"""import os, time
+                   |open(${"\""}${nodePidPath2.value}${"\""}, "w").write(str(os.getpid()))
+                   |time.sleep(0.30)
+                   |""".stripMargin
+              sleeper2 <- Abort
+                .run[CommandException](Command("python3", "-c", pySleeperScript2).spawn)
+                .map {
+                  case Result.Success(p)   => p
+                  case Result.Failure(err) => Abort.fail(err)
+                  case Result.Panic(cause) => Abort.panic(cause)
+                }
+              _ <- awaitFileExists(Path(nodePidPath2.value), 2_000)
+              pidBytes2 <- Abort.run[JsonlFsError](
+                fs.readRange(nodePidPath2, ByteOffset.zero, Maybe.empty)
+              )
+              livePid2 = pidBytes2 match
+                case Result.Success(b) => new String(b.toArray, StandardCharsets.UTF_8).trim
+                case _                 => livePid
+              liveSharedClaimPath2 <- unwrap(root.join(s"store.lock.shared.posix-$livePid2-1"))
+              liveSharedClaimBody2 = s"${PlatformLock.localHostname}\n$livePid2\nposix-$livePid2-1"
+              _ <- Abort.run[JsonlFsError](
+                fs.writeAtomic(liveSharedClaimPath2, utf8(liveSharedClaimBody2), SyncPolicy.NoSync)
+              )
+              exclBlockedBySharedReader <- Abort.run[JsonlFsError](
+                fs.withLock(lockPath, LockMode.Exclusive, t40, stale1s)(901)
+              )
+              sharedAllowedWithSharedReader <- Abort.run[JsonlFsError](
+                fs.withLock(lockPath, LockMode.Shared, t100, stale1s)(902)
+              )
+              _ <- Abort
+                .run[FileSystemException](FileSystem.host.remove(Path(liveSharedClaimPath2.value)))
+                .unit
+              _ <- Abort.run[CommandException](sleeper2.waitFor).unit
+              // Dead same-host POSIX shared claim (`store.lock.shared.posix-<deadPid>-1`) is ignored/reclaimed!
+              deadSharedClaimPath <- unwrap(root.join(s"store.lock.shared.posix-$deadPid-1"))
+              deadSharedClaimBody = s"${PlatformLock.localHostname}\n$deadPid\nposix-$deadPid-1"
+              _ <- Abort.run[JsonlFsError](
+                fs.writeAtomic(deadSharedClaimPath, utf8(deadSharedClaimBody), SyncPolicy.NoSync)
+              )
+              exclReclaimsDeadShared <- Abort.run[JsonlFsError](
+                fs.withLock(lockPath, LockMode.Exclusive, t500, StaleLockTtl.default)(903)
+              )
+              _ <- Abort
+                .run[FileSystemException](FileSystem.host.remove(Path(deadSharedClaimPath.value)))
+                .unit
+
+              // 6. Deleted claim file during body execution preserves body result (ownership loss never masks body).
               deletedDuringBody <- Abort.run[JsonlFsError](
                 fs.withLock(
                   lockPath,
@@ -613,7 +676,12 @@ class OsFileSystemTest extends Test[Async]:
               foreignBlocked,
               pidReady,
               liveNodeBlocked,
-              deletedDuringBody
+              deletedDuringBody,
+              sharedClaimDuringHold,
+              sharedClaimsAfterRelease,
+              exclBlockedBySharedReader,
+              sharedAllowedWithSharedReader,
+              exclReclaimsDeadShared
             )
           }
         yield
@@ -628,6 +696,15 @@ class OsFileSystemTest extends Test[Async]:
             case Result.Failure(JsonlFsError.LockTimeoutExceeded(_, _)) => true
             case _                                                      => false)
           assert(res._7 == Result.Success(88))
+          assert(res._8 match
+            case Result.Success(claims) => claims.nonEmpty
+            case _                      => false)
+          assert(res._9 == Result.Success(Chunk.empty))
+          assert(res._10 match
+            case Result.Failure(JsonlFsError.LockTimeoutExceeded(_, _)) => true
+            case _                                                      => false)
+          assert(res._11 == Result.Success(902))
+          assert(res._12 == Result.Success(903))
       }
     }
   }

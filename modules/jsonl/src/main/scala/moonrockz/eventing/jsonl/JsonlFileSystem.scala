@@ -148,6 +148,9 @@ object ByteLength:
   /** The zero byte length (`0`). */
   val zero: ByteLength = 0
 
+  /** Bounded chunk size (256 KiB) used when streaming log files into `LogScanner.Incremental`. */
+  private[jsonl] val defaultScanChunkSize: ByteLength = 262_144
+
   /** Parses a non-negative `Int` into a `ByteLength`. */
   def parse(value: Int): Either[JsonlFsError, ByteLength] =
     if value < 0 then Left(JsonlFsError.InvalidLength(value))

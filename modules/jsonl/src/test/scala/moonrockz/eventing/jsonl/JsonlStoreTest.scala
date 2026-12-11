@@ -56,10 +56,10 @@ class JsonlStoreTest extends Test[Async]:
       (clk, calls)
     }
 
-  private def openOrFail(
-      fs: InMemoryFileSystem,
+  private def openOrFail[FS <: JsonlFileSystem](
+      fs: FS,
       cfg: JsonlConfig
-  ): JsonlStore[InMemoryFileSystem] < (Async & Abort[Throwable]) =
+  ): JsonlStore[FS] < (Async & Abort[Throwable]) =
     Abort.run[JsonlOpenError](JsonlStore.open(fs, cfg)).map {
       case Result.Success(s)   => s
       case Result.Failure(err) => Abort.fail(new RuntimeException(s"unexpected open error: $err"))
@@ -845,6 +845,87 @@ class JsonlStoreTest extends Test[Async]:
         assert(queuedOutcome.isSuccess || (queuedOutcome match
           case Result.Failure(EventStoreError.StorageError(msg)) => msg.contains("closed")
           case _                                                 => false))
+    }
+
+    "rebuilds and tails log files strictly via bounded readRange chunks (never unbounded reads)" in {
+      for
+        inner <- InMemoryFileSystem.init
+        // Wrapper that FAILS if any log-scanning readRange passes Maybe.Absent AND caps each
+        // chunk to 48 bytes to exercise multi-chunk incremental scanning across line & batch boundaries!
+        boundedFs = new JsonlFileSystem:
+          override def mkdirAll(dir: FsPath) = inner.mkdirAll(dir)
+          override def fileStat(path: FsPath) = inner.fileStat(path)
+          override def readRange(
+              path: FsPath,
+              offset: ByteOffset,
+              length: Maybe[ByteLength]
+          ): Chunk[Byte] < (Async & Abort[JsonlFsError]) =
+            if path.value.endsWith(".jsonl") then
+              length match
+                case Maybe.Absent =>
+                  Abort.fail(
+                    JsonlFsError.IoFailure(
+                      "readRange",
+                      path,
+                      "unexpected unbounded readRange on .jsonl log file"
+                    )
+                  )
+                case Maybe.Present(req) =>
+                  val capped =
+                    if req == ByteLength.defaultScanChunkSize then ByteLength.parse(48).toOption.get
+                    else req
+                  inner.readRange(path, offset, Maybe.Present(capped))
+            else inner.readRange(path, offset, length)
+          override def appendBytes(path: FsPath, data: Chunk[Byte], sync: SyncPolicy) =
+            inner.appendBytes(path, data, sync)
+          override def repairPrefix(path: FsPath, validLength: ByteOffset, sync: SyncPolicy) =
+            inner.repairPrefix(path, validLength, sync)
+          override def writeAtomic(path: FsPath, data: Chunk[Byte], sync: SyncPolicy) =
+            inner.writeAtomic(path, data, sync)
+          override def listFiles(dir: FsPath) = inner.listFiles(dir)
+          override def withLock[A](
+              lockPath: FsPath,
+              mode: LockMode,
+              timeout: LockTimeout,
+              staleTtl: StaleLockTtl
+          )(body: => A < (Async & Abort[JsonlFsError])) =
+            inner.withLock(lockPath, mode, timeout, staleTtl)(body)
+          override def withInProcessGate[A](body: => A < (Async & Abort[JsonlFsError])) =
+            inner.withInProcessGate(body)
+        clock <- FakeClock.init(ts(1_700_000_000_000L))
+        dir = root("/store/bounded-chunk-scan")
+        cfg = JsonlConfig.directory(dir, clock.clock, JsonlLayout.SingleLog)
+        s1 <- openOrFail(boundedFs, cfg)
+        _ <- Abort.run[EventStoreError](
+          s1.eventStore.append(
+            sid("stream-a"),
+            ExpectedVersion.NoStream,
+            Chunk(proposed("e1", 1), proposed("e2", 2))
+          )
+        )
+        // Reopen on boundedFs: full index rebuild streams in 48-byte chunks without unbounded readRange!
+        s2 <- openOrFail(boundedFs, cfg)
+        reopenedAll <- Abort.run[EventStoreError](s2.eventStore.readAll(ReadAllOptions.default))
+        // Append another batch via s1 + torn tail; s2 repairs & tails strictly via bounded chunks!
+        _ <- Abort.run[EventStoreError](
+          s1.eventStore.append(
+            sid("stream-a"),
+            ExpectedVersion.Exact(sv(2)),
+            Chunk(proposed("e3", 3))
+          )
+        )
+        logPath = FsPath.fromRootDir(dir).join("events.jsonl").toOption.get
+        _ <- Abort.run[JsonlFsError](
+          inner.appendBytes(logPath, utf8("{\"v\":1,torn"), SyncPolicy.NoSync)
+        )
+        tailedAll <- Abort.run[EventStoreError](s2.eventStore.readAll(ReadAllOptions.default))
+        _ <- Abort.run[EventStoreError](s1.close)
+        _ <- Abort.run[EventStoreError](s2.close)
+      yield
+        assert(reopenedAll.map(_.map(_.eventId)) == Result.Success(Chunk(eid("e1"), eid("e2"))))
+        assert(
+          tailedAll.map(_.map(_.eventId)) == Result.Success(Chunk(eid("e1"), eid("e2"), eid("e3")))
+        )
     }
   }
 end JsonlStoreTest
