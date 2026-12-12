@@ -164,4 +164,115 @@ object PgArrayLiteral:
             sb.append(quoteElement(encodeByteaHex(bytes)))
             loop(idx + 1)
     loop(0)
+
+  /** Encodes raw bytes as a bare lowercase hexadecimal string (`"00ff"`) for `decode(v, 'hex')`. */
+  private def encodeRawHex(bytes: Chunk[Byte]): String =
+    val n = bytes.length
+    // Local StringBuilder for O(n) hex encoding; never escapes this method.
+    val sb = new java.lang.StringBuilder(n * 2)
+    @tailrec
+    def loop(idx: Int): String =
+      if idx >= n then sb.toString
+      else
+        val b = bytes(idx).toInt & 0xff
+        sb.append(hexDigits.charAt((b >>> 4) & 0x0f))
+        sb.append(hexDigits.charAt(b & 0x0f))
+        loop(idx + 1)
+    loop(0)
+
+  /** Encodes a `Chunk[Maybe[String]]` as a JSON array (`[null,"a"]`) for `array_nulls`-independent
+    * PostgreSQL `ARRAY(SELECT jsonb_array_elements_text($n::jsonb))` unpacking.
+    */
+  private[postgres] def encodeOptionalTextJsonArray(
+      values: Chunk[Maybe[String]]
+  ): Either[EventStoreError, String] =
+    val n = values.length
+    // Local StringBuilder for O(n) JSON array encoding; never escapes this method.
+    val sb = new java.lang.StringBuilder("[")
+    @tailrec
+    def loop(idx: Int): Either[EventStoreError, String] =
+      if idx >= n then
+        sb.append(']')
+        Right(sb.toString)
+      else
+        if idx > 0 then sb.append(',')
+        values(idx) match
+          case Maybe.Absent =>
+            sb.append("null")
+            loop(idx + 1)
+          case Maybe.Present(v) =>
+            if containsNul(v) then
+              Left(
+                EventStoreError.CodecError(
+                  CodecError.EncodeFailed(
+                    "PostgreSQL text[] array element cannot contain NUL (\\u0000)"
+                  )
+                )
+              )
+            else
+              sb.append(PgCodec.encodeCanonicalJson(kyo.Structure.Value.Str(v)))
+              loop(idx + 1)
+    loop(0)
+
+  /** Encodes a `Chunk[Maybe[Chunk[Byte]]]` as a JSON array of lowercase hex strings/nulls for
+    * `array_nulls`-independent
+    * `ARRAY(SELECT decode(v, 'hex') FROM jsonb_array_elements_text($n::jsonb) AS t(v))`.
+    */
+  private[postgres] def encodeOptionalHexByteaJsonArray(
+      values: Chunk[Maybe[Chunk[Byte]]]
+  ): String =
+    val n = values.length
+    // Local StringBuilder for O(n) JSON hex array encoding; never escapes this method.
+    val sb = new java.lang.StringBuilder("[")
+    @tailrec
+    def loop(idx: Int): String =
+      if idx >= n then
+        sb.append(']')
+        sb.toString
+      else
+        if idx > 0 then sb.append(',')
+        values(idx) match
+          case Maybe.Absent =>
+            sb.append("null")
+            loop(idx + 1)
+          case Maybe.Present(bytes) =>
+            sb.append('"').append(encodeRawHex(bytes)).append('"')
+            loop(idx + 1)
+    loop(0)
+
+  /** Encodes a `Chunk[Maybe[String]]` of JSON documents as a wrapped JSON array (`[null,[<doc>]]`)
+    * so SQL `NULL` (`null`) stays distinct from JSON `null` (`[null]`) under
+    * `ARRAY(SELECT CASE WHEN jsonb_typeof(e) = 'null' THEN NULL::jsonb ELSE e->0 END FROM jsonb_array_elements($n::jsonb) AS t(e))`
+    * independently of PostgreSQL's `array_nulls` setting.
+    */
+  private[postgres] def encodeWrappedOptionalJsonbJsonArray(
+      values: Chunk[Maybe[String]]
+  ): Either[EventStoreError, String] =
+    val n = values.length
+    // Local StringBuilder for O(n) wrapped JSON array encoding; never escapes this method.
+    val sb = new java.lang.StringBuilder("[")
+    @tailrec
+    def loop(idx: Int): Either[EventStoreError, String] =
+      if idx >= n then
+        sb.append(']')
+        Right(sb.toString)
+      else
+        if idx > 0 then sb.append(',')
+        values(idx) match
+          case Maybe.Absent =>
+            sb.append("null")
+            loop(idx + 1)
+          case Maybe.Present(doc) =>
+            if containsNul(doc) then
+              Left(
+                EventStoreError.CodecError(
+                  CodecError.EncodeFailed(
+                    "PostgreSQL jsonb[] array element cannot contain NUL (\\u0000)"
+                  )
+                )
+              )
+            else
+              sb.append('[').append(doc).append(']')
+              loop(idx + 1)
+    loop(0)
 end PgArrayLiteral
