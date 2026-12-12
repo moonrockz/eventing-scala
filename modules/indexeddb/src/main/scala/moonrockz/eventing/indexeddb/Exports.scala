@@ -44,11 +44,15 @@ export idbCore.{
   IdbTxResponse,
   IdbTxStep,
   InMemoryIdbBackend,
+  IndexedDbCheckpointStore,
   IndexedDbCloseReason,
   IndexedDbCodecError,
   IndexedDbConfig,
   IndexedDbConfigError,
+  IndexedDbEngine,
+  IndexedDbEventStore,
   IndexedDbInlineProjection,
   IndexedDbOpenError,
+  IndexedDbSnapshotStore,
   ProjectionStoreSpec
 }
