@@ -505,6 +505,10 @@ class PostgresWireContractTest extends Test:
         case other => throw new AssertionError(s"Unexpected PgCoordinatorError: $other")
       assert(jsonEquals(coordConnWire, field(coordErrs, "connectionError", "ce")))
 
+      // Recorded Scala/MoonBit difference: `PgCoordinatorError.LeaseAlreadyReleased` in Scala is a
+      // unit case (the handle itself exposes `PgLeaderLease.lockKey`), whereas the MoonBit wire
+      // vector carries `lockKey` inside `leaseAlreadyReleased`. Verify `LeaseAlreadyReleased`
+      // directly and check that `AdvisoryLockKey.fromLong` preserves the negative 64-bit fixture key.
       val coordRelLock = asDecimalLong(
         field(
           asObj(
@@ -520,19 +524,14 @@ class PostgresWireContractTest extends Test:
         ),
         "coordinatorErrors.leaseAlreadyReleased.lockKey"
       )
-      val unlockKey = AdvisoryLockKey.fromLong(coordRelLock)
-      val coordUnlockErr: PgCoordinatorError = PgCoordinatorError.UnlockFailed(unlockKey)
-      assert(
-        coordUnlockErr == PgCoordinatorError.UnlockFailed(
-          AdvisoryLockKey.fromLong(-9007199254740993L)
-        )
-      )
-      assert(
-        jsonEquals(
-          wireTag("leaseAlreadyReleased", obj("lockKey" -> longStr(unlockKey.toLong))),
-          field(coordErrs, "leaseAlreadyReleased", "ce")
-        )
-      )
+      val fixtureLockKey = AdvisoryLockKey.fromLong(coordRelLock)
+      val leaseAlreadyReleasedErr: PgCoordinatorError = PgCoordinatorError.LeaseAlreadyReleased
+      val leaseAlreadyReleasedWire = leaseAlreadyReleasedErr match
+        case PgCoordinatorError.LeaseAlreadyReleased =>
+          wireTag("leaseAlreadyReleased", obj("lockKey" -> longStr(fixtureLockKey.toLong)))
+        case other => throw new AssertionError(s"Unexpected PgCoordinatorError: $other")
+      assert(fixtureLockKey.toLong == -9007199254740993L)
+      assert(jsonEquals(leaseAlreadyReleasedWire, field(coordErrs, "leaseAlreadyReleased", "ce")))
       assert(
         coordErrs.keySet == Set(
           "connectionError",
