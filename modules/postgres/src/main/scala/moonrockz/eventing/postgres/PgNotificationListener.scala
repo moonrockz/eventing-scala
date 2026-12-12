@@ -356,12 +356,31 @@ object PgNotificationListener:
               }
             }
           )
+          listenTimeout = connection.queryTimeout match
+            case Present(qt) => qt.toKyoDuration
+            case Absent      => Duration.Infinity
+          listenEff =
+            if listenTimeout == Duration.Infinity then
+              conn.simpleExecute(s"LISTEN ${channel.quoted}").unit
+            else Async.timeout(listenTimeout)(conn.simpleExecute(s"LISTEN ${channel.quoted}").unit)
           _ <- Abort
-            .run[SqlException](conn.simpleExecute(s"LISTEN ${channel.quoted}").unit)
+            .run[Timeout](Abort.run[SqlException](listenEff))
             .map {
-              case Result.Success(_)   => ()
-              case Result.Failure(err) =>
+              case Result.Success(Result.Success(_))   => ()
+              case Result.Success(Result.Failure(err)) =>
                 Abort.fail(PgListenerError.ConnectionError(err.message))
+              case Result.Success(Result.Panic(err)) =>
+                Abort.fail(
+                  PgListenerError.ConnectionError(
+                    Option(err.getMessage).getOrElse(err.getClass.getName)
+                  )
+                )
+              case Result.Failure(_) =>
+                Abort.fail(
+                  PgListenerError.ConnectionError(
+                    s"LISTEN ${channel.quoted} timed out after ${listenTimeout.toMillis}ms"
+                  )
+                )
               case Result.Panic(err) =>
                 Abort.fail(
                   PgListenerError.ConnectionError(

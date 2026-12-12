@@ -688,68 +688,92 @@ final class PgEventStore private (
       }
     }
 
+  private def runBoundedSavepointOp(
+      session: PgTxSession,
+      label: String
+  )(
+      op: Connection => Unit < (Async & Abort[SqlException])
+  ): Unit < (Async & Abort[EventStoreError]) =
+    val timeout = session.queryTimeout
+    session.sqlGate.withPermit {
+      Scope.run {
+        for
+          finished <- AtomicBoolean.init(false)
+          _ <- Scope.ensure {
+            Async.uninterruptible {
+              finished.get.flatMap { ok =>
+                if ok then ((): Unit < kyo.Sync) else session.markWireTainted
+              }
+            }
+          }
+          bounded = (
+            if timeout == Duration.Infinity then op(session.conn)
+            else Async.timeout(timeout)(op(session.conn))
+          ): Unit < (Async & Abort[SqlException] & Abort[Timeout])
+          res <- Abort.run[Timeout](Abort.run[SqlException](bounded))
+          _ <- res match
+            case Result.Success(Result.Success(_)) =>
+              Async.uninterruptible(finished.set(true))
+            case Result.Success(Result.Failure(sqlErr)) =>
+              val mark =
+                sqlErr match
+                  case _: SqlServerException => session.markRollbackOnly
+                  case _                     => session.markWireTainted
+              Async
+                .uninterruptible(finished.set(true).andThen(mark))
+                .andThen(Abort.fail(PgErrors.toStorageError(sqlErr)))
+            case Result.Success(Result.Panic(err)) =>
+              Async
+                .uninterruptible(finished.set(true).andThen(session.markWireTainted))
+                .andThen(Abort.panic(err))
+            case Result.Failure(_) =>
+              Async
+                .uninterruptible(finished.set(true).andThen(session.markWireTainted))
+                .andThen(
+                  Abort.fail(
+                    EventStoreError.StorageError(
+                      s"PostgreSQL $label timed out after ${timeout.toMillis}ms"
+                    )
+                  )
+                )
+            case Result.Panic(err) =>
+              Async
+                .uninterruptible(finished.set(true).andThen(session.markWireTainted))
+                .andThen(Abort.panic(err))
+        yield ()
+      }
+    }
+
   private def openAppendSavepoint(
       session: PgTxSession,
       spActive: AtomicBoolean
   ): Unit < (Async & Abort[EventStoreError]) =
-    session.sqlGate.withPermit {
-      Async.uninterruptible {
-        Abort.run[SqlException](session.conn.savepoint(appendSavepointName)).flatMap {
-          case Result.Success(_)      => spActive.set(true)
-          case Result.Failure(sqlErr) =>
-            session.markRollbackOnly.andThen(Abort.fail(PgErrors.toStorageError(sqlErr)))
-          case Result.Panic(err) =>
-            session.markWireTainted.andThen(Abort.panic(err))
-        }
-      }
-    }
+    runBoundedSavepointOp(session, "SAVEPOINT")(_.savepoint(appendSavepointName))
+      .andThen(Async.uninterruptible(spActive.set(true)))
 
   private def releaseAppendSavepoint(
       session: PgTxSession,
       spActive: AtomicBoolean
   ): Unit < (Async & Abort[EventStoreError]) =
-    session.sqlGate.withPermit {
-      Async.uninterruptible {
-        Abort.run[SqlException](session.conn.releaseSavepoint(appendSavepointName)).flatMap {
-          case Result.Success(_)      => spActive.set(false)
-          case Result.Failure(sqlErr) =>
-            session.markRollbackOnly.andThen(Abort.fail(PgErrors.toStorageError(sqlErr)))
-          case Result.Panic(err) =>
-            session.markWireTainted.andThen(Abort.panic(err))
-        }
-      }
-    }
+    runBoundedSavepointOp(session, "RELEASE SAVEPOINT")(_.releaseSavepoint(appendSavepointName))
+      .andThen(Async.uninterruptible(spActive.set(false)))
 
   private def rollbackAndReleaseSavepointConfirmed(
       session: PgTxSession,
       spActive: AtomicBoolean
   ): Unit < (Async & Abort[EventStoreError]) =
-    session.sqlGate.withPermit {
-      Async.uninterruptible {
-        spActive.get.flatMap { active =>
-          if !active then ((): Unit < (Async & Abort[EventStoreError]))
-          else
-            Abort
-              .run[SqlException](
-                session.conn
-                  .rollbackToSavepoint(appendSavepointName)
-                  .andThen(session.conn.releaseSavepoint(appendSavepointName))
-              )
-              .flatMap {
-                case Result.Success(_)      => spActive.set(false)
-                case Result.Failure(sqlErr) =>
-                  spActive
-                    .set(false)
-                    .andThen(session.markRollbackOnly)
-                    .andThen(Abort.fail(PgErrors.toStorageError(sqlErr)))
-                case Result.Panic(err) =>
-                  spActive
-                    .set(false)
-                    .andThen(session.markWireTainted)
-                    .andThen(Abort.panic(err))
-              }
+    spActive.get.flatMap { active =>
+      if !active then ((): Unit < (Async & Abort[EventStoreError]))
+      else
+        Scope.run {
+          for
+            _ <- Scope.ensure(Async.uninterruptible(spActive.set(false)))
+            _ <- runBoundedSavepointOp(session, "ROLLBACK TO SAVEPOINT")(c =>
+              c.rollbackToSavepoint(appendSavepointName)
+                .andThen(c.releaseSavepoint(appendSavepointName))
+            )
+          yield ()
         }
-      }
     }
 
   private def rollbackAndReleaseSavepointQuietly(
@@ -767,16 +791,16 @@ final class PgEventStore private (
                 if tainted then ((): Unit < Async)
                 else
                   session.sqlGate.withPermit {
-                    Abort
-                      .run[SqlException](
-                        session.conn
-                          .rollbackToSavepoint(appendSavepointName)
-                          .andThen(session.conn.releaseSavepoint(appendSavepointName))
-                      )
-                      .flatMap {
-                        case Result.Success(_) => ((): Unit < Async)
-                        case _                 => session.markWireTainted
-                      }
+                    val rbEff: Unit < (Async & Abort[SqlException] & Abort[Timeout]) =
+                      val raw = session.conn
+                        .rollbackToSavepoint(appendSavepointName)
+                        .andThen(session.conn.releaseSavepoint(appendSavepointName))
+                      if session.queryTimeout == Duration.Infinity then raw
+                      else Async.timeout(session.queryTimeout)(raw)
+                    Abort.run[Timeout](Abort.run[SqlException](rbEff)).flatMap {
+                      case Result.Success(Result.Success(_)) => ((): Unit < Async)
+                      case _                                 => session.markWireTainted
+                    }
                   }
               }
             )
@@ -1627,7 +1651,7 @@ final class PgEventStore private (
     txContext match
       case PgTxContext.Autocommit | PgTxContext.StoreOwnedTx => ()
       case PgTxContext.CallerOwnedTxSavepoint                =>
-        runConnUnit(conn.savepoint("eventing_append_sp"))
+        runConnUnit(conn)(_.savepoint("eventing_append_sp"))
 
   private def executeOnSuccess(
       conn: Connection,
@@ -1636,7 +1660,7 @@ final class PgEventStore private (
     txContext match
       case PgTxContext.Autocommit | PgTxContext.StoreOwnedTx => ()
       case PgTxContext.CallerOwnedTxSavepoint                =>
-        runConnUnit(conn.releaseSavepoint("eventing_append_sp"))
+        runConnUnit(conn)(_.releaseSavepoint("eventing_append_sp"))
 
   private def executeOnErrorRecovery(
       conn: Connection,
@@ -1646,26 +1670,38 @@ final class PgEventStore private (
     txContext match
       case PgTxContext.Autocommit   => ()
       case PgTxContext.StoreOwnedTx =>
+        val timeout = pool.client.config.queryTimeout
         Async
           .uninterruptible {
+            val rbEff: Unit < (Async & Abort[SqlException] & Abort[Timeout]) =
+              if timeout == Duration.Infinity then conn.rollbackTransaction
+              else Async.timeout(timeout)(conn.rollbackTransaction)
             txOpenOpt
               .fold((): Unit < kyo.Sync)(_.set(false))
-              .andThen(Abort.run[SqlException](conn.rollbackTransaction))
+              .andThen(Abort.run[Timeout](Abort.run[SqlException](rbEff)))
               .flatMap {
-                case res @ Result.Success(_) =>
-                  (res: Result[SqlException, Unit] < Async)
+                case res @ Result.Success(Result.Success(_)) =>
+                  (res: Result[Timeout, Result[SqlException, Unit]] < Async)
                 case res =>
                   Abort.run[SqlException](conn.close).andThen(res)
               }
           }
           .flatMap {
-            case Result.Success(_)      => ()
-            case Result.Failure(sqlErr) => Abort.fail(PgErrors.toStorageError(sqlErr))
-            case Result.Panic(err)      => Abort.panic(err)
+            case Result.Success(Result.Success(_))      => ()
+            case Result.Success(Result.Failure(sqlErr)) =>
+              Abort.fail(PgErrors.toStorageError(sqlErr))
+            case Result.Success(Result.Panic(err)) => Abort.panic(err)
+            case Result.Failure(_)                 =>
+              Abort.fail(
+                EventStoreError.StorageError(
+                  s"PostgreSQL transaction ROLLBACK timed out after ${timeout.toMillis}ms"
+                )
+              )
+            case Result.Panic(err) => Abort.panic(err)
           }
       case PgTxContext.CallerOwnedTxSavepoint =>
-        runConnUnit(conn.rollbackToSavepoint(appendSavepointName))
-          .andThen(runConnUnit(conn.releaseSavepoint(appendSavepointName)))
+        runConnUnit(conn)(_.rollbackToSavepoint(appendSavepointName))
+          .andThen(runConnUnit(conn)(_.releaseSavepoint(appendSavepointName)))
 
   private def executeOnRetryPrepare(
       conn: Connection,
@@ -1682,7 +1718,7 @@ final class PgEventStore private (
               case Some(txOpen) => beginOwnedTransaction(conn, session, txOpen)
               case None         =>
                 for
-                  _ <- runConnUnit(conn.beginTransaction(kyo.Absent, readOnly = false))
+                  _ <- runConnUnit(conn)(_.beginTransaction(kyo.Absent, readOnly = false))
                   _ <- session.runWireOp(poisonSessionOnAnySqlError = true)(
                     _.simpleExecute("SET LOCAL standard_conforming_strings = on").unit
                   )
@@ -1692,22 +1728,12 @@ final class PgEventStore private (
                 yield ()
           case None =>
             for
-              _ <- Async.uninterruptible {
-                Abort
-                  .run[SqlException](conn.beginTransaction(kyo.Absent, readOnly = false))
-                  .flatMap {
-                    case Result.Success(_) =>
-                      txOpenOpt.fold((): Unit < kyo.Sync)(_.set(true))
-                    case Result.Failure(sqlErr) =>
-                      Abort.fail(PgErrors.toStorageError(sqlErr))
-                    case Result.Panic(err) =>
-                      Abort.panic(err)
-                  }
-              }
-              _ <- runConnUnit(
-                conn.simpleExecute("SET LOCAL standard_conforming_strings = on").unit
+              _ <- runConnUnit(conn)(_.beginTransaction(kyo.Absent, readOnly = false))
+              _ <- Async.uninterruptible(txOpenOpt.fold((): Unit < kyo.Sync)(_.set(true)))
+              _ <- runConnUnit(conn)(
+                _.simpleExecute("SET LOCAL standard_conforming_strings = on").unit
               )
-              _ <- runConnUnit(conn.simpleExecute("SET LOCAL array_nulls = on").unit)
+              _ <- runConnUnit(conn)(_.simpleExecute("SET LOCAL array_nulls = on").unit)
             yield ()
 
   private def recoverQuietly(
@@ -1715,32 +1741,41 @@ final class PgEventStore private (
       txContext: PgTxContext,
       txOpenOpt: Option[AtomicBoolean]
   ): Unit < Async =
+    val timeout = pool.client.config.queryTimeout
     Async.uninterruptible {
       txContext match
         case PgTxContext.Autocommit   => ()
         case PgTxContext.StoreOwnedTx =>
+          val rbEff: Unit < (Async & Abort[SqlException] & Abort[Timeout]) =
+            if timeout == Duration.Infinity then conn.rollbackTransaction
+            else Async.timeout(timeout)(conn.rollbackTransaction)
           txOpenOpt
             .fold((): Unit < kyo.Sync)(_.set(false))
             .andThen(
-              Abort.run[SqlException](conn.rollbackTransaction).flatMap {
-                case Result.Success(_) => ((): Unit < Async)
-                case _                 => Abort.run[SqlException](conn.close).unit
+              Abort.run[Timeout](Abort.run[SqlException](rbEff)).flatMap {
+                case Result.Success(Result.Success(_)) => ((): Unit < Async)
+                case _                                 => Abort.run[SqlException](conn.close).unit
               }
             )
         case PgTxContext.CallerOwnedTxSavepoint =>
-          Abort
-            .run[SqlException](
-              conn
-                .rollbackToSavepoint(appendSavepointName)
-                .andThen(conn.releaseSavepoint(appendSavepointName))
-            )
-            .unit
+          val spEff: Unit < (Async & Abort[SqlException] & Abort[Timeout]) =
+            val raw = conn
+              .rollbackToSavepoint(appendSavepointName)
+              .andThen(conn.releaseSavepoint(appendSavepointName))
+            if timeout == Duration.Infinity then raw
+            else Async.timeout(timeout)(raw)
+          Abort.run[Timeout](Abort.run[SqlException](spEff)).flatMap {
+            case Result.Success(Result.Success(_)) => ((): Unit < Async)
+            case _                                 => Abort.run[SqlException](conn.close).unit
+          }
     }
 
   private def runConnUnit(
-      action: => Unit < (Async & Abort[SqlException])
+      conn: Connection
+  )(
+      op: Connection => Unit < (Async & Abort[SqlException])
   ): Unit < (Async & Abort[EventStoreError]) =
-    Abort.run[SqlException](action).map {
+    pool.runBoundedOnConn(conn)(op).map {
       case Result.Success(_)      => ()
       case Result.Failure(sqlErr) => Abort.fail(PgErrors.toStorageError(sqlErr))
       case Result.Panic(err)      => Abort.panic(err)

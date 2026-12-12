@@ -802,5 +802,61 @@ class PgEventStoreIntegrationTest extends Test:
         }
       }
     }
+
+    "enforces configured queryTimeout when schema bootstrap blocks on an advisory lock and keeps pool healthy" in {
+      PgTestSupport.expectOk {
+        PgTestSupport.withIsolatedPg(tag = "bootto") { env =>
+          val shortCfg = PgTestSupport.connectionConfig(
+            queryTimeout = Maybe.Present(PgTestSupport.must(DurationMillis.parse(250L)))
+          )
+          Scope.run {
+            for
+              shortPool <- PgPool.scoped(
+                shortCfg,
+                PgTestSupport.must(PoolConfig.parse(minConnections = 1, maxConnections = 1))
+              )
+              locked <- Promise.init[Unit, Any]
+              releaseLock <- Promise.init[Unit, Any]
+              holder <- Fiber.initUnscoped {
+                Abort.run[EventStoreError] {
+                  env.eventStore.withTransaction { tx =>
+                    for
+                      _ <- tx.query(
+                        PgQuery
+                          .sql("SELECT pg_advisory_xact_lock(")
+                          .param(PgParam.Int64(env.layout.bootstrapLockKey.toLong))
+                          .sql("::bigint)")
+                      )
+                      _ <- locked.completeUnitDiscard
+                      _ <- releaseLock.get
+                    yield ()
+                  }
+                }
+              }
+              _ <- Scope.ensure(releaseLock.completeUnitDiscard.andThen(holder.getResult.unit))
+              _ <- locked.get
+              timedOutRes <- Abort.run[EventStoreError](
+                PgEventStore.open(shortPool, env.storeConfig)
+              )
+              _ <- releaseLock.completeUnitDiscard
+              holderRes <- holder.get
+              // Size-1 pool evicts the timed-out bootstrap connection and initializes cleanly once released.
+              reopened <- PgEventStore.open(shortPool, env.storeConfig)
+              appended <- reopened.append(
+                PgTestSupport.streamId("after-bootstrap-timeout"),
+                ExpectedVersion.NoStream,
+                Chunk(PgTestSupport.proposedJson("bt-1", "Ev", 1L))
+              )
+            yield
+              assert(holderRes.isSuccess)
+              assert(timedOutRes match
+                case Result.Failure(EventStoreError.StorageError(msg)) =>
+                  msg.contains("bootstrap") && msg.contains("timed out")
+                case _ => false)
+              assert(appended.nextExpectedVersion == Maybe.Present(StreamVersion.first))
+          }
+        }
+      }
+    }
   }
 end PgEventStoreIntegrationTest

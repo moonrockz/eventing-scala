@@ -3,10 +3,13 @@ package moonrockz.eventing.postgres
 import kyo.Abort
 import kyo.Async
 import kyo.AtomicBoolean
+import kyo.Duration
+import kyo.Maybe
 import kyo.Result
 import kyo.Scope
 import kyo.SqlException
 import kyo.Sync
+import kyo.Timeout
 import kyo.`<`
 import kyo.internal.postgres.PostgresConnection
 import moonrockz.eventing.ProjectionName
@@ -38,6 +41,7 @@ final class PgLeaderLease private[postgres] (
     val lockKey: AdvisoryLockKey,
     val backendPid: Int,
     private val conn: PostgresConnection,
+    private val queryTimeout: Duration,
     private val releasedFlag: AtomicBoolean,
     private val gate: PgFifoGate
 ):
@@ -47,7 +51,7 @@ final class PgLeaderLease private[postgres] (
 
   /** Probes PostgreSQL on the dedicated session to confirm the session is alive and still holds
     * `lockKey` in `pg_locks`. Returns `false` cleanly (and marks the lease released) if the session
-    * was terminated (for example via `pg_terminate_backend`) or already released.
+    * was terminated (for example via `pg_terminate_backend`), timed out, or already released.
     */
   def verifyHeld: Boolean < Async =
     releasedFlag.get.flatMap { alreadyReleased =>
@@ -62,8 +66,11 @@ final class PgLeaderLease private[postgres] (
                 s"SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() " +
                   s"AND locktype = 'advisory' AND granted AND objsubid = 1 " +
                   s"AND ((classid::bigint << 32) | (objid::bigint & 4294967295)) = '${lockKey.toLong}'::bigint)"
-              Abort.run[SqlException](conn.simpleQuery(sql)).flatMap {
-                case Result.Success(rows) if rows.nonEmpty =>
+              val queryEff =
+                if queryTimeout == Duration.Infinity then conn.simpleQuery(sql)
+                else Async.timeout(queryTimeout)(conn.simpleQuery(sql))
+              Abort.run[Timeout](Abort.run[SqlException](queryEff)).flatMap {
+                case Result.Success(Result.Success(rows)) if rows.nonEmpty =>
                   PgCodec.readRequiredBool(rows(0), 0).flatMap {
                     case Right(true) => (true: Boolean < Async)
                     case _           =>
@@ -88,27 +95,48 @@ final class PgLeaderLease private[postgres] (
         Async.uninterruptible {
           gate.withPermit {
             val unlockSql = s"SELECT pg_advisory_unlock('${lockKey.toLong}'::bigint)"
+            val unlockEff =
+              if queryTimeout == Duration.Infinity then conn.simpleQuery(unlockSql)
+              else Async.timeout(queryTimeout)(conn.simpleQuery(unlockSql))
             for
-              res <- Abort.run[SqlException](conn.simpleQuery(unlockSql))
+              res <- Abort.run[Timeout](Abort.run[SqlException](unlockEff))
               (healthySocket, unlocked) <- res match
-                case Result.Success(rows) if rows.nonEmpty =>
+                case Result.Success(Result.Success(rows)) if rows.nonEmpty =>
                   PgCodec.readRequiredBool(rows(0), 0).map {
                     case Right(flag) => (true, Right(flag))
                     case Left(err)   =>
                       (true, Left(PgCoordinatorError.ConnectionError(err.toString)))
                   }
-                case Result.Success(_) =>
+                case Result.Success(Result.Success(_)) =>
                   ((
                     true,
                     Left(
                       PgCoordinatorError.ConnectionError("pg_advisory_unlock returned no row")
                     )
                   ): (Boolean, Either[PgCoordinatorError, Boolean]) < Async)
-                case Result.Failure(sqlErr) =>
+                case Result.Success(Result.Failure(sqlErr)) =>
                   ((false, Left(PgCoordinatorError.ConnectionError(sqlErr.message))): (
                       Boolean,
                       Either[PgCoordinatorError, Boolean]
                   ) < Async)
+                case Result.Success(Result.Panic(err)) =>
+                  ((
+                    false,
+                    Left(
+                      PgCoordinatorError.ConnectionError(
+                        Option(err.getMessage).getOrElse(err.getClass.getName)
+                      )
+                    )
+                  ): (Boolean, Either[PgCoordinatorError, Boolean]) < Async)
+                case Result.Failure(_) =>
+                  ((
+                    false,
+                    Left(
+                      PgCoordinatorError.ConnectionError(
+                        s"pg_advisory_unlock timed out after ${queryTimeout.toMillis}ms"
+                      )
+                    )
+                  ): (Boolean, Either[PgCoordinatorError, Boolean]) < Async)
                 case Result.Panic(err) =>
                   ((
                     false,
@@ -174,11 +202,29 @@ final class PgLeaderCoordinator(val connection: PgConnectionConfig):
               }
             }
           )
+          queryTimeout = connection.queryTimeout match
+            case Maybe.Present(qt) => qt.toKyoDuration
+            case Maybe.Absent      => Duration.Infinity
           lockSql = s"SELECT pg_try_advisory_lock('${lockKey.toLong}'::bigint)"
-          rows <- Abort.run[SqlException](conn.simpleQuery(lockSql)).map {
-            case Result.Success(r)   => r
-            case Result.Failure(err) =>
+          lockEff =
+            if queryTimeout == Duration.Infinity then conn.simpleQuery(lockSql)
+            else Async.timeout(queryTimeout)(conn.simpleQuery(lockSql))
+          rows <- Abort.run[Timeout](Abort.run[SqlException](lockEff)).map {
+            case Result.Success(Result.Success(r))   => r
+            case Result.Success(Result.Failure(err)) =>
               Abort.fail(PgCoordinatorError.ConnectionError(err.message))
+            case Result.Success(Result.Panic(err)) =>
+              Abort.fail(
+                PgCoordinatorError.ConnectionError(
+                  Option(err.getMessage).getOrElse(err.getClass.getName)
+                )
+              )
+            case Result.Failure(_) =>
+              Abort.fail(
+                PgCoordinatorError.ConnectionError(
+                  s"pg_try_advisory_lock timed out after ${queryTimeout.toMillis}ms"
+                )
+              )
             case Result.Panic(err) =>
               Abort.fail(
                 PgCoordinatorError.ConnectionError(
@@ -214,6 +260,7 @@ final class PgLeaderCoordinator(val connection: PgConnectionConfig):
                         lockKey = lockKey,
                         backendPid = conn.processId,
                         conn = conn,
+                        queryTimeout = queryTimeout,
                         releasedFlag = releasedFlag,
                         gate = gate
                       )
