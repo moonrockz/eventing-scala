@@ -106,7 +106,10 @@ lazy val root = (project in file("."))
     jsonl.native,
     sqlite.jvm,
     sqlite.js,
-    sqlite.native
+    sqlite.native,
+    postgres.jvm,
+    postgres.js,
+    postgres.native
   )
   .settings(
     name := "eventing-scala",
@@ -344,6 +347,33 @@ lazy val sqlite = crossProject(JVMPlatform, JSPlatform, NativePlatform)
     kyoTestNativeSettings,
     Compile / unmanagedSourceDirectories += baseDirectory.value.getParentFile / "src" / "main" / "scala-native",
     Test / unmanagedSourceDirectories += baseDirectory.value.getParentFile / "src" / "test" / "scala-native",
+    nativeConfig ~= (_.withLinkingOptions(
+      _.++(nativeOpenSslLinkingOptions())
+    ))
+  )
+
+// Production PostgreSQL EventStore, CheckpointStore, SnapshotStore, async coordination,
+// and inline projections built on kyo-sql-postgres (JVM, Scala.js on Node.js, Scala Native).
+lazy val postgres = crossProject(JVMPlatform, JSPlatform, NativePlatform)
+  .crossType(CrossType.Pure)
+  .in(file("modules/postgres"))
+  .dependsOn(core, testkit % Test)
+  .settings(
+    name := "eventing-postgres",
+    scalacOptions ++= commonScalacOptions,
+    libraryDependencies ++= Seq(
+      kyo("kyo-sql-postgres"),
+      kyo("kyo-schema-json")
+    ),
+    kyoDependencyCheckSettings
+  )
+  .jvmSettings(
+    kyoTestJvmSettings,
+    Test / fork := true
+  )
+  .jsSettings(kyoTestJsSettings)
+  .nativeSettings(
+    kyoTestNativeSettings,
     nativeConfig ~= (_.withLinkingOptions(
       _.++(nativeOpenSslLinkingOptions())
     ))
