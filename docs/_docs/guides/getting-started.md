@@ -11,7 +11,7 @@ title: Getting Started
 Add `eventing-core` and only the storage adapters or test kits that your module needs:
 
 ```sbt
-val eventingVersion = "0.1.0-SNAPSHOT"
+val eventingVersion = "0.5.0"
 
 libraryDependencies ++= Seq(
   "io.github.moonrockz" %% "eventing-core"    % eventingVersion,
