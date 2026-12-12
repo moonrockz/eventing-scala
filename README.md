@@ -8,11 +8,13 @@ This repository is a port of [moonrockz/eventing](https://github.com/moonrockz/e
 Wave A (`event-primitives`, `decider-view-reactor`, `event-codec-upcasting`), Wave B
 (`event-store-contract`, `testing-kits`, `in-memory-event-store`), Wave C
 (`jsonl-format-and-config`, `jsonl-event-store`, `jsonl-runtime-and-recovery`), Wave D.1
-(`sqlite-connection-schema`, `sqlite-event-store`, `sqlite-inline-projections`), and Wave D.2
+(`sqlite-connection-schema`, `sqlite-event-store`, `sqlite-inline-projections`), Wave D.2
 (`postgres-schema-and-config`, `postgres-event-store`, `postgres-async-coordination`,
-`postgres-inline-projections`, `postgres-conformance-testing`) are implemented across
-`eventing-core`, `eventing-testkit`, `eventing-conformance`, `eventing-memory`, `eventing-jsonl`,
-`eventing-sqlite`, and `eventing-postgres`.
+`postgres-inline-projections`, `postgres-conformance-testing`), and Wave E
+(`indexeddb-schema-and-config`, `indexeddb-event-store`,
+`indexeddb-inline-projections-and-sync`) are implemented across `eventing-core`,
+`eventing-testkit`, `eventing-conformance`, `eventing-memory`, `eventing-jsonl`,
+`eventing-sqlite`, `eventing-postgres`, `eventing-indexeddb-core`, and `eventing-indexeddb`.
 
 ## How this repository is built
 
@@ -40,6 +42,9 @@ issues, shared skills and review agents, mise tasks, git hooks and one CI gate (
 | `modules/sqlite` | `eventing-sqlite` | Embedded SQLite `EventStore`, `CheckpointStore`, `SnapshotStore`, and transactional inline projection hooks (`SqliteDatabase`, `SqliteTransaction`, `SqliteInlineProjection`, `SqliteSqlGuard`) backed by `kyo-sql-sqlite` (zero JDBC). JVM, Scala.js (Node.js) and Scala Native |
 | `modules/postgres` | `eventing-postgres` | Production PostgreSQL `EventStore`, `CheckpointStore`, `SnapshotStore`, Marten-inspired `append_events` schema bootstrap, dedicated `LISTEN`/`NOTIFY` (`PgNotificationListener`), MVCC gap-aware catch-up (`GapAwareCatchUp`), advisory lock leader coordination (`PgLeaderCoordinator`), and transactional inline projections (`PgTx`, `PgInlineProjection`, `PgSqlGuard`) backed by `kyo-sql-postgres` (zero JDBC). JVM, Scala.js (Node.js) and Scala Native |
 | `modules/postgres-it` | `eventing-postgres-it` | Unaggregated real-PostgreSQL conformance, integration, and Gherkin acceptance suites executed via `mise run test:docker` (`project/PostgresDockerPlugin.scala`) against ephemeral `postgres:16-alpine` or `EVENTING_PG_URL` |
+| `modules/indexeddb-core` | `eventing-indexeddb-core` | Pure cross-target IndexedDB storage engine (`IndexedDbConfig`, `IdbKeys`, `IdbJsonCodec`, wire record DTOs, `IdbTxStep`, `InMemoryIdbBackend`, `IndexedDbEngine`, sequential inline projections, and `CommitListenerRegistry`). JVM, Scala.js and Scala Native |
+| `modules/indexeddb` | `eventing-indexeddb` | Scala.js browser IndexedDB `EventStore`, `CheckpointStore`, `SnapshotStore`, sequential transactional inline projections, and `BroadcastChannel` pub/sub (`IndexedDbStore`, `BrowserIdbBackend`, `BroadcastNotifier`, `IdbEnvironment`) verified against `fake-indexeddb` and real headless Chromium |
+| `modules/indexeddb-browser-harness` | `eventing-indexeddb-browser-harness` | Private unaggregated Scala.js ES module browser E2E harness executed via `mise run test:indexeddb:browser` (`project/IndexedDbBrowserPlugin.scala`) against real headless Chromium via Playwright |
 | `openspec/` | | Requirements, change proposals and the `moonrockz-design` schema |
 | `.agents/skills/` | | Canonical agent skills (`.claude/skills/` links to them) |
 | `.config/mise/config.toml` | | Pinned tools and every task |
@@ -49,14 +54,15 @@ issues, shared skills and review agents, mise tasks, git hooks and one CI gate (
 Install [mise](https://mise.jdx.dev/). It installs every other tool: Temurin JDK 25, sbt, Node.js,
 OpenSpec, the Mission Control CLIs, lefthook and yamllint. The Scala Native tests also need clang
 and OpenSSL headers/libraries (`openssl` via Homebrew on macOS; `clang` and `libssl-dev` on Linux),
-and the Scala.js SQLite tests need `npm ci` to install the pinned `koffi` native FFI binding.
+and the Scala.js SQLite and IndexedDB tests need `npm ci` to install the pinned `koffi`,
+`fake-indexeddb`, and `playwright` Node packages.
 
 ```shell
 git clone https://github.com/moonrockz/eventing-scala.git
 cd eventing-scala
 mise trust
 mise install
-npm ci                  # installs pinned koffi for Scala.js SQLite tests
+npm ci                  # installs pinned koffi, fake-indexeddb, and playwright for Scala.js tests
 mise run hooks:install
 bd bootstrap            # Beads issues, if you use bd
 ```
@@ -64,12 +70,13 @@ bd bootstrap            # Beads issues, if you use bd
 ## Tasks
 
 ```shell
-mise run check          # the Strict gate: lint, validate, build and test (Docker-free)
-mise run test:docker    # real-PostgreSQL conformance, integration, and acceptance suites
-mise run format         # format the Scala sources and the sbt build
-mise run test           # run every test suite
+mise run check                   # the Strict gate: lint, validate, build and test (Docker-free)
+mise run test:docker             # real-PostgreSQL conformance, integration, and acceptance suites
+mise run test:indexeddb:browser  # real headless Chromium Playwright E2E for eventing-indexeddb
+mise run format                  # format the Scala sources and the sbt build
+mise run test                    # run every test suite
 mise run openspec:validate
-mise tasks              # the full list
+mise tasks                       # the full list
 ```
 
 sbt 2 reads all its arguments as one command: use `sbt "compile; test"`.

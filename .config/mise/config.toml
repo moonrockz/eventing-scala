@@ -64,11 +64,11 @@ experimental = true
 
 [tasks.format]
 description = "Format the Scala sources and the sbt build"
-run = 'sbt "scalafmtAll; postgresItJVM/scalafmtAll; postgresItJS/scalafmtAll; postgresItNative/scalafmtAll; scalafmtSbt"'
+run = 'sbt "scalafmtAll; postgresItJVM/scalafmtAll; postgresItJS/scalafmtAll; postgresItNative/scalafmtAll; indexeddbBrowserHarness/scalafmtAll; scalafmtSbt"'
 
 [tasks."lint:scala"]
 description = "Check the format of the Scala sources and the sbt build, and that each Kyo dependency excludes JMH"
-run = 'sbt "scalafmtCheckAll; postgresItJVM/scalafmtCheckAll; postgresItJS/scalafmtCheckAll; postgresItNative/scalafmtCheckAll; scalafmtSbtCheck; checkKyoDependencies; postgresItJVM/checkKyoDependencies; postgresItJS/checkKyoDependencies; postgresItNative/checkKyoDependencies"'
+run = 'sbt "scalafmtCheckAll; postgresItJVM/scalafmtCheckAll; postgresItJS/scalafmtCheckAll; postgresItNative/scalafmtCheckAll; indexeddbBrowserHarness/scalafmtCheckAll; scalafmtSbtCheck; checkKyoDependencies; postgresItJVM/checkKyoDependencies; postgresItJS/checkKyoDependencies; postgresItNative/checkKyoDependencies; indexeddbBrowserHarness/checkKyoDependencies"'
 
 [tasks."lint:yaml"]
 description = "Lint the YAML files"
@@ -109,7 +109,7 @@ depends = ["openspec:validate"]
 
 [tasks.build]
 description = "Compile every module for the JVM, Scala.js and Scala Native, with the test sources"
-run = 'sbt "Test/compile; postgresItJVM/Test/compile; postgresItJS/Test/compile; postgresItNative/Test/compile"'
+run = 'sbt "Test/compile; postgresItJVM/Test/compile; postgresItJS/Test/compile; postgresItNative/Test/compile; indexeddbBrowserHarness/Compile/compile"'
 
 # sbt 2 `test` reuses cached results and then prints no kyo-test counts. `testFull` runs every test.
 # Each module is a cross project: the root project aggregates its JVM, JS and Native projects.
@@ -125,15 +125,15 @@ run = [
 
 [tasks."test:jvm"]
 description = "Run every test suite on the JVM"
-run = 'sbt "coreJVM/testFull; testkitJVM/testFull; conformanceJVM/testFull; memoryJVM/testFull; jsonlJVM/testFull; sqliteJVM/testFull; postgresJVM/testFull"'
+run = 'sbt "coreJVM/testFull; testkitJVM/testFull; conformanceJVM/testFull; memoryJVM/testFull; jsonlJVM/testFull; sqliteJVM/testFull; postgresJVM/testFull; indexeddbCoreJVM/testFull"'
 
 [tasks."test:js"]
 description = "Run every test suite on Scala.js (needs Node.js)"
-run = 'sbt "coreJS/testFull; testkitJS/testFull; conformanceJS/testFull; memoryJS/testFull; jsonlJS/testFull; sqliteJS/testFull; postgresJS/testFull"'
+run = 'sbt "coreJS/testFull; testkitJS/testFull; conformanceJS/testFull; memoryJS/testFull; jsonlJS/testFull; sqliteJS/testFull; postgresJS/testFull; indexeddbCoreJS/testFull; indexeddb/testFull"'
 
 [tasks."test:native"]
 description = "Run every test suite on Scala Native (needs clang)"
-run = 'sbt "coreNative/testFull; testkitNative/testFull; conformanceNative/testFull; memoryNative/testFull; jsonlNative/testFull; sqliteNative/testFull; postgresNative/testFull"'
+run = 'sbt "coreNative/testFull; testkitNative/testFull; conformanceNative/testFull; memoryNative/testFull; jsonlNative/testFull; sqliteNative/testFull; postgresNative/testFull; indexeddbCoreNative/testFull"'
 
 [tasks."test:docker"]
 description = "Run real-PostgreSQL conformance, integration, and acceptance suites against ephemeral Docker PostgreSQL (or EVENTING_PG_URL)"
@@ -150,6 +150,10 @@ run = 'sbt "testDockerJs \"--require-docker=${EVENTING_REQUIRE_DOCKER:-}\" \"--p
 [tasks."test:docker:native"]
 description = "Run real-PostgreSQL integration suites on Scala Native (Linux epoll) against ephemeral Docker PostgreSQL"
 run = 'sbt "testDockerNative \"--require-docker=${EVENTING_REQUIRE_DOCKER:-}\" \"--pg-url=${EVENTING_PG_URL:-}\" \"--docker-host=${DOCKER_HOST:-}\""'
+
+[tasks."test:indexeddb:browser"]
+description = "Run real headless Chromium Playwright browser E2E verification for eventing-indexeddb"
+run = 'sbt "testIndexedDbBrowser \"--require-browser=${EVENTING_REQUIRE_BROWSER:-}\" \"--browsers-path=${PLAYWRIGHT_BROWSERS_PATH:-}\""'
 
 [tasks.check]
 description = "The Strict gate: lint, validate, build and test"

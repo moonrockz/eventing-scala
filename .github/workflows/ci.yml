@@ -69,12 +69,32 @@ jobs:
           pkg-config --exists openssl || (sudo apt-get update && sudo apt-get install -y libssl-dev)
       - run: mise run test:docker:${{ matrix.target }}
 
+  test-indexeddb-browser:
+    name: Test IndexedDB (Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      EVENTING_REQUIRE_BROWSER: 'true'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Cache Playwright Chromium
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - name: Install Playwright Chromium
+        run: mise exec -- npx playwright install --with-deps chromium
+      - run: mise run test:indexeddb:browser
+
   ci-ok:
     name: ci-ok
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: always()
-    needs: [lint, test, test-docker]
+    needs: [lint, test, test-docker, test-indexeddb-browser]
     steps:
       - name: Require every job to succeed
         env:

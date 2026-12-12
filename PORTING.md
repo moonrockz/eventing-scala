@@ -53,9 +53,9 @@ change to the plan needs a new approval.
 | `postgres-async-coordination` | 4 | `eventing-postgres` | D | ported |
 | `postgres-inline-projections` | 4 | `eventing-postgres` | D | ported |
 | `postgres-conformance-testing` | 4 | `eventing-postgres` (`postgres-it`) | D | ported |
-| `indexeddb-schema-and-config` | 5 | `eventing-indexeddb` (cross-target pure core + Scala.js browser shell) | E | not started |
-| `indexeddb-event-store` | 5 | `eventing-indexeddb` (cross-target pure core + Scala.js browser shell) | E | not started |
-| `indexeddb-inline-projections-and-sync` | 4 | `eventing-indexeddb` (cross-target pure core + Scala.js browser shell) | E | not started |
+| `indexeddb-schema-and-config` | 5 | `eventing-indexeddb-core`, `eventing-indexeddb` | E | ported |
+| `indexeddb-event-store` | 5 | `eventing-indexeddb-core`, `eventing-indexeddb` | E | ported |
+| `indexeddb-inline-projections-and-sync` | 4 | `eventing-indexeddb-core`, `eventing-indexeddb` (`indexeddb-browser-harness`) | E | ported |
 | `docs-site` | 4 | Deferred (Scala-idiomatic docs site post-campaign) | — | out of scope |
 | `ts-js-bridge` | 4 | Owned by `moonrockz/eventing` | — | out of scope |
 | `ts-npm-sdk` | 5 | Owned by `moonrockz/eventing` | — | out of scope |
