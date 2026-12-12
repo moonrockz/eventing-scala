@@ -74,7 +74,8 @@ object DocsSitePlugin extends AutoPlugin:
   private val ansiEscapePattern = """\u001B\[[0-9;]*[A-Za-z]""".r
   private val scaladocErrorPrefixPattern = """^(?:\[error\]\s*|error:\s*|--\s*error:)""".r
   private val htmlCommentPattern = """(?s)<!--.*?-->""".r
-  private val htmlScriptOrStylePattern = """(?is)<(script|style)\b[^>]*>.*?</\1\s*>""".r
+  private val htmlScriptOrStylePattern =
+    """(?is)(<(script|style)\b[^>]*>).*?(</\2\s*>)""".r
   private val htmlAttrPattern =
     """(?i)\b(href|src)\s*=\s*(?:"([^"]*)"|'([^']*)')""".r
   private val idAttrPattern =
@@ -241,7 +242,11 @@ object DocsSitePlugin extends AutoPlugin:
       .replace("&amp;", "&")
 
   private def stripNonMarkupRegions(html: String): String =
-    htmlScriptOrStylePattern.replaceAllIn(htmlCommentPattern.replaceAllIn(html, ""), "")
+    val withoutComments = htmlCommentPattern.replaceAllIn(html, "")
+    htmlScriptOrStylePattern.replaceAllIn(
+      withoutComments,
+      m => java.util.regex.Matcher.quoteReplacement(m.group(1) + m.group(3))
+    )
 
   private def extractIds(html: String): Set[String] =
     val cleaned = stripNonMarkupRegions(html)
