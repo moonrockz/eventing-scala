@@ -189,6 +189,9 @@ object DocsSitePlugin extends AutoPlugin:
       val cmd = Seq(
         javaBin,
         "-Xmx2g",
+        // The same stack size as .jvmopts. The TASTy reader of Scaladoc recurses deeply, and the
+        // default stack on Linux (1 MB) is too small for it.
+        "-Xss4m",
         "-cp",
         toolCp,
         "dotty.tools.scaladoc.Main",

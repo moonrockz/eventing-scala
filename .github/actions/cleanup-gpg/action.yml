@@ -1,0 +1,18 @@
+name: Cleanup isolated GPG keyring
+description: Stop sbt server, terminate gpg-agent, and delete temporary GNUPGHOME.
+
+runs:
+  using: composite
+  steps:
+    - name: Stop sbt server and remove temporary GNUPGHOME
+      shell: bash
+      run: |
+        set -euo pipefail
+        if command -v sbt >/dev/null 2>&1; then
+          sbt shutdown >/dev/null 2>&1 || true
+        fi
+        gnupg_dir="${GNUPGHOME:-${RUNNER_TEMP:-}/eventing-gnupg}"
+        if [ -n "$gnupg_dir" ] && [ -d "$gnupg_dir" ]; then
+          GNUPGHOME="$gnupg_dir" gpgconf --kill gpg-agent >/dev/null 2>&1 || true
+          rm -rf "$gnupg_dir"
+        fi

@@ -1,0 +1,246 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version already merged into main, without a v prefix
+        type: string
+        required: true
+      dry_run:
+        description: Validate without publishing to Maven Central or creating a GitHub release
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  MISE_EXPERIMENTAL: 'true'
+
+jobs:
+  validate:
+    name: Validate release metadata and lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+    steps:
+      - name: Require main branch for live releases
+        if: ${{ !inputs.dry_run && github.ref != 'refs/heads/main' }}
+        env:
+          DISPATCH_REF: ${{ github.ref }}
+        run: |
+          echo "Live release (dry_run=false) must be dispatched from refs/heads/main (got $DISPATCH_REF)." >&2
+          exit 1
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: ./.github/actions/setup
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Validate requested version, changelog highlights, and docs alignment
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: mise run release:validate -- "$RELEASE_VERSION"
+      - run: mise run lint
+      - run: mise run validate
+      - name: Record validated source commit
+        id: commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Stop sbt server
+        if: always()
+        run: sbt shutdown >/dev/null 2>&1 || true
+
+  test:
+    name: Test (${{ matrix.target }})
+    needs: [validate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [jvm, js, native]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+      - uses: ./.github/actions/setup
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - run: mise run test:${{ matrix.target }}
+
+  test-docker:
+    name: Test Docker (${{ matrix.target }})
+    needs: [validate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [jvm, js, native]
+    env:
+      EVENTING_REQUIRE_DOCKER: 'true'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+      - uses: ./.github/actions/setup
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify clang and OpenSSL headers on Native
+        if: matrix.target == 'native'
+        run: |
+          clang --version
+          pkg-config --exists openssl || (sudo apt-get update && sudo apt-get install -y libssl-dev)
+      - run: mise run test:docker:${{ matrix.target }}
+
+  test-indexeddb-browser:
+    name: Test IndexedDB (Chromium)
+    needs: [validate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      EVENTING_REQUIRE_BROWSER: 'true'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+      - uses: ./.github/actions/setup
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Cache Playwright Chromium
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - name: Install Playwright Chromium
+        run: mise exec -- npx playwright install --with-deps chromium
+      - run: mise run test:indexeddb:browser
+
+  docs:
+    name: Build and check docs
+    needs: [validate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+      - uses: ./.github/actions/setup
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - run: mise run check:docs
+
+  stage-dry-run:
+    name: Verify signed Maven Central staging (dry run)
+    needs: [validate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+      - uses: ./.github/actions/setup
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: ./.github/actions/setup-gpg
+        with:
+          mode: ephemeral
+      - name: Stage and verify all 25 signed artifacts
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: >-
+          env -u PGP_PASSPHRASE sbt
+          "cleanSonaStaging; publishSigned; releaseStageVerify --version=$RELEASE_VERSION --verify-gpg=true"
+      - uses: ./.github/actions/cleanup-gpg
+        if: always()
+
+  publish:
+    name: Publish to Maven Central
+    if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
+    needs: [validate, test, test-docker, test-indexeddb-browser, docs, stage-dry-run]
+    environment: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+          fetch-depth: 0
+      - uses: ./.github/actions/setup
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify required Maven Central and PGP secrets before publication
+        env:
+          SONATYPE_USERNAME: ${{ secrets.SONATYPE_USERNAME }}
+          SONATYPE_PASSWORD: ${{ secrets.SONATYPE_PASSWORD }}
+          PGP_SECRET: ${{ secrets.PGP_SECRET }}
+          PGP_PASSPHRASE: ${{ secrets.PGP_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          for name in SONATYPE_USERNAME SONATYPE_PASSWORD PGP_SECRET PGP_PASSPHRASE; do
+            if [ -z "${!name}" ]; then
+              echo "Required secret $name is empty." >&2
+              exit 1
+            fi
+          done
+      - name: Re-validate release metadata
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: mise run release:validate -- "$RELEASE_VERSION"
+      - uses: ./.github/actions/setup-gpg
+        with:
+          mode: import
+          pgp-secret: ${{ secrets.PGP_SECRET }}
+          pgp-passphrase: ${{ secrets.PGP_PASSPHRASE }}
+      - name: Stage, verify, and publish all 25 artifacts to Maven Central Portal
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          SONATYPE_USERNAME: ${{ secrets.SONATYPE_USERNAME }}
+          SONATYPE_PASSWORD: ${{ secrets.SONATYPE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          trap 'sbt shutdown >/dev/null 2>&1 || true' EXIT
+          verify_cmd="releaseStageVerify --version=$RELEASE_VERSION --verify-gpg=true"
+          env -u PGP_PASSPHRASE sbt "cleanSonaStaging; publishSigned; $verify_cmd; sonaRelease"
+      - uses: ./.github/actions/cleanup-gpg
+        if: always()
+
+  finalize:
+    name: Create GitHub Release and redeploy docs
+    if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
+    needs: [validate, publish]
+    environment: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+          fetch-depth: 0
+      - uses: ./.github/actions/setup
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Create GitHub Release at validated commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          trap 'sbt shutdown >/dev/null 2>&1 || true' EXIT
+          mise run release:github -- "$RELEASE_VERSION"
+      - name: Redeploy docs site with new release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run docs.yml --ref main

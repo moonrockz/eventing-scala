@@ -2,13 +2,56 @@ import java.nio.file.{Files, StandardCopyOption}
 import java.util.zip.ZipFile
 import org.scalajs.jsenv.nodejs.NodeJSEnv
 import sbtcrossproject.CrossPlugin.autoImport.{crossProject, CrossType}
+import scala.concurrent.duration.*
 import scala.sys.process.Process
 
-ThisBuild / organization := "io.github.moonrockz.eventing"
+ThisBuild / organization := "io.github.moonrockz"
+ThisBuild / organizationName := "Moonrockz"
+ThisBuild / organizationHomepage := Some(uri("https://github.com/moonrockz"))
 ThisBuild / scalaVersion := "3.9.0"
 ThisBuild / versionScheme := Some("early-semver")
 ThisBuild / licenses := Seq(License.Apache2)
 ThisBuild / homepage := Some(uri("https://github.com/moonrockz/eventing-scala"))
+ThisBuild / description :=
+  "Pure functional Event Sourcing, Decider, View, Reactor, and EventStore primitives for Scala 3 and Kyo."
+ThisBuild / scmInfo := Some(
+  ScmInfo(
+    uri("https://github.com/moonrockz/eventing-scala"),
+    "scm:git:https://github.com/moonrockz/eventing-scala.git",
+    Some("scm:git:ssh://git@github.com/moonrockz/eventing-scala.git")
+  )
+)
+ThisBuild / developers := List(
+  Developer(
+    id = "DamianReeves",
+    name = "Damian Reeves",
+    email = "957246+DamianReeves@users.noreply.github.com",
+    url = uri("https://github.com/DamianReeves")
+  )
+)
+ThisBuild / publishMavenStyle := true
+ThisBuild / Test / publishArtifact := false
+ThisBuild / pomIncludeRepository := { _ => false }
+ThisBuild / publishTo := {
+  if (isSnapshot.value) Some(Resolver.sonatypeCentralSnapshots)
+  else localStaging.value
+}
+Global / sonaUploadRequestTimeout := 15.minutes
+Global / excludeLintKeys += sonaUploadRequestTimeout
+// Never pass PGP_PASSPHRASE through sbt-pgp's CommandLineGpgSigner (which puts plaintext
+// `--passphrase` in gpg argv and error logs). CI presets keygrips in gpg-agent instead.
+Global / pgpPassphrase := None
+Global / useGpgPinentry := false
+
+// Isolate per-module `Compile / doc` (-javadoc.jar) from the workspace-root `docs/` site so
+// Scaladoc 3 does not bundle multi-module guides or emit cross-module link warnings.
+lazy val isolatedScaladocSettings = Seq(
+  Compile / doc / scalacOptions ++= Def.uncached {
+    val emptySiteRoot = target.value / "empty-scaladoc-siteroot"
+    IO.createDirectory(emptySiteRoot)
+    Seq("-siteroot", emptySiteRoot.getAbsolutePath)
+  }
+)
 
 // Kyo: standard across modules (add only the Kyo modules each sbt project needs; Owner decision),
 // and kyo-test, the test framework of every module.
@@ -187,7 +230,10 @@ lazy val core = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .in(file("modules/core"))
   .settings(
     name := "eventing-core",
+    description :=
+      "Pure functional Event Sourcing primitives (Decider, View, Reactor, codecs, upcasters) and Kyo EventStore contracts.",
     scalacOptions ++= commonScalacOptions,
+    isolatedScaladocSettings,
     libraryDependencies ++= Seq(
       kyo("kyo-data"),
       kyo("kyo-schema"),
@@ -207,7 +253,10 @@ lazy val testkit = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .dependsOn(core)
   .settings(
     name := "eventing-testkit",
+    description :=
+      "Pure BDD Given-When-Then Decider specification kit and deterministic FakeClock/SequentialIdGenerator test doubles.",
     scalacOptions ++= commonScalacOptions,
+    isolatedScaladocSettings,
     kyoDependencyCheckSettings
   )
   .jvmSettings(kyoTestJvmSettings)
@@ -221,7 +270,10 @@ lazy val conformance = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .dependsOn(core, testkit)
   .settings(
     name := "eventing-conformance",
+    description :=
+      "Shared backend-agnostic EventStore, CheckpointStore, and SnapshotStore conformance suite for Eventing adapters.",
     scalacOptions ++= commonScalacOptions,
+    isolatedScaladocSettings,
     libraryDependencies ++= Seq(
       kyo("kyo-test-api")
     ),
@@ -238,7 +290,10 @@ lazy val memory = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .dependsOn(core, testkit % Test, conformance % Test)
   .settings(
     name := "eventing-memory",
+    description :=
+      "Deterministic in-memory EventStore, CheckpointStore, and SnapshotStore backed by Kyo AtomicRef.",
     scalacOptions ++= commonScalacOptions,
+    isolatedScaladocSettings,
     kyoDependencyCheckSettings
   )
   .jvmSettings(kyoTestJvmSettings)
@@ -252,7 +307,10 @@ lazy val jsonl = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .dependsOn(core, testkit % Test, conformance % Test)
   .settings(
     name := "eventing-jsonl",
+    description :=
+      "Local append-only JSONL EventStore, CheckpointStore, and SnapshotStore with streaming crash recovery and file locking.",
     scalacOptions ++= commonScalacOptions,
+    isolatedScaladocSettings,
     libraryDependencies ++= Seq(
       kyo("kyo-schema-json"),
       kyo("kyo-system")
@@ -339,7 +397,10 @@ lazy val sqlite = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .dependsOn(core, testkit % Test, conformance % Test)
   .settings(
     name := "eventing-sqlite",
+    description :=
+      "Embedded SQLite EventStore, CheckpointStore, SnapshotStore, and transactional inline projections built on kyo-sql-sqlite.",
     scalacOptions ++= commonScalacOptions,
+    isolatedScaladocSettings,
     libraryDependencies ++= Seq(
       kyo("kyo-sql-sqlite"),
       kyo("kyo-schema-json")
@@ -424,7 +485,10 @@ lazy val postgres = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .dependsOn(core, testkit % Test)
   .settings(
     name := "eventing-postgres",
+    description :=
+      "Production PostgreSQL EventStore, CheckpointStore, SnapshotStore, async coordination, and inline projections built on kyo-sql-postgres.",
     scalacOptions ++= commonScalacOptions,
+    isolatedScaladocSettings,
     libraryDependencies ++= Seq(
       kyo("kyo-sql-postgres"),
       kyo("kyo-schema-json")
@@ -488,7 +552,10 @@ lazy val indexeddbCore = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .dependsOn(core, testkit % Test, conformance % Test)
   .settings(
     name := "eventing-indexeddb-core",
+    description :=
+      "Pure cross-target IndexedDB EventStore engine, 8-byte Int64 key encoding, RFC 8259 wire codecs, and in-memory backend.",
     scalacOptions ++= commonScalacOptions,
+    isolatedScaladocSettings,
     libraryDependencies ++= Seq(
       kyo("kyo-schema-json")
     ),
@@ -505,7 +572,10 @@ lazy val indexeddb = (project in file("modules/indexeddb"))
   .dependsOn(indexeddbCore.js, testkit.js % Test, conformance.js % Test)
   .settings(
     name := "eventing-indexeddb",
+    description :=
+      "Scala.js browser IndexedDB EventStore, CheckpointStore, SnapshotStore, inline projections, and BroadcastChannel notifications.",
     scalacOptions ++= commonScalacOptions,
+    isolatedScaladocSettings,
     kyoDependencyCheckSettings,
     kyoTestJsSettings,
     Test / jsEnv := Def.uncached {
