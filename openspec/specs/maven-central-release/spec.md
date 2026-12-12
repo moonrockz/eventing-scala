@@ -48,7 +48,7 @@ The repository SHALL provide `.github/workflows/release.yml` triggered only by `
 
 #### Scenario: Live release publishes to Maven Central and creates GitHub Release
 - **WHEN** `.github/workflows/release.yml` is dispatched on `refs/heads/main` with `dry_run=false` after all validation jobs pass
-- **THEN** the publish job verifies `github.ref == 'refs/heads/main'` and all four secrets (`SONATYPE_USERNAME`, `SONATYPE_PASSWORD`, `PGP_SECRET`, `PGP_PASSPHRASE`), shuts down any warm sbt server before importing and presetting the org GPG key, stages and verifies all 25 artifacts with `PGP_PASSPHRASE` unset, runs `sonaRelease`, creates GitHub Release `vX.Y.Z` at the validated commit SHA, and dispatches `docs.yml`
+- **THEN** the `publish` job verifies `github.ref == 'refs/heads/main'` and all four secrets (`SONATYPE_USERNAME`, `SONATYPE_PASSWORD`, `PGP_SECRET`, `PGP_PASSPHRASE`), shuts down any warm sbt server before importing and presetting the org GPG key, stages and verifies all 25 artifacts with `PGP_PASSPHRASE` unset, and runs `sonaRelease`, after which a separate dependent `finalize` job creates GitHub Release `vX.Y.Z` at the validated commit SHA and dispatches `docs.yml`
 
 ### Requirement: Release governance documentation and agent skill
 The repository SHALL document the release workflow and tasks in `.agents/skills/release-manager/SKILL.md` (linked from `.claude/skills/release-manager`), `AGENTS.md`, `SOFTWARE_FACTORY.md`, and `README.md`, stating that `0.0.0` is never released and publishing occurs only through `.github/workflows/release.yml` after owner authorization.

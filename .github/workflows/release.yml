@@ -162,15 +162,14 @@ jobs:
         if: always()
 
   publish:
-    name: Publish to Maven Central and GitHub Release
+    name: Publish to Maven Central
     if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
     needs: [validate, test, test-docker, test-indexeddb-browser, docs, stage-dry-run]
     environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
-      contents: write
-      actions: write
+      contents: read
     steps:
       - uses: actions/checkout@v6
         with:
@@ -212,17 +211,36 @@ jobs:
           trap 'sbt shutdown >/dev/null 2>&1 || true' EXIT
           verify_cmd="releaseStageVerify --version=$RELEASE_VERSION --verify-gpg=true"
           env -u PGP_PASSPHRASE sbt "cleanSonaStaging; publishSigned; $verify_cmd; sonaRelease"
+      - uses: ./.github/actions/cleanup-gpg
+        if: always()
+
+  finalize:
+    name: Create GitHub Release and redeploy docs
+    if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
+    needs: [validate, publish]
+    environment: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+          fetch-depth: 0
+      - uses: ./.github/actions/setup
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Create GitHub Release at validated commit
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          sbt shutdown >/dev/null 2>&1 || true
+          trap 'sbt shutdown >/dev/null 2>&1 || true' EXIT
           mise run release:github -- "$RELEASE_VERSION"
       - name: Redeploy docs site with new release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh workflow run docs.yml --ref main
-      - uses: ./.github/actions/cleanup-gpg
-        if: always()

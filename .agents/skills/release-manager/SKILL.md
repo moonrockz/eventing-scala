@@ -31,7 +31,7 @@ Version `0.0.0` is the unpublished scaffold and must never be released.
    ```shell
    gh workflow run release.yml --ref main -f version=X.Y.Z -f dry_run=false
    ```
-   The `publish` job verifies `refs/heads/main` and all four organization-level secrets (`SONATYPE_USERNAME`, `SONATYPE_PASSWORD`, `PGP_SECRET`, `PGP_PASSPHRASE`), shuts down any warm sbt server before setting `GNUPGHOME` and presetting GPG keygrips via `gpg-preset-passphrase`, signs and verifies all 25 artifacts with `PGP_PASSPHRASE` unset, uploads and releases atomically via `sbt "sonaRelease"`, creates GitHub Release `vX.Y.Z`, and triggers `docs.yml`.
+   The `publish` job verifies `refs/heads/main` and all four organization-level secrets (`SONATYPE_USERNAME`, `SONATYPE_PASSWORD`, `PGP_SECRET`, `PGP_PASSPHRASE`), shuts down any warm sbt server before setting `GNUPGHOME` and presetting GPG keygrips via `gpg-preset-passphrase`, signs and verifies all 25 artifacts with `PGP_PASSPHRASE` unset, and uploads and releases atomically via `sbt "sonaRelease"`. A separate dependent `finalize` job then creates GitHub Release `vX.Y.Z` and triggers `docs.yml`, so transient GitHub API errors can be retried via "Re-run failed jobs" without re-running `sonaRelease`.
 9. Once Maven Central sync completes, run `mise run release:status -- X.Y.Z` to confirm the GitHub Release and all 25 POMs on `repo1.maven.org`, close the Beads task, and run `bd dolt pull && bd dolt push`.
 
 ## Safety rules
