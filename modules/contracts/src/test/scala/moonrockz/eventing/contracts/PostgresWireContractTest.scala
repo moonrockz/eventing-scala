@@ -713,15 +713,41 @@ class PostgresWireContractTest extends Test:
         )
       )
 
-      // leaseAcquisitions (lockKey preserves negative 64-bit integer below -2^53)
+      // leaseAcquisitions: verify acquired fields (bridge handleId, backendPid, negative 64-bit
+      // lockKey via AdvisoryLockKey.fromLong) and exercise LeaseAcquisition.AlreadyHeld
       val leases = asObj(field(pg, "leaseAcquisitions", "pg"), "leaseAcquisitions")
+      assert(leases.keySet == Set("acquired", "alreadyHeld"))
       val acq = asObj(
         field(asObj(field(leases, "acquired", "leases"), "acquired"), "acquired", "acq"),
         "acq"
       )
+      assert(acq.keySet == Set("handleId", "backendPid", "lockKey"))
+      val handleId = asDecimalLong(field(acq, "handleId", "acq"), "handleId")
+      val backendPid = asInt(field(acq, "backendPid", "acq"), "backendPid")
       val lockKey = AdvisoryLockKey.fromLong(asDecimalLong(field(acq, "lockKey", "acq"), "lockKey"))
-      assert(lockKey.toLong == -9007199254740993L)
-      assert(jsonEquals(field(leases, "alreadyHeld", "leases"), unitVariant("alreadyHeld")))
+      assert(handleId == 1001L && backendPid == 4242 && lockKey.toLong == -9007199254740993L)
+      assert(
+        jsonEquals(
+          wireTag(
+            "acquired",
+            obj(
+              "handleId" -> longStr(handleId),
+              "backendPid" -> intVal(backendPid),
+              "lockKey" -> longStr(lockKey.toLong)
+            )
+          ),
+          field(leases, "acquired", "leases")
+        )
+      )
+      val alreadyHeld: LeaseAcquisition = LeaseAcquisition.AlreadyHeld
+      assert(
+        jsonEquals(
+          alreadyHeld match
+            case LeaseAcquisition.AlreadyHeld => unitVariant("alreadyHeld")
+            case other => throw new AssertionError(s"Unexpected LeaseAcquisition: $other"),
+          field(leases, "alreadyHeld", "leases")
+        )
+      )
 
       // notificationPollResults: decode received into NotificationPollResult.Received and round-trip!
       val polls = asObj(field(pg, "notificationPollResults", "pg"), "notificationPollResults")
@@ -1028,22 +1054,63 @@ class PostgresWireContractTest extends Test:
         )
       )
 
+      // Recorded Scala/MoonBit difference: `PgListenerError.InvalidPayload(raw, error)` omits
+      // `channel` (a listener is already bound to a single `PgChannelName`), and
+      // `EventNotificationError.InvalidJson(reason)` omits `input` (already carried by `raw`).
+      // Validate the full nested fixture payload (`channel`, `payload`, `error.invalidJson.input`,
+      // `error.invalidJson.reason`) and verify both live `EventNotification.parseJson` rejection
+      // and wire round-tripping through Scala domain values.
       val badPayloadObj = asObj(
         field(asObj(field(listErrs, "invalidPayload", "le"), "le"), "invalidPayload", "le"),
         "le"
       )
+      assert(badPayloadObj.keySet == Set("channel", "payload", "error"))
       val badPayloadText = asStr(field(badPayloadObj, "payload", "le"), "invalidPayload.payload")
-      val badPayloadChan = asStr(field(badPayloadObj, "channel", "le"), "invalidPayload.channel")
-      val badPayloadErr: PgListenerError = EventNotification.parseJson(badPayloadText) match
-        case Left(err @ EventNotificationError.InvalidJson(_)) =>
+      val badPayloadChan =
+        must(
+          PgChannelName.parse(
+            asStr(field(badPayloadObj, "channel", "le"), "invalidPayload.channel")
+          )
+        )
+      val nestedErrObj = asObj(field(badPayloadObj, "error", "le"), "invalidPayload.error")
+      assert(nestedErrObj.keySet == Set("invalidJson"))
+      val nestedInvalidJson =
+        asObj(field(nestedErrObj, "invalidJson", "invalidPayload.error"), "invalidJson")
+      assert(nestedInvalidJson.keySet == Set("input", "reason"))
+      val nestedInput = asStr(field(nestedInvalidJson, "input", "invalidJson"), "invalidJson.input")
+      val nestedReason =
+        asStr(field(nestedInvalidJson, "reason", "invalidJson"), "invalidJson.reason")
+      assert(nestedInput == badPayloadText && nestedReason.nonEmpty)
+
+      val parsedBadPayloadErr: PgListenerError = EventNotification.parseJson(badPayloadText) match
+        case Left(err @ EventNotificationError.InvalidJson(parseReason)) if parseReason.nonEmpty =>
           PgListenerError.InvalidPayload(badPayloadText, err)
         case other =>
-          throw new AssertionError(s"Expected EventNotificationError.InvalidJson, got $other")
-      assert(badPayloadErr match
-        case PgListenerError.InvalidPayload(r, EventNotificationError.InvalidJson(_)) =>
-          r == badPayloadText
+          throw new AssertionError(
+            s"Expected non-empty EventNotificationError.InvalidJson, got $other"
+          )
+      assert(parsedBadPayloadErr match
+        case PgListenerError.InvalidPayload(r, EventNotificationError.InvalidJson(reason)) =>
+          r == badPayloadText && reason.nonEmpty
         case _ => false)
-      assert(must(PgChannelName.parse(badPayloadChan)).value == badPayloadChan)
+
+      val fixtureBadPayloadErr: PgListenerError = PgListenerError.InvalidPayload(
+        badPayloadText,
+        EventNotificationError.InvalidJson(nestedReason)
+      )
+      val invalidPayloadWire = fixtureBadPayloadErr match
+        case PgListenerError.InvalidPayload(raw, EventNotificationError.InvalidJson(reason)) =>
+          wireTag(
+            "invalidPayload",
+            obj(
+              "channel" -> str(badPayloadChan.value),
+              "payload" -> str(raw),
+              "error" -> wireTag("invalidJson", obj("input" -> str(raw), "reason" -> str(reason)))
+            )
+          )
+        case other =>
+          throw new AssertionError(s"Unexpected PgListenerError.InvalidPayload: $other")
+      assert(jsonEquals(invalidPayloadWire, field(listErrs, "invalidPayload", "le")))
       val concurrentWait: PgListenerError = PgListenerError.ConcurrentWait
       assert(
         jsonEquals(
