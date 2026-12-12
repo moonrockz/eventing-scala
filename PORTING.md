@@ -48,11 +48,11 @@ change to the plan needs a new approval.
 | `sqlite-connection-schema` | 6 | `eventing-sqlite` | D | ported |
 | `sqlite-event-store` | 6 | `eventing-sqlite` | D | ported |
 | `sqlite-inline-projections` | 4 | `eventing-sqlite` | D | ported |
-| `postgres-schema-and-config` | 4 | `eventing-postgres` | D | not started |
-| `postgres-event-store` | 6 | `eventing-postgres` | D | not started |
-| `postgres-async-coordination` | 4 | `eventing-postgres` | D | not started |
-| `postgres-inline-projections` | 4 | `eventing-postgres` | D | not started |
-| `postgres-conformance-testing` | 4 | `eventing-postgres` | D | not started |
+| `postgres-schema-and-config` | 4 | `eventing-postgres` | D | in progress |
+| `postgres-event-store` | 6 | `eventing-postgres` | D | in progress |
+| `postgres-async-coordination` | 4 | `eventing-postgres` | D | in progress |
+| `postgres-inline-projections` | 4 | `eventing-postgres` | D | in progress |
+| `postgres-conformance-testing` | 4 | `eventing-postgres` | D | in progress |
 | `indexeddb-schema-and-config` | 5 | `eventing-indexeddb` (Scala.js) | Decision | not started |
 | `indexeddb-event-store` | 5 | `eventing-indexeddb` (Scala.js) | Decision | not started |
 | `indexeddb-inline-projections-and-sync` | 4 | `eventing-indexeddb` (Scala.js) | Decision | not started |
