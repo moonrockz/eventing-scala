@@ -33,7 +33,7 @@ class InMemoryIdbConformanceTest extends EventStoreConformanceSuite:
           .map(e => EventStoreError.StorageError(e.toString))
       )
       backend <- InMemoryIdbBackend.init(cfg)
-      engine = IndexedDbEngine(cfg, backend)
+      engine <- IndexedDbEngine.init(cfg, backend)
     yield ConformanceFixture(
       eventStore = engine.eventStore,
       checkpointStore = engine.checkpointStore,
@@ -57,7 +57,8 @@ class InMemoryIdbConformanceTest extends EventStoreConformanceSuite:
           .parse(database = dbName, clock = clock.clock)
           .fold(e => throw new AssertionError(e.toString), identity)
         backend <- InMemoryIdbBackend.init(cfg)
-        store = IndexedDbEngine(cfg, backend).eventStore
+        eng <- IndexedDbEngine.init(cfg, backend)
+        store = eng.eventStore
         ev1 = ProposedEvent(
           EventId.parse("u-1").fold(e => throw new AssertionError(e.toString), identity),
           EventType.parse("Untyped").fold(e => throw new AssertionError(e.toString), identity),

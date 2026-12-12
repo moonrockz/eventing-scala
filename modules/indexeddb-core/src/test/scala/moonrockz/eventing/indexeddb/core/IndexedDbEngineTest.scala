@@ -74,7 +74,7 @@ class IndexedDbEngineTest extends Test:
         )
         cfg = makeConfig("retry-prec", countingClock)
         backend <- InMemoryIdbBackend.init(cfg)
-        engine = IndexedDbEngine(cfg, backend)
+        engine <- IndexedDbEngine.init(cfg, backend)
         store = engine.eventStore
         s1 = mustStreamId("order-1")
         stOrder = Maybe.Present(mustStreamType("order"))
@@ -207,7 +207,7 @@ class IndexedDbEngineTest extends Test:
         countingClock = EventClock(ticks.incrementAndGet.map(_ => fixedTs))
         cfg = makeConfig("max-bounds", countingClock)
         backend <- InMemoryIdbBackend.init(cfg)
-        engine = IndexedDbEngine(cfg, backend)
+        engine <- IndexedDbEngine.init(cfg, backend)
         store = engine.eventStore
         sMax = mustStreamId("max-stream")
         // Seed one event directly at StreamVersion = Long.MaxValue and GlobalPosition = Long.MaxValue
@@ -284,7 +284,8 @@ class IndexedDbEngineTest extends Test:
       for
         cfg <- Sync.defer(makeConfig("canon-db"))
         backend <- InMemoryIdbBackend.init(cfg)
-        store = IndexedDbEngine(cfg, backend).eventStore
+        canonEng <- IndexedDbEngine.init(cfg, backend)
+        store = canonEng.eventStore
         stream = mustStreamId("canon-stream")
         bigPayload = Payload.Json(
           Structure.Value.Record(
@@ -323,7 +324,8 @@ class IndexedDbEngineTest extends Test:
         // 1. Scoped Kyo Clock.withTimeControl
         cfgKyo = makeConfig("kyo-clock-db", EventClock.fromKyoClock)
         bKyo <- InMemoryIdbBackend.init(cfgKyo)
-        sKyo = IndexedDbEngine(cfgKyo, bKyo).eventStore
+        eKyo <- IndexedDbEngine.init(cfgKyo, bKyo)
+        sKyo = eKyo.eventStore
         rKyo <- Clock.withTimeControl { control =>
           for
             _ <- control.set(Instant.fromJava(java.time.Instant.ofEpochMilli(55_555L)))
@@ -334,7 +336,8 @@ class IndexedDbEngineTest extends Test:
         panicking = EventClock(Sync.defer(throw new IllegalStateException("clock-kaboom")))
         cfgPanic = makeConfig("panic-clock-db", panicking)
         bPanic <- InMemoryIdbBackend.init(cfgPanic)
-        sPanic = IndexedDbEngine(cfgPanic, bPanic).eventStore
+        ePanic <- IndexedDbEngine.init(cfgPanic, bPanic)
+        sPanic = ePanic.eventStore
         emptyOk <- sPanic.append(mustStreamId("p"), ExpectedVersion.NoStream, Chunk.empty)
         conflictOk <- Abort.run[EventStoreError](
           sPanic.append(mustStreamId("p"), ExpectedVersion.StreamExists, Chunk(ev("p-1")))
@@ -351,7 +354,7 @@ class IndexedDbEngineTest extends Test:
         )
         cfgConc = makeConfig("conc-engine-db", monoClock)
         bConc <- InMemoryIdbBackend.init(cfgConc)
-        engConc = IndexedDbEngine(cfgConc, bConc)
+        engConc <- IndexedDbEngine.init(cfgConc, bConc)
         _ <- Async.collectAll(
           (1 to 20).map { i =>
             engConc.eventStore.append(
@@ -409,7 +412,7 @@ class IndexedDbEngineTest extends Test:
         val cfg = makeConfig(s"closed-$reason")
         for
           backend <- InMemoryIdbBackend.init(cfg)
-          engine = IndexedDbEngine(cfg, backend)
+          engine <- IndexedDbEngine.init(cfg, backend)
           _ <- backend.closeWithReason(reason)
           _ <- backend.closeWithReason(secondReason)
           _ <- engine.close

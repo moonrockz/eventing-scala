@@ -38,6 +38,7 @@ export idbCore.{
   IdbRecord,
   IdbSchemaConstants,
   IdbSnapshotRecord,
+  IdbSubscription,
   IdbTxKey,
   IdbTxMode,
   IdbTxRequest,

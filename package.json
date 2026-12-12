@@ -1,9 +1,10 @@
 {
   "name": "eventing-scala-dev",
   "private": true,
-  "description": "Node.js dev dependencies for running Scala.js tests (kyo-sql-sqlite FFI and fake-indexeddb)",
+  "description": "Node.js dev dependencies for running Scala.js tests (kyo-sql-sqlite FFI, fake-indexeddb, and Playwright Chromium)",
   "devDependencies": {
     "fake-indexeddb": "6.2.9",
-    "koffi": "2.16.4"
+    "koffi": "2.16.4",
+    "playwright": "1.64.1"
   }
 }
