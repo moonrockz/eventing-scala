@@ -397,7 +397,8 @@ class OsFileSystemTest extends Test[Async]:
           sentinelAfterSize <- Abort.run[JsonlFsError](fs.fileSize(lockPath))
 
           // 2. Forward two-process test + single-deadline non-extension across Tier 1 & Tier 2:
-          //    External Python process holds fcntl LOCK_EX + exclusive:<pid> for 350 ms.
+          //    External Python process holds fcntl LOCK_EX + exclusive:<pid> until stop file exists.
+          stopExclPath <- unwrap(root.join("excl.stop"))
           pyExclScript =
             s"""import fcntl, os, time
                |fd = os.open(${"\""}$sentinelStr${"\""}, os.O_CREAT | os.O_RDWR, 0o644)
@@ -405,8 +406,13 @@ class OsFileSystemTest extends Test[Async]:
                |os.ftruncate(fd, 0)
                |os.lseek(fd, 0, os.SEEK_SET)
                |os.write(fd, f"exclusive:{os.getpid()}\\n".encode())
-               |open(${"\""}${readyPath.value}${"\""}, "w").write("ok")
-               |time.sleep(0.35)
+               |tmp = ${"\""}${readyPath.value}.tmp${"\""}
+               |with open(tmp, "w") as f:
+               |  f.write("ok")
+               |os.replace(tmp, ${"\""}${readyPath.value}${"\""})
+               |deadline = time.monotonic() + 30.0
+               |while not os.path.exists(${"\""}${stopExclPath.value}${"\""}) and time.monotonic() < deadline:
+               |  time.sleep(0.01)
                |os.ftruncate(fd, 0)
                |fcntl.lockf(fd, fcntl.LOCK_UN)
                |os.close(fd)
@@ -423,7 +429,12 @@ class OsFileSystemTest extends Test[Async]:
                   case Result.Failure(err) => Abort.fail(err)
                   case Result.Panic(cause) => Abort.panic(cause)
                 }
-              ready <- awaitFileExists(Path(readyPath.value), 2_000)
+              _ <- Scope.ensure(
+                Abort
+                  .run[JsonlFsError](fs.writeAtomic(stopExclPath, utf8("stop"), SyncPolicy.NoSync))
+                  .unit
+              )
+              ready <- awaitFileExists(Path(readyPath.value), 5_000)
               immFail <- Abort.run[JsonlFsError](
                 fs.withLock(lockPath, LockMode.Exclusive, t0, StaleLockTtl.default)(1)
               )
@@ -445,10 +456,20 @@ class OsFileSystemTest extends Test[Async]:
               )
               elapsedMs <- Clock.now.map(_.toJava.toEpochMilli - startMs)
               _ <- gateHolder.get
-              // Bounded 2000ms wait succeeds once the independent child process releases at ~350ms!
+              // Signal child to release after 40ms while bounded 2000ms wait acquires once released!
+              releaser <- Fiber.initUnscoped {
+                Async.sleep(40.millis).flatMap { _ =>
+                  Abort
+                    .run[JsonlFsError](
+                      fs.writeAtomic(stopExclPath, utf8("stop"), SyncPolicy.NoSync)
+                    )
+                    .unit
+                }
+              }
               eventualOk <- Abort.run[JsonlFsError](
                 fs.withLock(lockPath, LockMode.Exclusive, t2000, StaleLockTtl.default)(42)
               )
+              _ <- releaser.get
               _ <- Abort.run[CommandException](proc.waitFor).unit
             yield (ready, immFail, singleDeadlineFail, elapsedMs, eventualOk)
           }
@@ -483,7 +504,9 @@ class OsFileSystemTest extends Test[Async]:
           lockPath <- unwrap(root.join("store.lock"))
           sentinelStr = lockPath.value
           sharedReadyPath <- unwrap(root.join("shared.ready"))
+          sharedStopPath <- unwrap(root.join("shared.stop"))
           nodePidPath <- unwrap(root.join("sleeper.pid"))
+          sleeperStopPath <- unwrap(root.join("sleeper.stop"))
           deadPidPath <- unwrap(root.join("dead.pid"))
           t40 <- unwrap(LockTimeout.parse(40))
           t100 <- unwrap(LockTimeout.parse(100))
@@ -493,23 +516,37 @@ class OsFileSystemTest extends Test[Async]:
             s"""import fcntl, os, time
                |fd = os.open(${"\""}$sentinelStr${"\""}, os.O_CREAT | os.O_RDWR, 0o644)
                |fcntl.lockf(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-               |open(${"\""}${sharedReadyPath.value}${"\""}, "w").write("ok")
-               |time.sleep(0.30)
+               |tmp = ${"\""}${sharedReadyPath.value}.tmp${"\""}
+               |with open(tmp, "w") as f:
+               |  f.write("ok")
+               |os.replace(tmp, ${"\""}${sharedReadyPath.value}${"\""})
+               |deadline = time.monotonic() + 30.0
+               |while not os.path.exists(${"\""}${sharedStopPath.value}${"\""}) and time.monotonic() < deadline:
+               |  time.sleep(0.01)
                |fcntl.lockf(fd, fcntl.LOCK_UN)
                |os.close(fd)
                |""".stripMargin
           pySleeperScript =
             s"""import os, time
-               |open(${"\""}${nodePidPath.value}${"\""}, "w").write(str(os.getpid()))
-               |time.sleep(0.30)
+               |tmp = ${"\""}${nodePidPath.value}.tmp${"\""}
+               |with open(tmp, "w") as f:
+               |  f.write(str(os.getpid()))
+               |os.replace(tmp, ${"\""}${nodePidPath.value}${"\""})
+               |deadline = time.monotonic() + 30.0
+               |while not os.path.exists(${"\""}${sleeperStopPath.value}${"\""}) and time.monotonic() < deadline:
+               |  time.sleep(0.01)
                |""".stripMargin
           pyDeadPidScript =
             s"""import os
-               |open(${"\""}${deadPidPath.value}${"\""}, "w").write(str(os.getpid()))
+               |tmp = ${"\""}${deadPidPath.value}.tmp${"\""}
+               |with open(tmp, "w") as f:
+               |  f.write(str(os.getpid()))
+               |os.replace(tmp, ${"\""}${deadPidPath.value}${"\""})
                |""".stripMargin
           res <- Scope.run {
             for
-              // 1. Two-process Shared + Shared concurrency: Python holds LOCK_SH; OsFileSystem Shared succeeds!
+              // 1. Two-process Shared + Shared concurrency: Python holds LOCK_SH until stop sentinel;
+              //    OsFileSystem Shared succeeds concurrently!
               sharedProc <- Abort
                 .run[CommandException](Command("python3", "-c", pySharedScript).spawn)
                 .map {
@@ -517,10 +554,20 @@ class OsFileSystemTest extends Test[Async]:
                   case Result.Failure(err) => Abort.fail(err)
                   case Result.Panic(cause) => Abort.panic(cause)
                 }
-              sharedReady <- awaitFileExists(Path(sharedReadyPath.value), 2_000)
+              _ <- Scope.ensure(
+                Abort
+                  .run[JsonlFsError](
+                    fs.writeAtomic(sharedStopPath, utf8("stop"), SyncPolicy.NoSync)
+                  )
+                  .unit
+              )
+              sharedReady <- awaitFileExists(Path(sharedReadyPath.value), 5_000)
               sharedConcurrent <- Abort.run[JsonlFsError](
                 fs.withLock(lockPath, LockMode.Shared, t100, StaleLockTtl.default)(55)
               )
+              _ <- Abort
+                .run[JsonlFsError](fs.writeAtomic(sharedStopPath, utf8("stop"), SyncPolicy.NoSync))
+                .unit
               _ <- Abort.run[CommandException](sharedProc.waitFor).unit
 
               // 2. Dead same-host Kyo RC7 3-line claim (`<host>\n<deadPid>\n<token>`):
@@ -573,7 +620,14 @@ class OsFileSystemTest extends Test[Async]:
                   case Result.Failure(err) => Abort.fail(err)
                   case Result.Panic(cause) => Abort.panic(cause)
                 }
-              pidReady <- awaitFileExists(Path(nodePidPath.value), 2_000)
+              _ <- Scope.ensure(
+                Abort
+                  .run[JsonlFsError](
+                    fs.writeAtomic(sleeperStopPath, utf8("stop"), SyncPolicy.NoSync)
+                  )
+                  .unit
+              )
+              pidReady <- awaitFileExists(Path(nodePidPath.value), 5_000)
               pidBytes <- Abort.run[JsonlFsError](
                 fs.readRange(nodePidPath, ByteOffset.zero, Maybe.empty)
               )
@@ -590,6 +644,9 @@ class OsFileSystemTest extends Test[Async]:
               )
               _ <- Abort
                 .run[FileSystemException](FileSystem.host.remove(Path(exclClaimPath.value)))
+                .unit
+              _ <- Abort
+                .run[JsonlFsError](fs.writeAtomic(sleeperStopPath, utf8("stop"), SyncPolicy.NoSync))
                 .unit
               _ <- Abort.run[CommandException](sleeper.waitFor).unit
 
@@ -609,10 +666,16 @@ class OsFileSystemTest extends Test[Async]:
               // Exclusive MUST block (LockTimeoutExceeded) on ALL 3 targets (including Node.js!),
               // while Shared MUST succeed concurrently!
               nodePidPath2 <- unwrap(root.join("sleeper2.pid"))
+              sleeper2StopPath <- unwrap(root.join("sleeper2.stop"))
               pySleeperScript2 =
                 s"""import os, time
-                   |open(${"\""}${nodePidPath2.value}${"\""}, "w").write(str(os.getpid()))
-                   |time.sleep(0.30)
+                   |tmp = ${"\""}${nodePidPath2.value}.tmp${"\""}
+                   |with open(tmp, "w") as f:
+                   |  f.write(str(os.getpid()))
+                   |os.replace(tmp, ${"\""}${nodePidPath2.value}${"\""})
+                   |deadline = time.monotonic() + 30.0
+                   |while not os.path.exists(${"\""}${sleeper2StopPath.value}${"\""}) and time.monotonic() < deadline:
+                   |  time.sleep(0.01)
                    |""".stripMargin
               sleeper2 <- Abort
                 .run[CommandException](Command("python3", "-c", pySleeperScript2).spawn)
@@ -621,7 +684,14 @@ class OsFileSystemTest extends Test[Async]:
                   case Result.Failure(err) => Abort.fail(err)
                   case Result.Panic(cause) => Abort.panic(cause)
                 }
-              _ <- awaitFileExists(Path(nodePidPath2.value), 2_000)
+              _ <- Scope.ensure(
+                Abort
+                  .run[JsonlFsError](
+                    fs.writeAtomic(sleeper2StopPath, utf8("stop"), SyncPolicy.NoSync)
+                  )
+                  .unit
+              )
+              _ <- awaitFileExists(Path(nodePidPath2.value), 5_000)
               pidBytes2 <- Abort.run[JsonlFsError](
                 fs.readRange(nodePidPath2, ByteOffset.zero, Maybe.empty)
               )
@@ -641,6 +711,11 @@ class OsFileSystemTest extends Test[Async]:
               )
               _ <- Abort
                 .run[FileSystemException](FileSystem.host.remove(Path(liveSharedClaimPath2.value)))
+                .unit
+              _ <- Abort
+                .run[JsonlFsError](
+                  fs.writeAtomic(sleeper2StopPath, utf8("stop"), SyncPolicy.NoSync)
+                )
                 .unit
               _ <- Abort.run[CommandException](sleeper2.waitFor).unit
               // Dead same-host POSIX shared claim (`store.lock.shared.posix-<deadPid>-1`) is ignored/reclaimed!
