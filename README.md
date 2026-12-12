@@ -45,6 +45,8 @@ issues, shared skills and review agents, mise tasks, git hooks and one CI gate (
 | `modules/indexeddb-core` | `eventing-indexeddb-core` | Pure cross-target IndexedDB storage engine (`IndexedDbConfig`, `IdbKeys`, `IdbJsonCodec`, wire record DTOs, `IdbTxStep`, `InMemoryIdbBackend`, `IndexedDbEngine`, sequential inline projections, and `CommitListenerRegistry`). JVM, Scala.js and Scala Native |
 | `modules/indexeddb` | `eventing-indexeddb` | Scala.js browser IndexedDB `EventStore`, `CheckpointStore`, `SnapshotStore`, sequential transactional inline projections, and `BroadcastChannel` pub/sub (`IndexedDbStore`, `BrowserIdbBackend`, `BroadcastNotifier`, `IdbEnvironment`) verified against `fake-indexeddb` and real headless Chromium |
 | `modules/indexeddb-browser-harness` | `eventing-indexeddb-browser-harness` | Private unaggregated Scala.js ES module browser E2E harness executed via `mise run test:indexeddb:browser` (`project/IndexedDbBrowserPlugin.scala`) against real headless Chromium via Playwright |
+| `modules/contracts` | `eventing-contracts-verify` | Private cross-target verification suite executing pinned `contracts/` `v0.1.0` golden vectors (`core/v1`, `wire/v1`, `postgres/v1`) across JVM, Scala.js, and Scala Native |
+| `contracts/` | | Pinned offline copy of `moonrockz/eventing` shared cross-runtime contracts (`v0.1.0`), verified by `mise run validate:contracts` |
 | `openspec/` | | Requirements, change proposals and the `moonrockz-design` schema |
 | `.agents/skills/` | | Canonical agent skills (`.claude/skills/` links to them) |
 | `.config/mise/config.toml` | | Pinned tools and every task |
@@ -76,6 +78,7 @@ mise run test:indexeddb:browser  # real headless Chromium Playwright E2E for eve
 mise run format                  # format the Scala sources and the sbt build
 mise run test                    # run every test suite
 mise run openspec:validate
+mise run validate:contracts      # verify contracts/ VERSION, MANIFEST.sha256, and strict JSON
 mise tasks                       # the full list
 ```
 

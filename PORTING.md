@@ -14,6 +14,7 @@ for the pinned source, the capability map and the parity status. The method is i
 | Commit | `1b9a565a75929469951b1a0e41ad7e5273023b37` |
 | Requirements | `openspec/specs/<capability>/spec.md` at that commit |
 | Code and tests | `pkgs/`, `tests/` at that commit |
+| Shared contracts pin | `contracts/` `v0.1.0` from commit `5cdf1e628ee4c2e8609b33c0603399ac4eed1450` (verified by `mise run validate:contracts` and `modules/contracts`) |
 
 Read the source at the pinned commit, not at `main`:
 

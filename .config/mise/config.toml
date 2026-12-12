@@ -103,9 +103,13 @@ openspec schema validate moonrockz-design
 openspec init --scope project --tools agents,claude,codex,cursor --profile core --no-animation
 """
 
+[tasks."validate:contracts"]
+description = "Validate contracts/ VERSION, MANIFEST.sha256 digests/order, and strict JSON syntax"
+run = 'sbt "validateContracts"'
+
 [tasks.validate]
-description = "Validate the OpenSpec schema, specs and changes"
-depends = ["openspec:validate"]
+description = "Validate the OpenSpec schema, specs, changes, and shared cross-runtime contracts"
+depends = ["openspec:validate", "validate:contracts"]
 
 [tasks.build]
 description = "Compile every module for the JVM, Scala.js and Scala Native, with the test sources"
@@ -125,15 +129,15 @@ run = [
 
 [tasks."test:jvm"]
 description = "Run every test suite on the JVM"
-run = 'sbt "coreJVM/testFull; testkitJVM/testFull; conformanceJVM/testFull; memoryJVM/testFull; jsonlJVM/testFull; sqliteJVM/testFull; postgresJVM/testFull; indexeddbCoreJVM/testFull"'
+run = 'sbt "coreJVM/testFull; testkitJVM/testFull; conformanceJVM/testFull; memoryJVM/testFull; jsonlJVM/testFull; sqliteJVM/testFull; postgresJVM/testFull; indexeddbCoreJVM/testFull; contractsJVM/testFull"'
 
 [tasks."test:js"]
 description = "Run every test suite on Scala.js (needs Node.js)"
-run = 'sbt "coreJS/testFull; testkitJS/testFull; conformanceJS/testFull; memoryJS/testFull; jsonlJS/testFull; sqliteJS/testFull; postgresJS/testFull; indexeddbCoreJS/testFull; indexeddb/testFull"'
+run = 'sbt "coreJS/testFull; testkitJS/testFull; conformanceJS/testFull; memoryJS/testFull; jsonlJS/testFull; sqliteJS/testFull; postgresJS/testFull; indexeddbCoreJS/testFull; indexeddb/testFull; contractsJS/testFull"'
 
 [tasks."test:native"]
 description = "Run every test suite on Scala Native (needs clang)"
-run = 'sbt "coreNative/testFull; testkitNative/testFull; conformanceNative/testFull; memoryNative/testFull; jsonlNative/testFull; sqliteNative/testFull; postgresNative/testFull; indexeddbCoreNative/testFull"'
+run = 'sbt "coreNative/testFull; testkitNative/testFull; conformanceNative/testFull; memoryNative/testFull; jsonlNative/testFull; sqliteNative/testFull; postgresNative/testFull; indexeddbCoreNative/testFull; contractsNative/testFull"'
 
 [tasks."test:docker"]
 description = "Run real-PostgreSQL conformance, integration, and acceptance suites against ephemeral Docker PostgreSQL (or EVENTING_PG_URL)"
