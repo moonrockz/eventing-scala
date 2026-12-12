@@ -185,8 +185,48 @@ class PostgresWireContractTest extends Test:
       // storeConfig (including nested pool) + clockModes
       val clockModes = asObj(field(pg, "clockModes", "pg"), "clockModes")
       assert(clockModes.keySet == Set("system", "fixed", "custom"))
+      assert(jsonEquals(unitVariant("system"), field(clockModes, "system", "clockModes")))
+      val fixedClockObj = asObj(
+        field(asObj(field(clockModes, "fixed", "clockModes"), "fixed"), "fixed", "fixed"),
+        "fixed"
+      )
+      val fixedClockTs = must(
+        Timestamp.parse(asDecimalLong(field(fixedClockObj, "epochMillis", "fixed"), "epochMillis"))
+      )
+      val fixedClock = EventClock.fixed(fixedClockTs)
+      assert(
+        jsonEquals(
+          wireTag("fixed", obj("epochMillis" -> longStr(fixedClockTs.epochMillis))),
+          field(clockModes, "fixed", "clockModes")
+        )
+      )
+      val customClockObj = asObj(
+        field(asObj(field(clockModes, "custom", "clockModes"), "custom"), "custom", "custom"),
+        "custom"
+      )
+      val customClockTs = must(
+        Timestamp.parse(
+          asDecimalLong(field(customClockObj, "initialMillis", "custom"), "initialMillis")
+        )
+      )
+      val customClock = EventClock(customClockTs)
+      assert(
+        jsonEquals(
+          wireTag("custom", obj("initialMillis" -> longStr(customClockTs.epochMillis))),
+          field(clockModes, "custom", "clockModes")
+        )
+      )
       val scRaw = field(pg, "storeConfig", "pg")
       val scObj = asObj(scRaw, "storeConfig")
+      val scClockFixedObj = asObj(
+        field(asObj(field(scObj, "clockMode", "sc"), "sc.clockMode"), "fixed", "sc.clockMode"),
+        "sc.clockMode.fixed"
+      )
+      val scClockTs = must(
+        Timestamp.parse(
+          asDecimalLong(field(scClockFixedObj, "epochMillis", "sc.clockMode"), "epochMillis")
+        )
+      )
       val schemaName = must(PgSchemaName.parse(asStr(field(scObj, "schema", "sc"), "schema")))
       val prefix = must(TablePrefix.parse(asStr(field(scObj, "tablePrefix", "sc"), "tablePrefix")))
       val channel =
@@ -195,7 +235,7 @@ class PostgresWireContractTest extends Test:
       assert(
         jsonEquals(
           obj(
-            "clockMode" -> field(scObj, "clockMode", "sc"),
+            "clockMode" -> wireTag("fixed", obj("epochMillis" -> longStr(scClockTs.epochMillis))),
             "schema" -> str(schemaName.value),
             "tablePrefix" -> str(prefix.value),
             "notifyChannel" -> str(channel.value),
@@ -298,9 +338,29 @@ class PostgresWireContractTest extends Test:
       // catchUpStatuses
       val statuses = asObj(field(pg, "catchUpStatuses", "pg"), "catchUpStatuses")
       assert(
+        statuses.keySet == Set(
+          "caughtUp",
+          "delivered",
+          "advancedPastPermanentGap",
+          "holdingGap",
+          "waitingForActiveWriters"
+        )
+      )
+      assert(
         jsonEquals(encodeCatchUpStatus(CatchUpStatus.CaughtUp), field(statuses, "caughtUp", "cs"))
       )
+      // Recorded Scala/MoonBit difference: `CatchUpStatus` omits a separate `Delivered` case;
+      // `eventing-scala` signals event delivery via `GapCatchUpSummary(eventsProcessed > 0, ...,
+      // CatchUpStatus.CaughtUp)`. Verify both the MoonBit wire shape and Scala's domain model.
       assert(jsonEquals(unitVariant("delivered"), field(statuses, "delivered", "cs")))
+      val deliveredSummary = GapCatchUpSummary(
+        eventsProcessed = 1,
+        lastCheckpoint = Maybe.Present(must(GlobalPosition.parse(1L))),
+        status = CatchUpStatus.CaughtUp
+      )
+      assert(
+        deliveredSummary.eventsProcessed == 1 && deliveredSummary.status == CatchUpStatus.CaughtUp
+      )
       assert(
         jsonEquals(
           encodeCatchUpStatus(CatchUpStatus.AdvancedPastPermanentGap(skipped)),
@@ -319,6 +379,12 @@ class PostgresWireContractTest extends Test:
           field(statuses, "waitingForActiveWriters", "cs")
         )
       )
+
+      // Exercise the EventClock instances constructed from the clockModes fixture vectors.
+      for
+        observedFixed <- fixedClock.now
+        observedCustom <- customClock.now
+      yield assert(observedFixed == fixedClockTs && observedCustom == customClockTs)
     }
 
     "verifies params, rawSql -> pgSql JSONB escaping, pgQuery, statements, dbValues, dbRow, execResult, leases, polls, and summary" in {
@@ -396,40 +462,256 @@ class PostgresWireContractTest extends Test:
         )
       )
 
-      // Verify statements: RawSql(rawStmtSql).prepare.asString == preparedStmtSql
+      // Verify statements: query, rawSql, and prepared (both SQL and params)
       val stmts = asObj(field(pg, "statements", "pg"), "statements")
       assert(stmts.keySet == Set("query", "rawSql", "prepared"))
-      val rawStmtSql = asStr(
-        field(
-          asObj(field(asObj(field(stmts, "rawSql", "stmts"), "s"), "rawSql", "s"), "s"),
-          "sql",
-          "s"
-        ),
-        "statements.rawSql.sql"
+      assert(
+        jsonEquals(
+          wireTag(
+            "query",
+            obj(
+              "sql" -> str(builtQuery.toPgSql.asString),
+              "params" -> Structure.Value.Sequence(builtQuery.params.map(encodePgParam))
+            )
+          ),
+          field(stmts, "query", "stmts")
+        )
       )
-      val preparedStmtSql = asStr(
-        field(
-          asObj(field(asObj(field(stmts, "prepared", "stmts"), "s"), "prepared", "s"), "s"),
-          "sql",
-          "s"
-        ),
-        "statements.prepared.sql"
+      val rawStmtObj = asObj(
+        field(asObj(field(stmts, "rawSql", "stmts"), "s"), "rawSql", "s"),
+        "statements.rawSql"
       )
+      val rawStmtSql = asStr(field(rawStmtObj, "sql", "statements.rawSql"), "statements.rawSql.sql")
+      val rawStmtParams = asSeq(
+        field(rawStmtObj, "params", "statements.rawSql"),
+        "statements.rawSql.params"
+      )
+      assert(rawStmtParams.length == 1)
+      assert(
+        jsonEquals(
+          wireTag(
+            "rawSql",
+            obj(
+              "sql" -> str(rawStmtSql),
+              "params" -> arr(encodePgParam(PgParam.Text("amount")))
+            )
+          ),
+          field(stmts, "rawSql", "stmts")
+        )
+      )
+      val preparedStmtObj = asObj(
+        field(asObj(field(stmts, "prepared", "stmts"), "s"), "prepared", "s"),
+        "statements.prepared"
+      )
+      val preparedStmtSql =
+        asStr(field(preparedStmtObj, "sql", "statements.prepared"), "statements.prepared.sql")
       assert(RawSql(rawStmtSql).prepare.asString == preparedStmtSql)
+      assert(
+        jsonEquals(
+          wireTag(
+            "prepared",
+            obj(
+              "sql" -> str(RawSql(rawStmtSql).prepare.asString),
+              "params" -> arr(encodePgParam(PgParam.Text("amount")))
+            )
+          ),
+          field(stmts, "prepared", "stmts")
+        )
+      )
 
-      // dbValues, dbRow, execResult
+      // dbValues (all 15 tagged wire variants verified in full)
       val dbValues = asObj(field(pg, "dbValues", "pg"), "dbValues")
+      val expectedDbValueKeys = Set(
+        "null",
+        "bool",
+        "int",
+        "int64",
+        "doubleFinite",
+        "doubleNaN",
+        "doubleInfinity",
+        "doubleNegInfinity",
+        "text",
+        "blob",
+        "time",
+        "numeric",
+        "uuid",
+        "json",
+        "array"
+      )
+      assert(dbValues.keySet == expectedDbValueKeys)
+      assert(jsonEquals(encodePgParam(PgParam.Null), field(dbValues, "null", "dbValues")))
+      val dbBool = asBool(
+        field(asObj(field(dbValues, "bool", "dbValues"), "bool"), "bool", "bool"),
+        "dbValues.bool"
+      )
+      assert(jsonEquals(encodePgParam(PgParam.Bool(dbBool)), field(dbValues, "bool", "dbValues")))
+      val dbInt = asInt(
+        field(asObj(field(dbValues, "int", "dbValues"), "int"), "int", "int"),
+        "dbValues.int"
+      )
+      assert(jsonEquals(encodePgParam(PgParam.Int32(dbInt)), field(dbValues, "int", "dbValues")))
+      val dbInt64 = asDecimalLong(
+        field(asObj(field(dbValues, "int64", "dbValues"), "int64"), "int64", "int64"),
+        "dbValues.int64"
+      )
+      assert(dbInt64 == 9007199254740993L)
       assert(
-        dbValues.contains("null") && dbValues.contains("int64") && dbValues.contains("doubleNaN")
+        jsonEquals(encodePgParam(PgParam.Int64(dbInt64)), field(dbValues, "int64", "dbValues"))
+      )
+      val dbDoubleFinite = asDoubleToken(
+        field(asObj(field(dbValues, "doubleFinite", "dbValues"), "d"), "double", "d"),
+        "dbValues.doubleFinite"
       )
       assert(
-        asSeq(
-          field(asObj(field(pg, "dbRow", "pg"), "dbRow"), "columns", "dbRow"),
-          "columns"
-        ).nonEmpty
+        jsonEquals(
+          encodePgParam(PgParam.Float64(dbDoubleFinite)),
+          field(dbValues, "doubleFinite", "dbValues")
+        )
       )
-      val execRes = asObj(field(pg, "execResult", "pg"), "execResult")
-      assert(asDecimalLong(field(execRes, "rowsAffected", "execResult"), "rowsAffected") == 3L)
+      val dbDoubleNaN = asDoubleToken(
+        field(asObj(field(dbValues, "doubleNaN", "dbValues"), "d"), "double", "d"),
+        "dbValues.doubleNaN"
+      )
+      assert(dbDoubleNaN.isNaN)
+      assert(
+        jsonEquals(
+          encodePgParam(PgParam.Float64(dbDoubleNaN)),
+          field(dbValues, "doubleNaN", "dbValues")
+        )
+      )
+      val dbDoubleInf = asDoubleToken(
+        field(asObj(field(dbValues, "doubleInfinity", "dbValues"), "d"), "double", "d"),
+        "dbValues.doubleInfinity"
+      )
+      assert(dbDoubleInf == Double.PositiveInfinity)
+      assert(
+        jsonEquals(
+          encodePgParam(PgParam.Float64(dbDoubleInf)),
+          field(dbValues, "doubleInfinity", "dbValues")
+        )
+      )
+      val dbDoubleNegInf = asDoubleToken(
+        field(asObj(field(dbValues, "doubleNegInfinity", "dbValues"), "d"), "double", "d"),
+        "dbValues.doubleNegInfinity"
+      )
+      assert(dbDoubleNegInf == Double.NegativeInfinity)
+      assert(
+        jsonEquals(
+          encodePgParam(PgParam.Float64(dbDoubleNegInf)),
+          field(dbValues, "doubleNegInfinity", "dbValues")
+        )
+      )
+      val dbText = asStr(
+        field(asObj(field(dbValues, "text", "dbValues"), "text"), "text", "text"),
+        "dbValues.text"
+      )
+      assert(jsonEquals(encodePgParam(PgParam.Text(dbText)), field(dbValues, "text", "dbValues")))
+      val dbBlobIdx = asInt(
+        field(
+          asObj(field(asObj(field(dbValues, "blob", "dbValues"), "blob"), "blob", "blob"), "blob"),
+          "blobIndex",
+          "blob"
+        ),
+        "dbValues.blob.blobIndex"
+      )
+      assert(dbBlobIdx == 0)
+      assert(
+        jsonEquals(
+          wireTag("blob", obj("blobIndex" -> intVal(dbBlobIdx))),
+          field(dbValues, "blob", "dbValues")
+        )
+      )
+      val dbTime = asStr(
+        field(asObj(field(dbValues, "time", "dbValues"), "time"), "time", "time"),
+        "dbValues.time"
+      )
+      assert(PgParam.Text(dbTime) == PgParam.Text("2026-12-09T00:00:00Z"))
+      assert(jsonEquals(wireTag("time", str(dbTime)), field(dbValues, "time", "dbValues")))
+      val dbNumeric = asStr(
+        field(asObj(field(dbValues, "numeric", "dbValues"), "numeric"), "numeric", "numeric"),
+        "dbValues.numeric"
+      )
+      assert(PgParam.Text(dbNumeric) == PgParam.Text("123.45"))
+      assert(jsonEquals(wireTag("numeric", str(dbNumeric)), field(dbValues, "numeric", "dbValues")))
+      val dbUuidIdx = asInt(
+        field(
+          asObj(field(asObj(field(dbValues, "uuid", "dbValues"), "uuid"), "uuid", "uuid"), "uuid"),
+          "blobIndex",
+          "uuid"
+        ),
+        "dbValues.uuid.blobIndex"
+      )
+      assert(dbUuidIdx == 0)
+      assert(
+        jsonEquals(
+          wireTag("uuid", obj("blobIndex" -> intVal(dbUuidIdx))),
+          field(dbValues, "uuid", "dbValues")
+        )
+      )
+      val dbJsonRaw = asStr(
+        field(asObj(field(dbValues, "json", "dbValues"), "json"), "json", "json"),
+        "dbValues.json"
+      )
+      val dbJsonParam = PgParam.Json(dbJsonRaw)
+      assert(asInt(field(asObj(parseJson(dbJsonRaw, "dbValues.json"), "j"), "k", "j"), "k") == 1)
+      assert(dbJsonParam == PgParam.Json("{\"k\":1}"))
+      assert(jsonEquals(wireTag("json", str(dbJsonRaw)), field(dbValues, "json", "dbValues")))
+      val dbArrayElems = asSeq(
+        field(asObj(field(dbValues, "array", "dbValues"), "array"), "array", "array"),
+        "dbValues.array"
+      )
+      assert(dbArrayElems.length == 2)
+      assert(
+        jsonEquals(
+          wireTag("array", arr(encodePgParam(PgParam.Text("a")), encodePgParam(PgParam.Null))),
+          field(dbValues, "array", "dbValues")
+        )
+      )
+
+      // dbRow: validate columns, values alignment, and both tagged column payloads
+      val dbRowObj = asObj(field(pg, "dbRow", "pg"), "dbRow")
+      assert(dbRowObj.keySet == Set("columns", "values"))
+      val dbRowCols = asSeq(field(dbRowObj, "columns", "dbRow"), "dbRow.columns").map(c =>
+        asStr(c, "dbRow.columns[]")
+      )
+      val dbRowVals = asSeq(field(dbRowObj, "values", "dbRow"), "dbRow.values")
+      assert(dbRowCols == Chunk("id", "payload"))
+      assert(dbRowVals.length == dbRowCols.length)
+      val rowId = asDecimalLong(
+        field(asObj(dbRowVals(0), "dbRow.values[0]"), "int64", "dbRow.values[0]"),
+        "dbRow.values[0].int64"
+      )
+      assert(rowId == 9007199254740993L)
+      assert(jsonEquals(encodePgParam(PgParam.Int64(rowId)), dbRowVals(0)))
+      val rowPayloadBlobIdx = asInt(
+        field(
+          asObj(
+            field(asObj(dbRowVals(1), "dbRow.values[1]"), "blob", "dbRow.values[1]"),
+            "dbRow.values[1].blob"
+          ),
+          "blobIndex",
+          "dbRow.values[1].blob"
+        ),
+        "dbRow.values[1].blob.blobIndex"
+      )
+      assert(rowPayloadBlobIdx == 0)
+      assert(
+        jsonEquals(wireTag("blob", obj("blobIndex" -> intVal(rowPayloadBlobIdx))), dbRowVals(1))
+      )
+
+      // execResult: validate both rowsAffected and lastInsertId decimal Int64 strings
+      val execResRaw = field(pg, "execResult", "pg")
+      val execRes = asObj(execResRaw, "execResult")
+      assert(execRes.keySet == Set("rowsAffected", "lastInsertId"))
+      val rowsAffected = asDecimalLong(field(execRes, "rowsAffected", "execResult"), "rowsAffected")
+      val lastInsertId = asDecimalLong(field(execRes, "lastInsertId", "execResult"), "lastInsertId")
+      assert(rowsAffected == 3L && lastInsertId == 0L)
+      assert(
+        jsonEquals(
+          obj("rowsAffected" -> longStr(rowsAffected), "lastInsertId" -> longStr(lastInsertId)),
+          execResRaw
+        )
+      )
 
       // leaseAcquisitions (lockKey preserves negative 64-bit integer below -2^53)
       val leases = asObj(field(pg, "leaseAcquisitions", "pg"), "leaseAcquisitions")
@@ -937,19 +1219,28 @@ class PostgresWireContractTest extends Test:
           throw new AssertionError(s"Expected SqlStateError.InvalidCharacter, got $other")
       assert(jsonEquals(badCharWire, field(sqlStateErrs, "invalidCharacter", "ss")))
 
-      // bridgeErrors (MoonBit C-ABI bridge section — structural validation)
+      // bridgeErrors (MoonBit C-ABI bridge section — structural validation of every entry)
       val bridgeErrs = asObj(field(pg, "bridgeErrors", "pg"), "bridgeErrors")
-      assert(
-        bridgeErrs.keySet == Set(
-          "invalidHandle",
-          "wrongHandleKind",
-          "handleClosed",
-          "wireMismatch",
-          "sessionClosed",
-          "invalidUtf8",
-          "internal"
-        )
+      val expectedBridgeErrorKeys = Set(
+        "invalidHandle",
+        "wrongHandleKind",
+        "handleClosed",
+        "wireMismatch",
+        "sessionClosed",
+        "invalidUtf8",
+        "internal"
       )
+      assert(bridgeErrs.keySet == expectedBridgeErrorKeys)
+      val allBridgeEntriesValid = expectedBridgeErrorKeys.forall { key =>
+        val errObj = asObj(
+          field(asObj(field(bridgeErrs, key, "bridgeErrors"), key), "bridgeErr", key),
+          s"bridgeErrors.$key.bridgeErr"
+        )
+        val code = asStr(field(errObj, "code", key), s"bridgeErrors.$key.code")
+        val reason = asStr(field(errObj, "reason", key), s"bridgeErrors.$key.reason")
+        errObj.keySet == Set("code", "reason") && code == key && reason.nonEmpty
+      }
+      assert(allBridgeEntriesValid)
     }
   }
 end PostgresWireContractTest
