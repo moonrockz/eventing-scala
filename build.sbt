@@ -463,3 +463,18 @@ lazy val indexeddb = (project in file("modules/indexeddb"))
       )
     }
   )
+
+// Private browser E2E verification harness compiled to a standalone Scala.js ES module and
+// executed in real headless Chromium via `mise run test:indexeddb:browser`. Intentionally
+// unaggregated from `root` so default `mise run check` stays independent of Chromium binaries,
+// while `mise run format`, `mise run lint:scala`, and `mise run build` cover it explicitly.
+lazy val indexeddbBrowserHarness = (project in file("modules/indexeddb-browser-harness"))
+  .enablePlugins(ScalaJSPlugin)
+  .dependsOn(indexeddb)
+  .settings(
+    name := "eventing-indexeddb-browser-harness",
+    publish / skip := true,
+    scalacOptions ++= commonScalacOptions,
+    kyoDependencyCheckSettings,
+    Compile / scalaJSLinkerConfig ~= (_.withModuleKind(ModuleKind.ESModule))
+  )

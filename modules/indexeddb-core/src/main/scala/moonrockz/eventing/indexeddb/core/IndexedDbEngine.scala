@@ -9,7 +9,6 @@ import kyo.`<`
 import moonrockz.eventing.AppendResult
 import moonrockz.eventing.CheckpointStore
 import moonrockz.eventing.CodecError
-import moonrockz.eventing.EventId
 import moonrockz.eventing.EventStore
 import moonrockz.eventing.EventStoreError
 import moonrockz.eventing.ExpectedVersion
@@ -28,13 +27,16 @@ import moonrockz.eventing.StreamType
 import moonrockz.eventing.StreamVersion
 import scala.annotation.tailrec
 
-/** Pure cross-target IndexedDB storage engine coordinating `EventStore`, `CheckpointStore`, and
-  * `SnapshotStore` over any `IdbBackend` (`InMemoryIdbBackend` on JVM/JS/Native or
-  * `BrowserIdbBackend` on Scala.js).
+/** Pure cross-target IndexedDB storage engine coordinating `EventStore`, `CheckpointStore`,
+  * `SnapshotStore`, sequential transactional inline projections, and post-commit listeners over any
+  * `IdbBackend` (`InMemoryIdbBackend` on JVM/JS/Native or `BrowserIdbBackend` on Scala.js).
   */
 final class IndexedDbEngine[B <: IdbBackend] private (
     val config: IndexedDbConfig,
-    val backend: B
+    val backend: B,
+    private val projections: Chunk[IndexedDbInlineProjection],
+    private[indexeddb] val listeners: CommitListenerRegistry,
+    private val afterLocalCommit: CommitNotification => Unit < Sync
 ):
   /** Returns whether the underlying backend handle is closed. */
   def isClosed: Boolean < Sync = backend.isClosed
@@ -42,8 +44,64 @@ final class IndexedDbEngine[B <: IdbBackend] private (
   /** Returns the first close reason recorded for the underlying backend, or `Maybe.empty`. */
   def closeReason: Maybe[IndexedDbCloseReason] < Sync = backend.closeReason
 
-  /** Closes the underlying backend idempotently with `IndexedDbCloseReason.Explicit`. */
-  def close: Unit < Sync = backend.close
+  /** Closes the listener registry and underlying backend idempotently with
+    * `IndexedDbCloseReason.Explicit`.
+    */
+  def close: Unit < Sync =
+    listeners.close.andThen(backend.close)
+
+  /** Returns a new immutable `IndexedDbEngine` with `projection` appended to the inline projection
+    * pipeline, sharing `backend`, `config`, and the post-commit listener registry without mutating
+    * this engine or any previously derived `EventStore` handle.
+    */
+  def withInlineProjection(projection: IndexedDbInlineProjection): IndexedDbEngine[B] =
+    new IndexedDbEngine(
+      config = config,
+      backend = backend,
+      projections = projections.append(projection),
+      listeners = listeners,
+      afterLocalCommit = afterLocalCommit
+    )
+
+  /** Reads a record from a declared custom projection object store inside a `readonly` transaction.
+    */
+  def readProjection(
+      store: ObjectStoreName,
+      key: String
+  ): Maybe[IdbProjectionValue] < (Async & Abort[EventStoreError]) =
+    for
+      _ <- ensureOpen
+      _ <-
+        if config.hasProjectionStore(store) then Sync.defer(())
+        else
+          Abort.fail(
+            EventStoreError.StorageError(s"undeclared projection object store: ${store.asString}")
+          )
+      value <- backend.runTx(Chunk(store.asString), IdbTxMode.ReadOnly) { () =>
+        IdbTxStep.Batch(
+          Chunk(IdbTxRequest.Get(store.asString, IdbTxKey.Str(key))),
+          resps =>
+            resps.headOption match
+              case Some(IdbTxResponse.Record(Maybe.Absent)) =>
+                IdbTxStep.Complete(Maybe.empty[IdbProjectionValue])
+              case Some(IdbTxResponse.Record(Maybe.Present(IdbRecord.Projection(pv)))) =>
+                IdbTxStep.Complete(Maybe.Present(pv))
+              case _ =>
+                IdbTxStep.Abort(
+                  EventStoreError.StorageError(
+                    s"unexpected response reading projection store '${store.asString}'"
+                  )
+                )
+        )
+      }
+    yield value
+
+  /** Registers a post-commit listener invoked strictly after a non-empty newly committed `append`
+    * transaction completes. Listeners are NOT invoked on idempotent retries, conflicts, or empty
+    * batches.
+    */
+  def onCommit(listener: CommitNotification => Unit < Sync): IdbSubscription < Sync =
+    listeners.subscribe(listener)
 
   /** Returns the `EventStore` view backed by this engine. */
   val eventStore: IndexedDbEventStore[B] = new IndexedDbEventStore(this)
@@ -60,6 +118,10 @@ final class IndexedDbEngine[B <: IdbBackend] private (
       else ()
     }
 
+  private def appendTxStores: Chunk[String] =
+    if projections.isEmpty then Chunk(IdbSchemaConstants.eventsStoreName)
+    else Chunk(IdbSchemaConstants.eventsStoreName) ++ config.projectionStores.map(_.name.asString)
+
   private[core] def append(
       streamId: StreamId,
       expectedVersion: ExpectedVersion,
@@ -69,12 +131,15 @@ final class IndexedDbEngine[B <: IdbBackend] private (
     for
       _ <- ensureOpen
       _ <- Abort.get(checkIntraBatchDuplicateIds(streamId, events))
-      outcome <- backend.runTx(
-        Chunk(IdbSchemaConstants.eventsStoreName),
-        IdbTxMode.ReadWrite(config.durability)
-      ) { () =>
+      outcome <- backend.runTx(appendTxStores, IdbTxMode.ReadWrite(config.durability)) { () =>
         buildAppendStartStep(streamId, expectedVersion, events, streamType)
       }
+      _ <- outcome match
+        case IndexedDbEngine.AppendOutcome.Committed(_, notification) =>
+          listeners.dispatch(notification).andThen(afterLocalCommit(notification))
+        case IndexedDbEngine.AppendOutcome.IdempotentRetry(_) |
+            IndexedDbEngine.AppendOutcome.EmptyBatch(_) =>
+          Sync.defer(())
     yield outcome.toAppendResult
 
   private[core] def readStream(
@@ -388,8 +453,6 @@ final class IndexedDbEngine[B <: IdbBackend] private (
           if tailEvs.isEmpty then 0L else tailEvs(0).globalPosition.toLong
 
         if !expectedVersion.matches(actualVersion) then
-          // Case A: version mismatch. Only a non-empty NoStream or Exact(v) whose slice lies
-          // within [1..actualVersion] is eligible for positional idempotent retry.
           val retryStartOpt: Option[Long] =
             if events.isEmpty then None
             else
@@ -443,7 +506,6 @@ final class IndexedDbEngine[B <: IdbBackend] private (
                 EventStoreError.ConcurrencyConflict(streamId, expectedVersion, actualVersion)
               )
         else
-          // Case B: expectedVersion matches actualVersion.
           resolveStreamType(streamId, actualVersion, existingType, streamType) match
             case Left(err)           => IdbTxStep.Abort(err)
             case Right(resolvedType) =>
@@ -569,7 +631,6 @@ final class IndexedDbEngine[B <: IdbBackend] private (
               )
             )
           else
-            // Admitted fresh non-empty append: sample clock ONCE inside transaction.
             IdbTxStep.SampleClock(
               config.clock,
               recordedAt =>
@@ -661,10 +722,160 @@ final class IndexedDbEngine[B <: IdbBackend] private (
               lastGlobalPosition = Maybe.Present(lastEv.globalPosition),
               recordedEvents = canonicalEvents
             )
+            val finishStep: IdbTxStep[IndexedDbEngine.AppendOutcome] =
+              IdbTxStep.Complete(IndexedDbEngine.AppendOutcome.Committed(result, notification))
             IdbTxStep.Batch(
               addReqs,
-              _ => IdbTxStep.Complete(IndexedDbEngine.AppendOutcome.Committed(result, notification))
+              _ => runInlineProjections(0, canonicalEvents, finishStep)
             )
+
+  /** Runs registered inline projections sequentially in registration order inside the same
+    * `readwrite` transaction so later projections observe earlier `Put` and `Delete` mutations.
+    */
+  private def runInlineProjections(
+      idx: Int,
+      recordedEvents: Chunk[StoredEvent[Payload]],
+      finishStep: IdbTxStep[IndexedDbEngine.AppendOutcome]
+  ): IdbTxStep[IndexedDbEngine.AppendOutcome] =
+    if idx >= projections.length then finishStep
+    else
+      val proj = projections(idx)
+      val keys = proj.keysToRead(recordedEvents)
+      validateProjectionReadKeys(keys) match
+        case Left(err) => IdbTxStep.Abort(err)
+        case Right(()) =>
+          if keys.isEmpty then
+            runProjectAndWrite(idx, proj, recordedEvents, IdbProjectionSnapshot.empty, finishStep)
+          else
+            val getReqs = keys.map(k => IdbTxRequest.Get(k.store.asString, IdbTxKey.Str(k.key)))
+            IdbTxStep.Batch(
+              getReqs,
+              resps =>
+                buildProjectionSnapshot(keys, resps) match
+                  case Left(err)       => IdbTxStep.Abort(err)
+                  case Right(snapshot) =>
+                    runProjectAndWrite(idx, proj, recordedEvents, snapshot, finishStep)
+            )
+
+  private def runProjectAndWrite(
+      idx: Int,
+      proj: IndexedDbInlineProjection,
+      recordedEvents: Chunk[StoredEvent[Payload]],
+      snapshot: IdbProjectionSnapshot,
+      finishStep: IdbTxStep[IndexedDbEngine.AppendOutcome]
+  ): IdbTxStep[IndexedDbEngine.AppendOutcome] =
+    proj.project(recordedEvents, snapshot) match
+      case Left(err) =>
+        // Preserve the projection's exact EventStoreError and abort the entire transaction.
+        IdbTxStep.Abort(err)
+      case Right(ops) =>
+        encodeProjectionOps(ops) match
+          case Left(err)        => IdbTxStep.Abort(err)
+          case Right(writeReqs) =>
+            if writeReqs.isEmpty then runInlineProjections(idx + 1, recordedEvents, finishStep)
+            else
+              IdbTxStep.Batch(
+                writeReqs,
+                _ => runInlineProjections(idx + 1, recordedEvents, finishStep)
+              )
+
+  private def validateProjectionReadKeys(
+      keys: Chunk[IdbProjectionKey]
+  ): Either[EventStoreError, Unit] =
+    @tailrec
+    def loop(i: Int): Either[EventStoreError, Unit] =
+      if i >= keys.length then Right(())
+      else
+        val store = keys(i).store
+        if !config.hasProjectionStore(store) then
+          Left(
+            EventStoreError.StorageError(
+              s"inline projection keysToRead referenced undeclared store '${store.asString}'"
+            )
+          )
+        else loop(i + 1)
+    loop(0)
+
+  private def buildProjectionSnapshot(
+      keys: Chunk[IdbProjectionKey],
+      resps: Chunk[IdbTxResponse]
+  ): Either[EventStoreError, IdbProjectionSnapshot] =
+    if resps.length != keys.length then
+      Left(
+        EventStoreError.StorageError(
+          s"unexpected projection pre-fetch response count: expected ${keys.length}, got ${resps.length}"
+        )
+      )
+    else
+      @tailrec
+      def loop(
+          i: Int,
+          accRev: List[(IdbProjectionKey, Maybe[IdbProjectionValue])]
+      ): Either[EventStoreError, IdbProjectionSnapshot] =
+        if i >= keys.length then
+          Right(IdbProjectionSnapshot.fromEntries(Chunk.from(accRev.reverse)))
+        else
+          resps(i) match
+            case IdbTxResponse.Record(opt) =>
+              opt match
+                case Maybe.Absent =>
+                  loop(i + 1, (keys(i), Maybe.empty) :: accRev)
+                case Maybe.Present(IdbRecord.Projection(pv)) =>
+                  loop(i + 1, (keys(i), Maybe.Present(pv)) :: accRev)
+                case Maybe.Present(_) =>
+                  Left(
+                    EventStoreError.StorageError(
+                      s"unexpected non-projection record in store '${keys(i).store.asString}'"
+                    )
+                  )
+            case IdbTxResponse.Records(_) | IdbTxResponse.Written =>
+              Left(
+                EventStoreError.StorageError(
+                  s"unexpected non-record response reading projection key '${keys(i).key}'"
+                )
+              )
+      loop(0, Nil)
+
+  private def encodeProjectionOps(
+      ops: Chunk[IdbProjectionOp]
+  ): Either[EventStoreError, Chunk[IdbTxRequest]] =
+    @tailrec
+    def loop(
+        i: Int,
+        accRev: List[IdbTxRequest]
+    ): Either[EventStoreError, Chunk[IdbTxRequest]] =
+      if i >= ops.length then Right(Chunk.from(accRev.reverse))
+      else
+        ops(i) match
+          case IdbProjectionOp.Put(store, key, value) =>
+            if !config.hasProjectionStore(store) then
+              Left(
+                EventStoreError.StorageError(
+                  s"inline projection Put targeted undeclared store '${store.asString}'"
+                )
+              )
+            else
+              value.canonicalize match
+                case Left(err) =>
+                  Left(EventStoreError.CodecError(CodecError.EncodeFailed(err.toString)))
+                case Right(canonical) =>
+                  val req = IdbTxRequest.Put(
+                    store = store.asString,
+                    key = Maybe.Present(IdbTxKey.Str(key)),
+                    value = IdbRecord.Projection(canonical)
+                  )
+                  loop(i + 1, req :: accRev)
+          case IdbProjectionOp.Delete(store, key) =>
+            if !config.hasProjectionStore(store) then
+              Left(
+                EventStoreError.StorageError(
+                  s"inline projection Delete targeted undeclared store '${store.asString}'"
+                )
+              )
+            else
+              val req = IdbTxRequest.Delete(store = store.asString, key = IdbTxKey.Str(key))
+              loop(i + 1, req :: accRev)
+    loop(0, Nil)
 
   private def resolveStreamType(
       streamId: StreamId,
@@ -761,9 +972,36 @@ object IndexedDbEngine:
         case AppendOutcome.IdempotentRetry(r) => r
         case AppendOutcome.EmptyBatch(r)      => r
 
-  /** Creates a new `IndexedDbEngine` backed by `backend` and `config`. */
-  def apply[B <: IdbBackend](config: IndexedDbConfig, backend: B): IndexedDbEngine[B] =
-    new IndexedDbEngine(config, backend)
+  /** Initializes a new `IndexedDbEngine` backed by `backend`, `config`, and an empty post-commit
+    * listener registry.
+    */
+  def init[B <: IdbBackend](config: IndexedDbConfig, backend: B): IndexedDbEngine[B] < Sync =
+    CommitListenerRegistry.init(backend.isClosed).map { registry =>
+      new IndexedDbEngine(
+        config = config,
+        backend = backend,
+        projections = Chunk.empty,
+        listeners = registry,
+        afterLocalCommit = _ => ()
+      )
+    }
+
+  /** Package-internal factory allowing `IndexedDbStore` to supply a shared `CommitListenerRegistry`
+    * and post-local-dispatch `BroadcastChannel` hook.
+    */
+  private[indexeddb] def createWithRegistry[B <: IdbBackend](
+      config: IndexedDbConfig,
+      backend: B,
+      listeners: CommitListenerRegistry,
+      afterLocalCommit: CommitNotification => Unit < Sync
+  ): IndexedDbEngine[B] =
+    new IndexedDbEngine(
+      config = config,
+      backend = backend,
+      projections = Chunk.empty,
+      listeners = listeners,
+      afterLocalCommit = afterLocalCommit
+    )
 end IndexedDbEngine
 
 /** `EventStore` view backed by an `IndexedDbEngine`. */
