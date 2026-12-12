@@ -1,0 +1,28 @@
+# Tasks
+
+## 1. Maven Central coordinates, POM metadata, signing, and staging tracer bullet
+
+Bead: eventing-scala-cx0.1
+
+- [ ] 1.1 Switch `ThisBuild / organization` to `"io.github.moonrockz"`, add `version.sbt` (`"0.0.0"`), add `sbt-pgp` (`2.4.0`) to `project/plugins.sbt`, complete Maven Central POM metadata (`organizationName`, `description`, `scmInfo`, `developers`, `publishMavenStyle`, `Test / publishArtifact := false`, `pomIncludeRepository`, `publishTo := localStaging.value`, `sonaUploadRequestTimeout`, `pgpPassphrase`, `useGpgPinentry := false`), isolate per-module `Compile / doc` `-siteroot` from `./docs`, and update `docs/_docs/guides/getting-started.md` to `io.github.moonrockz`; verify `sbt "coreJVM/packageDoc; publishLocal"` succeeds with zero cross-module guide link warnings.
+- [ ] 1.2 Implement `project/ReleasePlugin.scala` core staging verification (`cleanSonaStaging`, `releaseStageVerify`, and pure `releaseSelfTest` covering all 25 published coordinates, private module exclusion, POM XML validation, JMH absence, and missing-file diagnostics); verify `sbt "releaseSelfTest"` passes and a local ephemeral-GPG signed `publishSigned` + `releaseStageVerify` passes across all 25 artifacts.
+
+## 2. Changelog, release preparation, validation, notes, GitHub release, and status automation
+
+Bead: eventing-scala-cx0.2
+
+- [ ] 2.1 Add `cliff.toml`, initial `CHANGELOG.md` header, and the release lifecycle tasks in `project/ReleasePlugin.scala` (`releaseVersion`, `releasePrepare`, `releaseValidate`, `releaseNotes`, `releaseGithub`, `releaseStatus`) wired to mise tasks in `.config/mise/config.toml` (plus `releaseSelfTest` wired into `mise run validate`); verify `mise run lint`, `mise run validate`, and `releaseSelfTest` negative tests (rejecting `0.0.0`, malformed versions, unfinished highlights, and getting-started drift) pass.
+- [ ] 2.2 Add `.agents/skills/release-manager/SKILL.md` with `.claude/skills/release-manager` symlink and update `AGENTS.md`, `SOFTWARE_FACTORY.md`, and `README.md` with the release tasks and governance rules; verify `mise run check:docs` passes and symlink resolves cleanly.
+
+## 3. CI release workflow, PR staging gate, and Strict verification
+
+Bead: eventing-scala-cx0.3
+
+- [ ] 3.1 Add `.github/workflows/release.yml` (`workflow_dispatch`, `dry_run=true` default, full test/docker/browser/docs/ephemeral-staging validation, and `dry_run=false` org-secret signing + `sonaRelease` + `release:github` + `docs.yml` dispatch) and add a `staging` job to `.github/workflows/ci.yml` wired into `ci-ok`; verify `mise run lint:yaml` passes with `--strict`.
+- [ ] 3.2 Run full `Strict` verification (`mise run check`, `mise run check:docs`, and ephemeral-GPG `publishSigned` + `release:stage-verify`) and confirm zero errors and clean `sbt shutdown`.
+
+## Workflow follow-up
+
+- Run `delivery-manager` checkpoints (requirements written, review corrected, pull request) and `adversarial-review` before implementation.
+- Run read-only `code-review` against `CODING_STANDARDS.md`, `AGENTS.md`, and `openspec/changes/add-maven-central-release/` before opening the PR.
+- Archive `add-maven-central-release` (`openspec-archive-change`) before opening the PR, then wait for `ci-ok` and owner merge approval.
