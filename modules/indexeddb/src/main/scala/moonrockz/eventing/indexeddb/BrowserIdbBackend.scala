@@ -75,6 +75,7 @@ final class BrowserIdbBackend private (
     val promise = ScalaPromise[Either[EventStoreError, A]]()
     val txErrorRef = new AtomicReference[Option[EventStoreError]](None)
     val completedRef = new AtomicReference[Option[A]](None)
+    val txRef = new AtomicReference[Option[js.Dynamic]](None)
 
     def failAndAbort(tx: js.Dynamic, err: EventStoreError): Unit =
       txErrorRef.compareAndSet(None, Some(err))
@@ -82,10 +83,12 @@ final class BrowserIdbBackend private (
 
     try
       val jsStores = js.Array[String]()
-      var i = 0
-      while i < stores.length do
-        jsStores.push(stores(i))
-        i += 1
+      @tailrec
+      def pushStores(i: Int): Unit =
+        if i < stores.length then
+          jsStores.push(stores(i))
+          pushStores(i + 1)
+      pushStores(0)
 
       val tx: js.Dynamic = mode match
         case IdbTxMode.ReadOnly =>
@@ -93,6 +96,7 @@ final class BrowserIdbBackend private (
         case IdbTxMode.ReadWrite(durability) =>
           val opts = js.Dynamic.literal(durability = durability.asString)
           db.transaction(jsStores, "readwrite", opts)
+      txRef.set(Some(tx))
 
       tx.oncomplete = (_: js.Any) =>
         completedRef.get() match
@@ -242,6 +246,11 @@ final class BrowserIdbBackend private (
                       EventStoreError.StorageError(s"invalid negative cursor limit: $n")
                     )
                   case Maybe.Present(0) =>
+                    // Validate store and index handles before returning empty to match InMemoryIdbBackend.
+                    val store = tx.objectStore(storeName)
+                    val _ = indexOpt match
+                      case Maybe.Present(idxName) => store.index(idxName)
+                      case Maybe.Absent           => store
                     continueWith(IdbTxResponse.Records(Chunk.empty))
                   case _ =>
                     val store = tx.objectStore(storeName)
@@ -369,8 +378,19 @@ final class BrowserIdbBackend private (
                       val probe = store.index(IdbIndexNames.byEventId).get(evRec.eventId)
                       probe.onsuccess = (_: js.Any) =>
                         val existing = probe.selectDynamic("result")
+                        val sameOwnerPk =
+                          if BrowserIdbBackend.isNullOrUndefined(existing) then false
+                          else
+                            BrowserIdbBackend.jsBytesToChunk(
+                              existing.selectDynamic("global_pos_key")
+                            ) match
+                              case Right(ownerPk) => ownerPk == evRec.globalPosKey
+                              case Left(_)        => false
+                        val isEventIdCollision =
+                          !BrowserIdbBackend.isNullOrUndefined(existing) &&
+                            (insertOnly || !sameOwnerPk)
                         val classified: EventStoreError =
-                          if !BrowserIdbBackend.isNullOrUndefined(existing) then
+                          if isEventIdCollision then
                             (StreamId.parse(evRec.streamId), EventId.parse(evRec.eventId)) match
                               case (Right(sid), Right(eid)) =>
                                 EventStoreError.DuplicateEventId(sid, eid)
@@ -416,6 +436,7 @@ final class BrowserIdbBackend private (
       driveStep(start())
     catch
       case NonFatal(ex) =>
+        txRef.get().foreach(BrowserIdbBackend.safeAbortTx)
         val _ = promise.trySuccess(
           Left(
             EventStoreError.StorageError(
@@ -430,13 +451,43 @@ end BrowserIdbBackend
 object BrowserIdbBackend:
   /** Opens a `BrowserIdbBackend` enforcing all schema-ownership, format-version, structural-drift,
     * `Blocked`, `VersionTooLow`, and `versionchange`/`Abnormal` lifecycle guards.
+    *
+    * If the calling Kyo fiber is interrupted while the open request is pending (for example while
+    * blocked on an upgrade), `abandoned` is flipped immediately so any late `onupgradeneeded`
+    * aborts before DDL and any late `onsuccess` closes the handle without leaking it.
     */
   def open(
       config: IndexedDbConfig,
       env: IdbEnvironment = IdbEnvironment.global,
       onExternalClose: IndexedDbCloseReason => Unit = _ => ()
   ): BrowserIdbBackend < (Async & Abort[IndexedDbOpenError]) =
-    Async.fromFuture(openFuture(config, env, onExternalClose)).flatMap(Abort.get(_))
+    Sync
+      .defer(
+        (
+          new AtomicBoolean(false),
+          new AtomicBoolean(false),
+          new AtomicReference[Option[js.Dynamic]](None)
+        )
+      )
+      .flatMap { case (abandoned, handedOff, openedDbRef) =>
+        Sync.ensure {
+          if !handedOff.get() then
+            abandoned.set(true)
+            openedDbRef.getAndSet(None).foreach(safeCloseDb)
+        } {
+          Async
+            .fromFuture(openFuture(config, env, onExternalClose, abandoned, openedDbRef))
+            .flatMap { outcome =>
+              Sync
+                .defer {
+                  outcome match
+                    case Right(_) => handedOff.set(true)
+                    case Left(_)  => ()
+                }
+                .andThen(Abort.get(outcome))
+            }
+        }
+      }
 
   /** Opens a `BrowserIdbBackend` managed by a Kyo `Scope` so the handle closes automatically on
     * scope exit, failure, or fiber cancellation.
@@ -451,7 +502,9 @@ object BrowserIdbBackend:
   private def openFuture(
       config: IndexedDbConfig,
       env: IdbEnvironment,
-      onExternalClose: IndexedDbCloseReason => Unit
+      onExternalClose: IndexedDbCloseReason => Unit,
+      abandoned: AtomicBoolean,
+      openedDbRef: AtomicReference[Option[js.Dynamic]]
   ): scala.concurrent.Future[Either[IndexedDbOpenError, BrowserIdbBackend]] =
     val promise = ScalaPromise[Either[IndexedDbOpenError, BrowserIdbBackend]]()
     if !env.isAvailable then
@@ -465,7 +518,6 @@ object BrowserIdbBackend:
       promise.future
     else
       val settled = new AtomicBoolean(false)
-      val abandoned = new AtomicBoolean(false)
       val upgraded = new AtomicBoolean(false)
       val upgradeErrorRef = new AtomicReference[Option[IndexedDbOpenError]](None)
       val closeReasonRef = new AtomicReference[Maybe[IndexedDbCloseReason]](Maybe.empty)
@@ -519,24 +571,29 @@ object BrowserIdbBackend:
           .put(metaObj, IdbSchemaConstants.schemaMetaKey)
 
       def attachAndResolve(db: js.Dynamic): Unit =
-        db.onversionchange = (_: js.Any) =>
-          val transitioned = closeReasonRef.compareAndSet(
-            Maybe.empty,
-            Maybe.Present(IndexedDbCloseReason.VersionChange)
-          )
-          safeCloseDb(db)
-          if transitioned then
-            try onExternalClose(IndexedDbCloseReason.VersionChange)
-            catch case NonFatal(_) => ()
-        db.onclose = (_: js.Any) =>
-          val transitioned = closeReasonRef.compareAndSet(
-            Maybe.empty,
-            Maybe.Present(IndexedDbCloseReason.Abnormal)
-          )
-          if transitioned then
-            try onExternalClose(IndexedDbCloseReason.Abnormal)
-            catch case NonFatal(_) => ()
-        finish(Right(new BrowserIdbBackend(config, env, db, closeReasonRef)))
+        if abandoned.get() then safeCloseDb(db)
+        else
+          openedDbRef.set(Some(db))
+          if abandoned.get() then openedDbRef.getAndSet(None).foreach(safeCloseDb)
+          else
+            db.onversionchange = (_: js.Any) =>
+              val transitioned = closeReasonRef.compareAndSet(
+                Maybe.empty,
+                Maybe.Present(IndexedDbCloseReason.VersionChange)
+              )
+              safeCloseDb(db)
+              if transitioned then
+                try onExternalClose(IndexedDbCloseReason.VersionChange)
+                catch case NonFatal(_) => ()
+            db.onclose = (_: js.Any) =>
+              val transitioned = closeReasonRef.compareAndSet(
+                Maybe.empty,
+                Maybe.Present(IndexedDbCloseReason.Abnormal)
+              )
+              if transitioned then
+                try onExternalClose(IndexedDbCloseReason.Abnormal)
+                catch case NonFatal(_) => ()
+            finish(Right(new BrowserIdbBackend(config, env, db, closeReasonRef)))
 
       try
         val req = env.indexedDB.open(config.database.asString, config.schemaVersion.toLong.toDouble)
@@ -650,12 +707,18 @@ object BrowserIdbBackend:
           val db = req.selectDynamic("result")
           if abandoned.get() || settled.get() then safeCloseDb(db)
           else
-            checkRequiredStoreNames(db, config) match
+            checkInternalStoreNames(db) match
               case Left(err) =>
                 safeCloseDb(db)
                 finish(Left(err))
               case Right(()) =>
-                if upgraded.get() then attachAndResolve(db)
+                if upgraded.get() then
+                  checkProjectionStoreNames(db, config) match
+                    case Left(err) =>
+                      safeCloseDb(db)
+                      finish(Left(err))
+                    case Right(()) =>
+                      attachAndResolve(db)
                 else
                   try
                     val readStores = js.Array(
@@ -680,7 +743,12 @@ object BrowserIdbBackend:
                               safeCloseDb(db)
                               finish(Left(err))
                             case Right(_) =>
-                              attachAndResolve(db)
+                              checkProjectionStoreNames(db, config) match
+                                case Left(err) =>
+                                  safeCloseDb(db)
+                                  finish(Left(err))
+                                case Right(()) =>
+                                  attachAndResolve(db)
                         metaReq.onerror = (_: js.Any) =>
                           safeCloseDb(db)
                           finish(
@@ -800,10 +868,7 @@ object BrowserIdbBackend:
             )
           else Right(found)
 
-  private def checkRequiredStoreNames(
-      db: js.Dynamic,
-      config: IndexedDbConfig
-  ): Either[IndexedDbOpenError, Unit] =
+  private def checkInternalStoreNames(db: js.Dynamic): Either[IndexedDbOpenError, Unit] =
     val names = db.selectDynamic("objectStoreNames")
     @tailrec
     def checkInternal(idx: Int): Either[IndexedDbOpenError, Unit] =
@@ -817,7 +882,13 @@ object BrowserIdbBackend:
             )
           )
         else checkInternal(idx + 1)
+    checkInternal(0)
 
+  private def checkProjectionStoreNames(
+      db: js.Dynamic,
+      config: IndexedDbConfig
+  ): Either[IndexedDbOpenError, Unit] =
+    val names = db.selectDynamic("objectStoreNames")
     @tailrec
     def checkProjections(idx: Int): Either[IndexedDbOpenError, Unit] =
       if idx >= config.projectionStores.length then Right(())
@@ -826,8 +897,7 @@ object BrowserIdbBackend:
         if !domListContains(names, spec.name.asString) then
           Left(IndexedDbOpenError.MissingProjectionStore(spec.name))
         else checkProjections(idx + 1)
-
-    checkInternal(0).flatMap(_ => checkProjections(0))
+    checkProjections(0)
 
   /** Validates that all four internal object stores exist AND match the exact `keyPath` and
     * `eventing_events` index definitions (`by_stream_version`, `by_event_id`,
@@ -1017,11 +1087,13 @@ object BrowserIdbBackend:
   /** Copies `Chunk[Byte]` into a standalone JS `Uint8Array` (never aliasing a larger buffer). */
   private[indexeddb] def chunkToStandaloneUint8Array(bytes: Chunk[Byte]): Uint8Array =
     val out = new Uint8Array(bytes.length)
-    var i = 0
-    while i < bytes.length do
-      out(i) = (bytes(i) & 0xff).toShort
-      i += 1
-    out
+    @tailrec
+    def loop(i: Int): Uint8Array =
+      if i >= bytes.length then out
+      else
+        out(i) = (bytes(i) & 0xff).toShort
+        loop(i + 1)
+    loop(0)
 
   /** Copies a JS `Uint8Array` / `ArrayBuffer` / `ArrayBufferView` into a fresh `Chunk[Byte]`. */
   private[indexeddb] def jsBytesToChunk(raw: js.Dynamic): Either[EventStoreError, Chunk[Byte]] =
@@ -1046,11 +1118,13 @@ object BrowserIdbBackend:
           Left(EventStoreError.StorageError("corrupt IndexedDB binary field: not a byte buffer"))
         case Some(u8) =>
           val arr = new Array[Byte](u8.length)
-          var i = 0
-          while i < u8.length do
-            arr(i) = (u8(i) & 0xff).toByte
-            i += 1
-          Right(Chunk.from(arr))
+          @tailrec
+          def loop(i: Int): Chunk[Byte] =
+            if i >= u8.length then Chunk.from(arr)
+            else
+              arr(i) = (u8(i) & 0xff).toByte
+              loop(i + 1)
+          Right(loop(0))
 
   /** Encodes an `IdbTxKey` into a W3C IndexedDB key value.
     *
@@ -1093,11 +1167,13 @@ object BrowserIdbBackend:
 
   private def encodeJsMetadata(meta: IdbMetadataDto): js.Dynamic =
     val customArr = js.Array[js.Array[String]]()
-    var i = 0
-    while i < meta.custom.length do
-      val (k, v) = meta.custom(i)
-      customArr.push(js.Array(k, v))
-      i += 1
+    @tailrec
+    def pushEntries(i: Int): Unit =
+      if i < meta.custom.length then
+        val (k, v) = meta.custom(i)
+        customArr.push(js.Array(k, v))
+        pushEntries(i + 1)
+    pushEntries(0)
     val obj = js.Dynamic.literal(custom = customArr)
     meta.correlationId match
       case Maybe.Present(c) => obj.updateDynamic("correlation_id")(c)
@@ -1157,7 +1233,8 @@ object BrowserIdbBackend:
 
   private def hasOwnDefinedField(obj: js.Dynamic, key: String): Boolean =
     !isNullOrUndefined(obj) &&
-      js.Object.hasProperty(obj.asInstanceOf[js.Object], key) &&
+      js.typeOf(obj) == "object" &&
+      js.Dynamic.global.Object.prototype.hasOwnProperty.call(obj, key).asInstanceOf[Boolean] &&
       !isNullOrUndefined(obj.selectDynamic(key))
 
   private def requireStringProp(obj: js.Dynamic, key: String): Either[EventStoreError, String] =
@@ -1193,20 +1270,33 @@ object BrowserIdbBackend:
   private def decodeJsPayload(raw: js.Dynamic): Either[EventStoreError, IdbPayloadDto] =
     if isNullOrUndefined(raw) || js.typeOf(raw) != "object" then
       Left(EventStoreError.StorageError("corrupt IndexedDB payload DTO: expected object"))
-    else if hasOwnDefinedField(raw, "json") then
-      requireStringProp(raw, "json").map(IdbPayloadDto.Json.apply)
-    else if hasOwnDefinedField(raw, "binary") then
-      val bin = raw.selectDynamic("binary")
-      for
-        ct <- requireStringProp(bin, "content_type")
-        bytes <- jsBytesToChunk(bin.selectDynamic("bytes"))
-      yield IdbPayloadDto.Binary(ct, bytes)
     else
-      Left(
-        EventStoreError.StorageError(
-          "corrupt IndexedDB payload DTO: missing 'json' or 'binary' tag"
+      val hasJson = hasOwnDefinedField(raw, "json")
+      val hasBinary = hasOwnDefinedField(raw, "binary")
+      if hasJson && hasBinary then
+        Left(
+          EventStoreError.StorageError(
+            "corrupt IndexedDB payload DTO: ambiguous 'json' and 'binary' tags"
+          )
         )
-      )
+      else if hasJson then requireStringProp(raw, "json").map(IdbPayloadDto.Json.apply)
+      else if hasBinary then
+        val bin = raw.selectDynamic("binary")
+        if isNullOrUndefined(bin) || js.typeOf(bin) != "object" then
+          Left(
+            EventStoreError.StorageError("corrupt IndexedDB payload DTO: 'binary' is not an object")
+          )
+        else
+          for
+            ct <- requireStringProp(bin, "content_type")
+            bytes <- jsBytesToChunk(bin.selectDynamic("bytes"))
+          yield IdbPayloadDto.Binary(ct, bytes)
+      else
+        Left(
+          EventStoreError.StorageError(
+            "corrupt IndexedDB payload DTO: missing 'json' or 'binary' tag"
+          )
+        )
 
   private def decodeJsMetadata(raw: js.Dynamic): Either[EventStoreError, IdbMetadataDto] =
     if isNullOrUndefined(raw) || js.typeOf(raw) != "object" then
@@ -1322,7 +1412,15 @@ object BrowserIdbBackend:
           requireIntProp(raw, "schema_format_version").map(IdbRecord.SchemaMeta.apply)
 
         case _ =>
-          if hasOwnDefinedField(raw, "json") then
+          val hasJson = hasOwnDefinedField(raw, "json")
+          val hasBinary = hasOwnDefinedField(raw, "binary")
+          if hasJson && hasBinary then
+            Left(
+              EventStoreError.StorageError(
+                s"corrupt IndexedDB projection record in '$store': ambiguous 'json' and 'binary' tags"
+              )
+            )
+          else if hasJson then
             requireStringProp(raw, "json").flatMap { text =>
               IdbJsonCodec.decodeStrictJson(text) match
                 case Left(err) =>
@@ -1330,7 +1428,7 @@ object BrowserIdbBackend:
                 case Right(v) =>
                   Right(IdbRecord.Projection(IdbProjectionValue.Json(v)))
             }
-          else if hasOwnDefinedField(raw, "binary") then
+          else if hasBinary then
             jsBytesToChunk(raw.selectDynamic("binary")).map { bytes =>
               IdbRecord.Projection(IdbProjectionValue.Binary(bytes))
             }

@@ -111,7 +111,7 @@ object IdbKeyRange:
   /** Validated closed or half-open interval range (`lower <= upper`, and if `lower == upper` both
     * endpoints are closed).
     */
-  sealed abstract case class Bound private[IdbKeyRange] (
+  final case class Bound private[IdbKeyRange] (
       lower: IdbTxKey,
       upper: IdbTxKey,
       lowerOpen: Boolean,
@@ -132,7 +132,7 @@ object IdbKeyRange:
       Left(IndexedDbCodecError.InvalidKeyRange("lower bound is greater than upper bound"))
     else if c == 0 && (lowerOpen || upperOpen) then
       Left(IndexedDbCodecError.InvalidKeyRange("equal bounds cannot have an open endpoint"))
-    else Right(new Bound(lower, upper, lowerOpen, upperOpen) {})
+    else Right(new Bound(lower, upper, lowerOpen, upperOpen))
 end IdbKeyRange
 
 /** Typed record persisted inside an IndexedDB object store. */

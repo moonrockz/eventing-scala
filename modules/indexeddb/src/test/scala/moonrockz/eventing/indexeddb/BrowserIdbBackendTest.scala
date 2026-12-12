@@ -1,10 +1,11 @@
 package moonrockz.eventing.indexeddb
 
+import java.util.concurrent.atomic.AtomicReference
 import kyo.Abort
 import kyo.Async
-import kyo.AtomicRef
 import kyo.Chunk
 import kyo.Clock
+import kyo.Fiber
 import kyo.Instant
 import kyo.Maybe
 import kyo.Result
@@ -366,10 +367,10 @@ class BrowserIdbBackendTest extends Test:
         assert(!afterStores.contains("late_candidate"))
     }
 
-    "manages lifecycle with Scope and triggers VersionChange external close hook" in {
+    "manages lifecycle with Scope, cancels pending opens without DDL or handle leaks, and triggers VersionChange external close hook" in {
       for
         env <- FakeIdbTestSupport.freshEnv
-        extReasonRef <- AtomicRef.init(Maybe.empty[IndexedDbCloseReason])
+        extReasonRef = new AtomicReference[Maybe[IndexedDbCloseReason]](Maybe.empty)
         // Scoped backend closes on scope exit
         scopedRef <- Scope.run {
           for
@@ -380,30 +381,91 @@ class BrowserIdbBackendTest extends Test:
         (scopedBackend, wasClosedInside) = scopedRef
         closedAfterScope <- scopedBackend.isClosed
         reasonAfterScope <- scopedBackend.closeReason
+        // Fiber interruption during a pending open marks the request abandoned so a late
+        // onupgradeneeded aborts before DDL and leaves version 1 + schema untouched.
+        bCancelSeed <- BrowserIdbBackend.open(makeConfig("cancel-open-db", 1L), env)
+        _ <- bCancelSeed.close
+        openStarted = scala.concurrent.Promise[Unit]()
+        rawReqRef = new AtomicReference[Option[sjs.Dynamic]](None)
+        pendingEnv = IdbEnvironment.fromDynamic(
+          sjs.Dynamic.literal(
+            open = (name: sjs.Any, ver: sjs.Any) =>
+              val realReq = env.indexedDB.open(name, ver)
+              rawReqRef.set(Some(realReq))
+              val _ = sjs.Dynamic.global.setTimeout(() => openStarted.trySuccess(()), 0)
+              realReq
+            ,
+            databases = () => env.indexedDB.databases()
+          ),
+          env.idbKeyRange
+        )
+        rawCancelBlocker <- FakeIdbTestSupport.openRawDb(env, "cancel-open-db")
+        (cancelBlockerDb, _, _) = rawCancelBlocker
+        cancelOpenFiber <- Fiber.initUnscoped(
+          Scope.run {
+            BrowserIdbBackend
+              .scoped(makeConfig("cancel-open-db", 2L, Chunk("cancelled_proj")), pendingEnv)
+          }
+        )
+        _ <- Async.fromFuture(openStarted.future)
+        _ <- Sync.defer {
+          rawReqRef.get().foreach(_.updateDynamic("onblocked")(sjs.undefined))
+        }
+        _ <- cancelOpenFiber.interrupt
+        _ <- Sync.defer(cancelBlockerDb.close())
+        _ <- Async.fromFuture {
+          val p = scala.concurrent.Promise[Unit]()
+          val _ = sjs.Dynamic.global.setTimeout(() => p.trySuccess(()), 50)
+          p.future
+        }
+        afterCancel <- FakeIdbTestSupport.openRawDb(env, "cancel-open-db")
+        (afterCancelDb, afterCancelVer, afterCancelStores) = afterCancel
+        _ <- Sync.defer(afterCancelDb.close())
         // VersionChange hook when a second handle upgrades from v1 to v2
         b1 <- BrowserIdbBackend.open(
           makeConfig("vc-db", 1L),
           env,
           onExternalClose = reason =>
-            import kyo.AllowUnsafe.embrace.danger
-            val _ = kyo.Sync.Unsafe.evalOrThrow(extReasonRef.set(Maybe.Present(reason)))
+            val _ = extReasonRef.set(Maybe.Present(reason))
         )
         b2 <- BrowserIdbBackend.open(makeConfig("vc-db", 2L, Chunk("added_proj")), env)
         b1Closed <- b1.isClosed
         b1Reason <- b1.closeReason
-        extReason <- extReasonRef.get
+        extReason <- Sync.defer(extReasonRef.get())
         // Subsequent explicit close does not overwrite VersionChange reason
         _ <- b1.close
         b1ReasonAfterExplicit <- b1.closeReason
         _ <- b2.close
+        // Hardened decodeJsRecord rejects primitive binary payloads and ambiguous dual-tag DTOs
+        badBinPayload = BrowserIdbBackend.decodeJsRecord(
+          IdbSchemaConstants.snapshotsStoreName,
+          sjs.Dynamic.literal(
+            stream_version = "1",
+            schema_version = 1,
+            recorded_at = "0",
+            payload = sjs.Dynamic.literal(binary = "oops")
+          )
+        )
+        dualTagProj = BrowserIdbBackend.decodeJsRecord(
+          "proj_a",
+          sjs.Dynamic.literal(json = "1", binary = new sjs.typedarray.Uint8Array(0))
+        )
       yield
         assert(!wasClosedInside)
         assert(closedAfterScope)
         assert(reasonAfterScope == Maybe.Present(IndexedDbCloseReason.Explicit))
+        assert(afterCancelVer == 1L)
+        assert(!afterCancelStores.contains("cancelled_proj"))
         assert(b1Closed)
         assert(b1Reason == Maybe.Present(IndexedDbCloseReason.VersionChange))
         assert(extReason == Maybe.Present(IndexedDbCloseReason.VersionChange))
         assert(b1ReasonAfterExplicit == Maybe.Present(IndexedDbCloseReason.VersionChange))
+        assert(badBinPayload match
+          case Left(EventStoreError.StorageError(_)) => true
+          case _                                     => false)
+        assert(dualTagProj match
+          case Left(EventStoreError.StorageError(_)) => true
+          case _                                     => false)
     }
   }
 
@@ -582,8 +644,159 @@ class BrowserIdbBackendTest extends Test:
               )
             }
           )
+          // 8. UTF-16 ordering, all IdbKeyRange variants (Only, LowerBound, UpperBound, Bound),
+          //    GetByIndex, Delete, Prev, limit=1, limit=0, and sparse by_stream_type_pos parity.
+          utf16AndRangeChecks <- backend.runTx(
+            Chunk(IdbSchemaConstants.eventsStoreName, "proj_a"),
+            IdbTxMode.ReadWrite(IdbDurability.Strict)
+          ) { () =>
+            val boundClosed = IdbKeyRange
+              .bound(IdbTxKey.Str("k1"), IdbTxKey.Str("k3"), lowerOpen = false, upperOpen = false)
+              .fold(e => throw new AssertionError(e.toString), identity)
+            val boundOpen = IdbKeyRange
+              .bound(IdbTxKey.Str("k1"), IdbTxKey.Str("k3"), lowerOpen = true, upperOpen = true)
+              .fold(e => throw new AssertionError(e.toString), identity)
+            IdbTxStep.Batch(
+              Chunk(
+                IdbTxRequest.Put(
+                  "proj_a",
+                  Maybe.Present(IdbTxKey.Str("\uE000")),
+                  IdbRecord.Projection(IdbProjectionValue.Json(Structure.Value.Str("pua")))
+                ),
+                IdbTxRequest.Put(
+                  "proj_a",
+                  Maybe.Present(IdbTxKey.Str("\uD83D\uDE00")),
+                  IdbRecord.Projection(IdbProjectionValue.Json(Structure.Value.Str("emoji")))
+                ),
+                IdbTxRequest.Put(
+                  "proj_a",
+                  Maybe.Present(IdbTxKey.Str("k1")),
+                  IdbRecord.Projection(IdbProjectionValue.Json(Structure.Value.Str("v1")))
+                ),
+                IdbTxRequest.Put(
+                  "proj_a",
+                  Maybe.Present(IdbTxKey.Str("k2")),
+                  IdbRecord.Projection(IdbProjectionValue.Json(Structure.Value.Str("v2")))
+                ),
+                IdbTxRequest.Put(
+                  "proj_a",
+                  Maybe.Present(IdbTxKey.Str("k3")),
+                  IdbRecord.Projection(IdbProjectionValue.Json(Structure.Value.Str("v3")))
+                ),
+                // UTF-16 cursor order across emoji and U+E000
+                IdbTxRequest.ReadCursor(
+                  "proj_a",
+                  Maybe.empty,
+                  IdbKeyRange.LowerBound(IdbTxKey.Str("\uD83D\uDE00"), open = false),
+                  IdbCursorDirection.Next,
+                  Maybe.empty
+                ),
+                // Only range
+                IdbTxRequest.ReadCursor(
+                  "proj_a",
+                  Maybe.empty,
+                  IdbKeyRange.Only(IdbTxKey.Str("k2")),
+                  IdbCursorDirection.Next,
+                  Maybe.empty
+                ),
+                // UpperBound(open = true) with Prev and limit = 1
+                IdbTxRequest.ReadCursor(
+                  "proj_a",
+                  Maybe.empty,
+                  IdbKeyRange.UpperBound(IdbTxKey.Str("k3"), open = true),
+                  IdbCursorDirection.Prev,
+                  Maybe.Present(1)
+                ),
+                // Closed Bound vs Open Bound
+                IdbTxRequest.ReadCursor(
+                  "proj_a",
+                  Maybe.empty,
+                  boundClosed,
+                  IdbCursorDirection.Next,
+                  Maybe.empty
+                ),
+                IdbTxRequest.ReadCursor(
+                  "proj_a",
+                  Maybe.empty,
+                  boundOpen,
+                  IdbCursorDirection.Next,
+                  Maybe.empty
+                ),
+                // Limit 0 returns empty
+                IdbTxRequest.ReadCursor(
+                  "proj_a",
+                  Maybe.empty,
+                  IdbKeyRange.All,
+                  IdbCursorDirection.Next,
+                  Maybe.Present(0)
+                ),
+                // GetByIndex on by_event_id and sparse by_stream_type_pos (excludes untyped ev2)
+                IdbTxRequest.GetByIndex(
+                  IdbSchemaConstants.eventsStoreName,
+                  IdbIndexNames.byEventId,
+                  IdbTxKey.Str("e-1")
+                ),
+                IdbTxRequest.ReadCursor(
+                  IdbSchemaConstants.eventsStoreName,
+                  Maybe.Present(IdbIndexNames.byStreamTypePos),
+                  IdbKeyRange.All,
+                  IdbCursorDirection.Next,
+                  Maybe.empty
+                ),
+                // Delete k2 and confirm absence
+                IdbTxRequest.Delete("proj_a", IdbTxKey.Str("k2")),
+                IdbTxRequest.Get("proj_a", IdbTxKey.Str("k2"))
+              ),
+              resps =>
+                IdbTxStep.Complete(
+                  (
+                    resps(5),
+                    resps(6),
+                    resps(7),
+                    resps(8),
+                    resps(9),
+                    resps(10),
+                    resps(11),
+                    resps(12),
+                    resps(14)
+                  )
+                )
+            )
+          }
+          // 9. Parity edge cases: empty store scope and inline-key Add on eventing_events fail cleanly
+          emptyScopeRes <- Abort.run[EventStoreError](
+            backend.runTx(Chunk.empty, IdbTxMode.ReadOnly)(() => IdbTxStep.Complete(()))
+          )
+          inlineKeyRes <- Abort.run[EventStoreError](
+            backend.runTx(
+              Chunk(IdbSchemaConstants.eventsStoreName),
+              IdbTxMode.ReadWrite(IdbDurability.Strict)
+            ) { () =>
+              IdbTxStep.Batch(
+                Chunk(
+                  IdbTxRequest.Add(
+                    IdbSchemaConstants.eventsStoreName,
+                    Maybe.Present(IdbTxKey.Bin(ev1.globalPosKey)),
+                    IdbRecord.Event(ev1)
+                  )
+                ),
+                _ => IdbTxStep.Complete(())
+              )
+            }
+          )
         yield
           val (recs, emptyBinVal) = mixed
+          val (
+            utf16Resp,
+            onlyResp,
+            upperPrevResp,
+            boundClosedResp,
+            boundOpenResp,
+            limitZeroResp,
+            byEidResp,
+            typedCursorResp,
+            deletedGetResp
+          ) = utf16AndRangeChecks
           assert(recs == Chunk(IdbRecord.Event(ev1), IdbRecord.Event(ev2)))
           assert(
             emptyBinVal == Maybe.Present(
@@ -609,6 +822,49 @@ class BrowserIdbBackendTest extends Test:
             case _                                                 => false)
           assert(clockRb.isEmpty)
           assert(overlapPair == Chunk(42L, 42L))
+          assert(
+            utf16Resp == IdbTxResponse.Records(
+              Chunk(
+                IdbRecord.Projection(IdbProjectionValue.Json(Structure.Value.Str("emoji"))),
+                IdbRecord.Projection(IdbProjectionValue.Json(Structure.Value.Str("pua"))),
+                IdbRecord.Projection(IdbProjectionValue.Json(Structure.Value.Str("empty-bin-ok")))
+              )
+            )
+          )
+          assert(
+            onlyResp == IdbTxResponse.Records(
+              Chunk(IdbRecord.Projection(IdbProjectionValue.Json(Structure.Value.Str("v2"))))
+            )
+          )
+          assert(
+            upperPrevResp == IdbTxResponse.Records(
+              Chunk(IdbRecord.Projection(IdbProjectionValue.Json(Structure.Value.Str("v2"))))
+            )
+          )
+          assert(
+            boundClosedResp == IdbTxResponse.Records(
+              Chunk(
+                IdbRecord.Projection(IdbProjectionValue.Json(Structure.Value.Str("v1"))),
+                IdbRecord.Projection(IdbProjectionValue.Json(Structure.Value.Str("v2"))),
+                IdbRecord.Projection(IdbProjectionValue.Json(Structure.Value.Str("v3")))
+              )
+            )
+          )
+          assert(
+            boundOpenResp == IdbTxResponse.Records(
+              Chunk(IdbRecord.Projection(IdbProjectionValue.Json(Structure.Value.Str("v2"))))
+            )
+          )
+          assert(limitZeroResp == IdbTxResponse.Records(Chunk.empty))
+          assert(byEidResp == IdbTxResponse.Record(Maybe.Present(IdbRecord.Event(ev1))))
+          assert(typedCursorResp == IdbTxResponse.Records(Chunk(IdbRecord.Event(ev1))))
+          assert(deletedGetResp == IdbTxResponse.Record(Maybe.empty))
+          assert(emptyScopeRes match
+            case Result.Failure(EventStoreError.StorageError(_)) => true
+            case _                                               => false)
+          assert(inlineKeyRes match
+            case Result.Failure(EventStoreError.StorageError(_)) => true
+            case _                                               => false)
           ()
 
       for

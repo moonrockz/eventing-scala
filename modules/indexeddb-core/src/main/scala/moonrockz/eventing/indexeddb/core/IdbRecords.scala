@@ -513,7 +513,7 @@ end IndexedDbInlineProjection
   *
   * Enforces `firstPosition <= lastPosition` at construction time.
   */
-sealed abstract case class CommitNotification private (
+final case class CommitNotification private (
     database: IndexedDbName,
     streamId: StreamId,
     streamType: Maybe[StreamType],
@@ -557,7 +557,7 @@ object CommitNotification:
           firstPosition = firstPosition,
           lastPosition = lastPosition,
           streamVersion = streamVersion
-        ) {}
+        )
       )
 
   /** Parses an untrusted wire JSON string from `BroadcastChannel` into a validated

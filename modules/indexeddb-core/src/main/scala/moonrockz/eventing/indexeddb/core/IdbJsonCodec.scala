@@ -70,11 +70,12 @@ object IdbJsonCodec:
               case Structure.Value.BigNum(bd) =>
                 val sciExp = bd.precision.toLong - 1L - bd.scale.toLong
                 if math.abs(sciExp) > maxJsonExponentAbs.toLong ||
-                  math.abs(bd.scale.toLong) > maxJsonExponentAbs.toLong
+                  math.abs(bd.scale.toLong) > maxJsonExponentAbs.toLong ||
+                  bd.toDouble.isInfinite
                 then
                   Left(
                     IndexedDbCodecError.InvalidRecord(
-                      s"JSON number exponent exceeds maximum supported magnitude $maxJsonExponentAbs"
+                      s"JSON number exponent exceeds maximum supported finite IEEE-754 range ($maxJsonExponentAbs)"
                     )
                   )
                 else loop(rest)
@@ -193,27 +194,33 @@ object IdbJsonCodec:
       canonical <- decodeStrictJson(encoded)
     yield (encoded, canonical)
 
-  /** Validates RFC 8259 grammar strictly and decodes `text` into a canonical `Structure.Value`. */
+  /** Validates RFC 8259 grammar strictly, decodes `text` into a `Structure.Value`, and verifies
+    * persistability bounds (including implicit decimal/BigNum exponents without `e`/`E`).
+    */
   def decodeStrictJson(text: String): Either[IndexedDbCodecError, Structure.Value] =
-    validateStrictJsonText(text).left
-      .map(reason => IndexedDbCodecError.InvalidRecord(s"invalid JSON: $reason"))
-      .flatMap { _ =>
-        Json.decode[Structure.Value](text) match
-          case Result.Success(v)   => Right(v)
-          case Result.Failure(err) =>
-            Left(IndexedDbCodecError.InvalidRecord(s"invalid JSON: $err"))
-          case Result.Panic(err) =>
-            Left(
-              IndexedDbCodecError.InvalidRecord(
-                s"invalid JSON: ${Option(err.getMessage).getOrElse(err.toString)}"
-              )
+    validateStrictJsonText(text).flatMap { _ =>
+      Json.decode[Structure.Value](text) match
+        case Result.Success(v) =>
+          validatePersistableJson(v).map(_ => v)
+        case Result.Failure(err) =>
+          Left(IndexedDbCodecError.InvalidRecord(s"invalid JSON: $err"))
+        case Result.Panic(err) =>
+          Left(
+            IndexedDbCodecError.InvalidRecord(
+              s"invalid JSON: ${Option(err.getMessage).getOrElse(err.toString)}"
             )
-      }
+          )
+    }
 
   /** Strict RFC 8259 lexical, nesting-depth, collection-size, exponent, surrogate, and recursive
     * duplicate-decoded-key validator.
     */
-  def validateStrictJsonText(text: String): Either[String, Unit] =
+  def validateStrictJsonText(text: String): Either[IndexedDbCodecError, Unit] =
+    scanStrictJsonText(text).left.map(reason =>
+      IndexedDbCodecError.InvalidRecord(s"invalid JSON: $reason")
+    )
+
+  private def scanStrictJsonText(text: String): Either[String, Unit] =
     val len = text.length
 
     enum ContainerFrame:

@@ -183,7 +183,7 @@ end BroadcastChannelName
 final case class ProjectionStoreSpec(name: ObjectStoreName)
 
 /** Immutable validated configuration for an IndexedDB event store instance. */
-sealed abstract case class IndexedDbConfig private (
+final case class IndexedDbConfig private (
     database: IndexedDbName,
     clock: EventClock,
     schemaVersion: IndexedDbSchemaVersion,
@@ -196,7 +196,7 @@ sealed abstract case class IndexedDbConfig private (
     projectionStores.exists(_.name == store)
 
   /** Returns whether raw store name `name` is declared as a projection store. */
-  def hasProjectionStoreName(name: String): Boolean =
+  private[core] def hasProjectionStoreName(name: String): Boolean =
     projectionStores.exists(_.name.asString == name)
 end IndexedDbConfig
 
@@ -224,7 +224,7 @@ object IndexedDbConfig:
             durability = durability,
             projectionStores = projectionStores,
             broadcastChannel = broadcastChannel
-          ) {}
+          )
         )
       else
         val key = projectionStores(idx).name.asString

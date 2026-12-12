@@ -95,17 +95,20 @@ final class InMemoryIdbBackend private (
     }
 
   private def validateStoreScope(stores: Chunk[String]): Either[EventStoreError, Set[String]] =
-    @tailrec
-    def loop(idx: Int, acc: Set[String]): Either[EventStoreError, Set[String]] =
-      if idx >= stores.length then Right(acc)
-      else
-        val name = stores(idx)
-        val known =
-          IdbSchemaConstants.isReservedStoreName(name) || config.hasProjectionStoreName(name)
-        if !known then
-          Left(EventStoreError.StorageError(s"undeclared IndexedDB object store: $name"))
-        else loop(idx + 1, acc + name)
-    loop(0, Set.empty)
+    if stores.isEmpty then
+      Left(EventStoreError.StorageError("transaction scope must include at least one object store"))
+    else
+      @tailrec
+      def loop(idx: Int, acc: Set[String]): Either[EventStoreError, Set[String]] =
+        if idx >= stores.length then Right(acc)
+        else
+          val name = stores(idx)
+          val known =
+            IdbSchemaConstants.isReservedStoreName(name) || config.hasProjectionStoreName(name)
+          if !known then
+            Left(EventStoreError.StorageError(s"undeclared IndexedDB object store: $name"))
+          else loop(idx + 1, acc + name)
+      loop(0, Set.empty)
 
   private def runStep[A](
       step: IdbTxStep[A],
@@ -329,60 +332,68 @@ object InMemoryIdbBackend:
     ): Either[EventStoreError, DbState] =
       store match
         case IdbSchemaConstants.eventsStoreName =>
-          value match
-            case IdbRecord.Event(ev) =>
-              val pk = IdbTxKey.Bin(IdbPayloadDto.cloneBytes(ev.globalPosKey))
-              val svKey =
-                IdbTxKey.StrBin(ev.streamId, IdbPayloadDto.cloneBytes(ev.streamVersionKey))
-              val eidKey = IdbTxKey.Str(ev.eventId)
-              val stKeyOpt = ev.streamType.map(st =>
-                IdbTxKey.StrBin(st, IdbPayloadDto.cloneBytes(ev.globalPosKey))
+          if keyOpt.isDefined then
+            Left(
+              EventStoreError.StorageError(
+                "eventing_events uses an inline keyPath and does not accept an explicit key"
               )
-              val existingAtPk = events.get(pk)
+            )
+          else
+            value match
+              case IdbRecord.Event(ev) =>
+                val pk = IdbTxKey.Bin(IdbPayloadDto.cloneBytes(ev.globalPosKey))
+                val svKey =
+                  IdbTxKey.StrBin(ev.streamId, IdbPayloadDto.cloneBytes(ev.streamVersionKey))
+                val eidKey = IdbTxKey.Str(ev.eventId)
+                val stKeyOpt = ev.streamType.map(st =>
+                  IdbTxKey.StrBin(st, IdbPayloadDto.cloneBytes(ev.globalPosKey))
+                )
+                val existingAtPk = events.get(pk)
 
-              // Check unique event_id constraint first against any record (or other PK on Put).
-              val duplicateEidConflict = byEventId.get(eidKey).exists { ownerPk =>
-                insertOnly || ownerPk != pk
-              }
-              if duplicateEidConflict then
-                (StreamId.parse(ev.streamId), EventId.parse(ev.eventId)) match
-                  case (Right(s), Right(e)) =>
-                    Left(EventStoreError.DuplicateEventId(s, e))
-                  case _ =>
-                    Left(
-                      EventStoreError.StorageError(
-                        s"duplicate event_id '${ev.eventId}' in eventing_events"
+                // Check unique event_id constraint first against any record (or other PK on Put).
+                val duplicateEidConflict = byEventId.get(eidKey).exists { ownerPk =>
+                  insertOnly || ownerPk != pk
+                }
+                if duplicateEidConflict then
+                  (StreamId.parse(ev.streamId), EventId.parse(ev.eventId)) match
+                    case (Right(s), Right(e)) =>
+                      Left(EventStoreError.DuplicateEventId(s, e))
+                    case _ =>
+                      Left(
+                        EventStoreError.StorageError(
+                          s"duplicate event_id '${ev.eventId}' in eventing_events"
+                        )
                       )
+                else if insertOnly && existingAtPk.isDefined then
+                  Left(
+                    EventStoreError.StorageError(
+                      s"duplicate global_pos_key (${ev.globalPosition}) in eventing_events"
                     )
-              else if insertOnly && existingAtPk.isDefined then
-                Left(
-                  EventStoreError.StorageError(
-                    s"duplicate global_pos_key (${ev.globalPosition}) in eventing_events"
                   )
-                )
-              else if byStreamVersion.get(svKey).exists(ownerPk => insertOnly || ownerPk != pk) then
-                Left(
-                  EventStoreError.StorageError(
-                    s"duplicate (stream_id, stream_version) (${ev.streamId}, ${ev.streamVersion}) in eventing_events"
+                else if byStreamVersion.get(svKey).exists(ownerPk => insertOnly || ownerPk != pk)
+                then
+                  Left(
+                    EventStoreError.StorageError(
+                      s"duplicate (stream_id, stream_version) (${ev.streamId}, ${ev.streamVersion}) in eventing_events"
+                    )
                   )
-                )
-              else
-                val base = existingAtPk match
-                  case Some(old) => removeEventIndexes(this, pk, old)
-                  case None      => this
-                val nextStMap = stKeyOpt match
-                  case Maybe.Present(stKey) => base.byStreamTypePos.updated(stKey, pk)
-                  case Maybe.Absent         => base.byStreamTypePos
-                Right(
-                  base.copy(
-                    events = base.events.updated(pk, ev),
-                    byStreamVersion = base.byStreamVersion.updated(svKey, pk),
-                    byEventId = base.byEventId.updated(eidKey, pk),
-                    byStreamTypePos = nextStMap
+                else
+                  val base = existingAtPk match
+                    case Some(old) => removeEventIndexes(this, pk, old)
+                    case None      => this
+                  val nextStMap = stKeyOpt match
+                    case Maybe.Present(stKey) => base.byStreamTypePos.updated(stKey, pk)
+                    case Maybe.Absent         => base.byStreamTypePos
+                  Right(
+                    base.copy(
+                      events = base.events.updated(pk, ev),
+                      byStreamVersion = base.byStreamVersion.updated(svKey, pk),
+                      byEventId = base.byEventId.updated(eidKey, pk),
+                      byStreamTypePos = nextStMap
+                    )
                   )
-                )
-            case _ =>
-              Left(EventStoreError.StorageError("eventing_events requires IdbRecord.Event"))
+              case _ =>
+                Left(EventStoreError.StorageError("eventing_events requires IdbRecord.Event"))
 
         case IdbSchemaConstants.metaStoreName =>
           requireOutOfLineKey(store, keyOpt).flatMap { key =>
