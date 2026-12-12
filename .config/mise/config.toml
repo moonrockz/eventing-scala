@@ -68,7 +68,7 @@ run = 'sbt "scalafmtAll; postgresItJVM/scalafmtAll; postgresItJS/scalafmtAll; po
 
 [tasks."lint:scala"]
 description = "Check the format of the Scala sources and the sbt build, and that each Kyo dependency excludes JMH"
-run = 'sbt "scalafmtCheckAll; postgresItJVM/scalafmtCheckAll; postgresItJS/scalafmtCheckAll; postgresItNative/scalafmtCheckAll; indexeddbBrowserHarness/scalafmtCheckAll; scalafmtSbtCheck; checkKyoDependencies; postgresItJVM/checkKyoDependencies; postgresItJS/checkKyoDependencies; postgresItNative/checkKyoDependencies; indexeddbBrowserHarness/checkKyoDependencies"'
+run = 'sbt "scalafmtCheckAll; postgresItJVM/scalafmtCheckAll; postgresItJS/scalafmtCheckAll; postgresItNative/scalafmtCheckAll; indexeddbBrowserHarness/scalafmtCheckAll; scalafmtSbtCheck; checkKyoDependencies; docsSite/checkKyoDependencies; postgresItJVM/checkKyoDependencies; postgresItJS/checkKyoDependencies; postgresItNative/checkKyoDependencies; indexeddbBrowserHarness/checkKyoDependencies"'
 
 [tasks."lint:yaml"]
 description = "Lint the YAML files"
@@ -129,15 +129,23 @@ run = [
 
 [tasks."test:jvm"]
 description = "Run every test suite on the JVM"
-run = 'sbt "coreJVM/testFull; testkitJVM/testFull; conformanceJVM/testFull; memoryJVM/testFull; jsonlJVM/testFull; sqliteJVM/testFull; postgresJVM/testFull; indexeddbCoreJVM/testFull; contractsJVM/testFull"'
+run = 'sbt "coreJVM/testFull; testkitJVM/testFull; conformanceJVM/testFull; memoryJVM/testFull; jsonlJVM/testFull; sqliteJVM/testFull; postgresJVM/testFull; indexeddbCoreJVM/testFull; contractsJVM/testFull; docsExamplesJVM/testFull"'
 
 [tasks."test:js"]
 description = "Run every test suite on Scala.js (needs Node.js)"
-run = 'sbt "coreJS/testFull; testkitJS/testFull; conformanceJS/testFull; memoryJS/testFull; jsonlJS/testFull; sqliteJS/testFull; postgresJS/testFull; indexeddbCoreJS/testFull; indexeddb/testFull; contractsJS/testFull"'
+run = 'sbt "coreJS/testFull; testkitJS/testFull; conformanceJS/testFull; memoryJS/testFull; jsonlJS/testFull; sqliteJS/testFull; postgresJS/testFull; indexeddbCoreJS/testFull; indexeddb/testFull; contractsJS/testFull; docsExamplesJS/testFull"'
 
 [tasks."test:native"]
 description = "Run every test suite on Scala Native (needs clang)"
-run = 'sbt "coreNative/testFull; testkitNative/testFull; conformanceNative/testFull; memoryNative/testFull; jsonlNative/testFull; sqliteNative/testFull; postgresNative/testFull; indexeddbCoreNative/testFull; contractsNative/testFull"'
+run = 'sbt "coreNative/testFull; testkitNative/testFull; conformanceNative/testFull; memoryNative/testFull; jsonlNative/testFull; sqliteNative/testFull; postgresNative/testFull; indexeddbCoreNative/testFull; contractsNative/testFull; docsExamplesNative/testFull"'
+
+[tasks."build:docs"]
+description = "Build the unified Scaladoc 3 documentation site into target/docs-site"
+run = 'sbt "buildDocsSite"'
+
+[tasks."check:docs"]
+description = "Build and verify the unified Scaladoc 3 documentation site, snippets, and all internal links"
+run = 'sbt "checkDocsSite"'
 
 [tasks."test:docker"]
 description = "Run real-PostgreSQL conformance, integration, and acceptance suites against ephemeral Docker PostgreSQL (or EVENTING_PG_URL)"

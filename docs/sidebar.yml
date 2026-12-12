@@ -1,0 +1,13 @@
+index: index.md
+subsection:
+  - title: Guides
+    directory: guides
+    index: guides/index.md
+    subsection:
+      - page: guides/getting-started.md
+      - page: guides/primitives-and-errors.md
+      - page: guides/decider-view-reactor.md
+      - page: guides/codecs-and-upcasting.md
+      - page: guides/storage-adapters.md
+      - page: guides/testing-and-conformance.md
+      - page: guides/cross-runtime-contracts.md

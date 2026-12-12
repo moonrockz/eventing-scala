@@ -116,12 +116,67 @@ lazy val root = (project in file("."))
     indexeddb,
     contracts.jvm,
     contracts.js,
-    contracts.native
+    contracts.native,
+    docsExamples.jvm,
+    docsExamples.js,
+    docsExamples.native
   )
   .settings(
     name := "eventing-scala",
     publish / skip := true,
-    kyoDependencyCheckSettings
+    kyoDependencyCheckSettings,
+    buildDocsSite := Def.uncached {
+      val _ = (
+        (core.js / Compile / compile).value,
+        (testkit.js / Compile / compile).value,
+        (conformance.js / Compile / compile).value,
+        (memory.js / Compile / compile).value,
+        (jsonl.js / Compile / compile).value,
+        (sqlite.js / Compile / compile).value,
+        (postgres.js / Compile / compile).value,
+        (indexeddbCore.js / Compile / compile).value,
+        (indexeddb / Compile / compile).value
+      )
+      val conv = fileConverter.value
+      val toolCp = (docsSite / Compile / fullClasspath).value.map(a => conv.toPath(a.data).toFile)
+      val apiCp = (
+        (core.js / Compile / fullClasspath).value ++
+          (testkit.js / Compile / fullClasspath).value ++
+          (conformance.js / Compile / fullClasspath).value ++
+          (memory.js / Compile / fullClasspath).value ++
+          (jsonl.js / Compile / fullClasspath).value ++
+          (sqlite.js / Compile / fullClasspath).value ++
+          (postgres.js / Compile / fullClasspath).value ++
+          (indexeddbCore.js / Compile / fullClasspath).value ++
+          (indexeddb / Compile / fullClasspath).value
+      ).map(a => conv.toPath(a.data).toFile).distinct
+      val tastyDirs = Seq(
+        (core.js / Compile / classDirectory).value,
+        (testkit.js / Compile / classDirectory).value,
+        (conformance.js / Compile / classDirectory).value,
+        (memory.js / Compile / classDirectory).value,
+        (jsonl.js / Compile / classDirectory).value,
+        (sqlite.js / Compile / classDirectory).value,
+        (postgres.js / Compile / classDirectory).value,
+        (indexeddbCore.js / Compile / classDirectory).value,
+        (indexeddb / Compile / classDirectory).value
+      )
+      val base = (ThisBuild / baseDirectory).value
+      DocsSitePlugin.generateSite(
+        baseDir = base,
+        siteRoot = base / "docs",
+        outputDir = base / "target" / "docs-site",
+        projectVersion = version.value,
+        scaladocToolClasspath = toolCp,
+        apiCompileClasspath = apiCp,
+        tastyProductDirs = tastyDirs,
+        log = streams.value.log
+      )
+    },
+    checkDocsSite := Def.uncached {
+      val outDir = buildDocsSite.value
+      DocsSitePlugin.verifySiteOrFail(outDir, streams.value.log)
+    }
   )
 
 // Eventing core. It builds and tests on the JVM, Scala.js and Scala Native (Owner decision).
@@ -507,6 +562,65 @@ lazy val contracts = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   )
   .jvmSettings(kyoTestJvmSettings)
   .jsSettings(kyoTestJsSettings)
+  .nativeSettings(
+    kyoTestNativeSettings,
+    nativeConfig ~= (_.withLinkingOptions(
+      _.++(nativeOpenSslLinkingOptions())
+    ))
+  )
+
+// Private unaggregated tool project resolving Scala 3.9.0's scaladoc runner classpath for
+// `buildDocsSite` and `checkDocsSite` (project/DocsSitePlugin.scala).
+lazy val docsSite = (project in file("modules/docs-site"))
+  .settings(
+    name := "eventing-docs-site",
+    publish / skip := true,
+    libraryDependencies += "org.scala-lang" %% "scaladoc" % scalaVersion.value,
+    kyoDependencyCheckSettings
+  )
+
+// Cross-target runnable documentation example suites verifying end-to-end Scala 3 guides across
+// JVM, Scala.js, and Scala Native (plus Scala.js IndexedDbStore examples).
+lazy val docsExamples = crossProject(JVMPlatform, JSPlatform, NativePlatform)
+  .crossType(CrossType.Pure)
+  .in(file("modules/docs-examples"))
+  .dependsOn(core, testkit, memory, jsonl, sqlite, postgres, indexeddbCore)
+  .jsConfigure(_.dependsOn(indexeddb))
+  .settings(
+    name := "eventing-docs-examples",
+    publish / skip := true,
+    scalacOptions ++= commonScalacOptions,
+    kyoDependencyCheckSettings
+  )
+  .jvmSettings(
+    kyoTestJvmSettings,
+    Test / fork := true,
+    Test / javaOptions += "--enable-native-access=ALL-UNNAMED"
+  )
+  .jsSettings(
+    kyoTestJsSettings,
+    Test / unmanagedSourceDirectories += baseDirectory.value.getParentFile / "src" / "test" / "scala-js",
+    Test / jsEnv := Def.uncached {
+      val libFile = (sqlite.js / Test / extractKyoSqliteNativeLib).value
+      val nodeModulesDir = (ThisBuild / baseDirectory).value / "node_modules"
+      val existingNodePath = sys.env.get("NODE_PATH").filter(_.nonEmpty)
+      val mergedNodePath = existingNodePath match {
+        case Some(existing) =>
+          s"${nodeModulesDir.getAbsolutePath}${java.io.File.pathSeparator}$existing"
+        case None => nodeModulesDir.getAbsolutePath
+      }
+      new NodeJSEnv(
+        NodeJSEnv
+          .Config()
+          .withEnv(
+            Map(
+              "KYO_FFI_KYO_SQLITE_PATH" -> libFile.getAbsolutePath,
+              "NODE_PATH" -> mergedNodePath
+            )
+          )
+      )
+    }
+  )
   .nativeSettings(
     kyoTestNativeSettings,
     nativeConfig ~= (_.withLinkingOptions(

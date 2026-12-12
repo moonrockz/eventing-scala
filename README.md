@@ -46,6 +46,8 @@ issues, shared skills and review agents, mise tasks, git hooks and one CI gate (
 | `modules/indexeddb` | `eventing-indexeddb` | Scala.js browser IndexedDB `EventStore`, `CheckpointStore`, `SnapshotStore`, sequential transactional inline projections, and `BroadcastChannel` pub/sub (`IndexedDbStore`, `BrowserIdbBackend`, `BroadcastNotifier`, `IdbEnvironment`) verified against `fake-indexeddb` and real headless Chromium |
 | `modules/indexeddb-browser-harness` | `eventing-indexeddb-browser-harness` | Private unaggregated Scala.js ES module browser E2E harness executed via `mise run test:indexeddb:browser` (`project/IndexedDbBrowserPlugin.scala`) against real headless Chromium via Playwright |
 | `modules/contracts` | `eventing-contracts-verify` | Private cross-target verification suite executing pinned `contracts/` `v0.1.0` golden vectors (`core/v1`, `wire/v1`, `postgres/v1`) across JVM, Scala.js, and Scala Native |
+| `modules/docs-examples` | `eventing-docs-examples` | Private cross-target runnable documentation example suites verified across JVM, Scala.js, and Scala Native |
+| `docs/` | | Scaladoc 3 static documentation site root (`sidebar.yml` and Markdown guides with compiler-checked Scala 3 snippets), built with `mise run build:docs` and verified by `mise run check:docs` (`project/DocsSitePlugin.scala`) |
 | `contracts/` | | Pinned offline copy of `moonrockz/eventing` shared cross-runtime contracts (`v0.1.0`), verified by `mise run validate:contracts` |
 | `openspec/` | | Requirements, change proposals and the `moonrockz-design` schema |
 | `.agents/skills/` | | Canonical agent skills (`.claude/skills/` links to them) |
@@ -79,6 +81,8 @@ mise run format                  # format the Scala sources and the sbt build
 mise run test                    # run every test suite
 mise run openspec:validate
 mise run validate:contracts      # verify contracts/ VERSION, MANIFEST.sha256, and strict JSON
+mise run build:docs              # build unified Scaladoc 3 site + 9-module API reference into target/docs-site/
+mise run check:docs              # build and verify Scaladoc 3 site, compiled snippets, and internal links
 mise tasks                       # the full list
 ```
 

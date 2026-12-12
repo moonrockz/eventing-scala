@@ -57,7 +57,7 @@ change to the plan needs a new approval.
 | `indexeddb-schema-and-config` | 5 | `eventing-indexeddb-core`, `eventing-indexeddb` | E | ported |
 | `indexeddb-event-store` | 5 | `eventing-indexeddb-core`, `eventing-indexeddb` | E | ported |
 | `indexeddb-inline-projections-and-sync` | 4 | `eventing-indexeddb-core`, `eventing-indexeddb` (`indexeddb-browser-harness`) | E | ported |
-| `docs-site` | 4 | Deferred (Scala-idiomatic docs site post-campaign) | — | out of scope |
+| `docs-site` | 4 | Replaced post-campaign by `scala-docs-site` (`docs/`, `modules/docs-examples`) | — | out of scope |
 | `ts-js-bridge` | 4 | Owned by `moonrockz/eventing` | — | out of scope |
 | `ts-npm-sdk` | 5 | Owned by `moonrockz/eventing` | — | out of scope |
 | `ts-storage-adapters` | 6 | Owned by `moonrockz/eventing` | — | out of scope |
@@ -82,7 +82,7 @@ None — all capabilities in the `v0.5.0` capability map are assigned to Waves A
 | Wave D adapter drivers | Use the pinned Kyo SQL libraries (`kyo-sql-sqlite` and `kyo-sql-postgres` `1.0.0-RC7`) with no JDBC, targeting JVM, Scala.js (Node.js), and Scala Native. Pure `eventing-postgres` tests run on all 3 targets on macOS and Linux; live-TCP `postgres-it` runs on JVM, Scala.js (Node.js), and Linux Scala Native (`epoll` CI) while macOS Native live-TCP sockets remain blocked upstream by `kyo-net_native0.5_3:1.0.0-RC7`'s stubbed `KqueueBindingsImpl`. `modules/postgres-it` is intentionally unaggregated from `root` (integration-only exception to `CODING_STANDARDS.md` §4) so default `mise run check` stays Docker-free while explicitly checking `postgresIt` formatting, compilation, and Kyo dependencies. | 2026-12-11 |
 | TypeScript SDK & JS bridges (`ts-js-bridge`, `ts-npm-sdk`, `ts-storage-adapters`) | Mark `out of scope` in `eventing-scala`. `@moonrockz/eventing` stays owned exclusively by `moonrockz/eventing` (`sdks/ts/`); MoonBit/TS/Scala interoperability is governed by the shared `contracts/` boundary (`v0.1.0` vectors and storage formats). | 2026-12-11 |
 | IndexedDB adapter (`indexeddb-schema-and-config`, `indexeddb-event-store`, `indexeddb-inline-projections-and-sync`) | Port as **Wave E** (`eventing-indexeddb`): cross-target pure core (`IdbTransactionProgram`, lossless 8-byte unsigned big-endian `Int64` keys, externally tagged record DTOs, `InMemoryIdbBackend`) built and tested on JVM, Scala.js, and Scala Native, plus a Scala.js browser shell (`IDBFactory` / `BroadcastChannel`) verified with `fake-indexeddb` / browser testing. | 2026-12-11 |
-| Documentation site (`docs-site`) | Mark `out of scope` for the `v0.5.0` port campaign. Do not port MoonBit's Telescope site engine (`apps/site/`); replace with a Scala-idiomatic documentation site (Scaladoc 3 + compiled Scala examples) in a dedicated post-campaign change. | 2026-12-11 |
+| Documentation site (`docs-site`) | Mark `out of scope` for the `v0.5.0` port campaign. Do not port MoonBit's Telescope site engine (`apps/site/`); replace with a Scala-idiomatic documentation site (Scaladoc 3 + compiled Scala examples) in a dedicated post-campaign change (delivered via `scala-docs-site`: `docs/`, `modules/docs-examples`, `project/DocsSitePlugin.scala`, `mise run check:docs`, and `.github/workflows/docs.yml`). | 2026-12-11 |
 
 ## Parity rules
 
