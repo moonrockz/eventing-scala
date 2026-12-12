@@ -41,10 +41,11 @@ object ItemEvent:
               case Payload.Json(Structure.Value.Record(fields)) =>
                 val map = fields.toMap
                 (map.get("sku"), map.get("qty")) match
-                  case (Some(Structure.Value.Str(sku)), Some(Structure.Value.Integer(qty))) =>
+                  case (Some(Structure.Value.Str(sku)), Some(Structure.Value.Integer(qty)))
+                      if qty >= Int.MinValue.toLong && qty <= Int.MaxValue.toLong =>
                     Right(ItemEvent.Added(sku, qty.toInt))
                   case _ =>
-                    Left(CodecError.MalformedPayload(eventType, "expected sku (string) and qty (int)"))
+                    Left(CodecError.MalformedPayload(eventType, "expected sku (string) and qty (32-bit int)"))
               case Payload.Json(_) =>
                 Left(CodecError.MalformedPayload(eventType, "expected JSON object"))
               case Payload.Binary(_, _) =>
