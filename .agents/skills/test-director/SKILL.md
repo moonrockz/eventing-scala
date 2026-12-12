@@ -30,13 +30,21 @@ design (unit, laws, acceptance, conformance) are in section 6 of
 
 1. Never weaken an assertion, skip a test, or mark a test as ignored to get a pass.
 2. Never accept a compiler warning: the build uses `-Werror`. Do not add `@nowarn` to get a pass.
-3. A module or test leg that ran zero tests is a failure. The sbt summary line
-   (`passed: total N`) is not proof: sbt counts a suite as passed when a filter selected none of
-   its leaves. Read the `kyo-test` line of each module
-   (`kyo-test: N tests, P passed, F failed, ...`) and check that `N > 0`. `0 tests` with a green
-   build is the sign of a wrong filter or a missing framework in `build.sbt`. sbt 2 `test` reuses
-   cached results (`cached N` in the summary) and then prints no `kyo-test` line. `mise run test`
-   uses `sbt testFull`, which runs every test.
+3. A module or test leg that ran zero tests is a failure. The sbt suite summary line
+   (`passed: total N`) alone is not proof because sbt counts a suite as passed even when a filter
+   selects zero leaves. Likewise, `kyo-test`'s own `Runner.done()` line (`kyo-test: N tests, ...`)
+   is **not** authoritative across forked JVMs (`Test / fork := true`, where `SbtRunner` reports
+   `0 tests` on the master runner) or Scala.js / Scala Native (where `JsFramework` and
+   `NativeFramework` ignore `slaveRunner`'s `send` callback and report only one worker's count).
+   Read the `[test-counts]` line emitted by `project/TestCountPlugin.scala` for every project
+   (`[test-counts] <projectId>: S suite(s), T test(s) (P passed, F failed, K skipped)`), which
+   aggregates every `sbt.testing.Event` emitted via `EventHandler` across forked JVMs, JS slaves,
+   and Native slaves and fails automatically when `S > 0 && T == 0`. On forked JVM modules, sbt 2
+   may print an intermediate cumulative `[test-counts]` line per fork batch; read the final
+   `[test-counts]` line directly preceding `passed: total S` and cross-check `S` against sbt's
+   `passed: total S` line for each module. sbt 2 `test` reuses cached results (`cached N` in the
+   summary) and skips executing listeners; `mise run test` uses `sbt testFull`, which runs every
+   test.
 4. A flaky test is a bug. File a bead and correct the cause. Do not run it again until it passes.
 5. Tests are isolated: no shared mutable state between tests, no fixed ports, no files outside a
    temporary folder, and no dependency on test order.
@@ -50,8 +58,9 @@ design (unit, laws, acceptance, conformance) are in section 6 of
    `lint` (`scalafmt` checks, yamllint), `validate` (OpenSpec strict), `build`
    (`sbt Test/compile`) and `test` (`sbt testFull`).
 2. The tests run on each target: JVM, Scala.js and Scala Native. `mise run test` runs all three;
-   CI runs one job for each (`mise run test:jvm`, `test:js`, `test:native`). Check the `kyo-test`
-   count line of each target. A target that ran zero tests is a failure.
+   CI runs one job for each (`mise run test:jvm`, `test:js`, `test:native`). Check the
+   `[test-counts]` line of each project on each target (`T > 0` and `P == T` with `F == 0`,
+   `K == 0`). A target or module that ran zero tests is a failure.
 3. For an EventStore adapter, the shared conformance suite runs against it.
 4. When a change touches a container suite and Docker is available, run it with
    `EVENTING_REQUIRE_DOCKER=true`.
