@@ -667,5 +667,77 @@ class PgEventStoreIntegrationTest extends Test:
         }
       }
     }
+
+    "enforces configured queryTimeout on autocommit append blocked by a stream row lock and keeps pool healthy" in {
+      PgTestSupport.expectOk {
+        PgTestSupport.withIsolatedPg(tag = "qtimeout") { env =>
+          val stream = PgTestSupport.streamId("locked-stream")
+          val shortCfg = PgTestSupport.connectionConfig(
+            queryTimeout = Maybe.Present(PgTestSupport.must(DurationMillis.parse(250L)))
+          )
+          Scope.run {
+            for
+              _ <- env.eventStore.append(
+                stream,
+                ExpectedVersion.NoStream,
+                Chunk(PgTestSupport.proposedJson("qt-0", "Ev", 1L))
+              )
+              shortPool <- PgPool.scoped(
+                shortCfg,
+                PgTestSupport.must(PoolConfig.parse(minConnections = 1, maxConnections = 1))
+              )
+              shortStore = PgEventStore(shortPool, env.storeConfig)
+              locked <- Promise.init[Unit, Any]
+              releaseLock <- Promise.init[Unit, Any]
+              holder <- Fiber.initUnscoped {
+                Abort.run[EventStoreError] {
+                  env.eventStore.withTransaction { tx =>
+                    for
+                      _ <- tx.query(
+                        PgQuery
+                          .sql(
+                            s"SELECT stream_id FROM ${env.layout.streamsTable} WHERE stream_id = "
+                          )
+                          .param(PgParam.Text(stream.value))
+                          .sql(" FOR UPDATE")
+                      )
+                      _ <- locked.completeUnitDiscard
+                      _ <- releaseLock.get
+                    yield ()
+                  }
+                }
+              }
+              _ <- Scope.ensure(releaseLock.completeUnitDiscard.andThen(holder.getResult.unit))
+              _ <- locked.get
+              timedOutRes <- Abort.run[EventStoreError](
+                shortStore.append(
+                  stream,
+                  ExpectedVersion.Exact(StreamVersion.first),
+                  Chunk(PgTestSupport.proposedJson("qt-1", "Ev", 2L))
+                )
+              )
+              _ <- releaseLock.completeUnitDiscard
+              holderRes <- holder.get
+              // Pool recovers immediately and commits the retry cleanly once the lock is released!
+              afterRes <- shortStore.append(
+                stream,
+                ExpectedVersion.Exact(StreamVersion.first),
+                Chunk(PgTestSupport.proposedJson("qt-1", "Ev", 2L))
+              )
+            yield
+              assert(holderRes.isSuccess)
+              assert(timedOutRes match
+                case Result.Failure(EventStoreError.StorageError(msg)) =>
+                  msg.contains("timed out")
+                case _ => false)
+              assert(
+                afterRes.nextExpectedVersion == Maybe.Present(
+                  PgTestSupport.must(StreamVersion.parse(2L))
+                )
+              )
+          }
+        }
+      }
+    }
   }
 end PgEventStoreIntegrationTest

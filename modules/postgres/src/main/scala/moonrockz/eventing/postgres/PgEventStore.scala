@@ -935,7 +935,7 @@ final class PgEventStore private (
         case Some(session) =>
           runBoundedRawSql(session)(_.extendedQuery(appendEventsCallSql, bound))
         case None =>
-          Abort.run[SqlException](conn.extendedQuery(appendEventsCallSql, bound))
+          pool.runBoundedOnConn(conn)(_.extendedQuery(appendEventsCallSql, bound))
       outcome <- queryRes match
         case Result.Success(rows) =>
           // Release savepoint immediately once append_events finishes cleanly so domain errors
@@ -1257,7 +1257,7 @@ final class PgEventStore private (
       case Some((session, poisonOnAnySqlError)) =>
         session.runWireOp(poisonOnAnySqlError)(_.extendedQuery(sql, bound))
       case None =>
-        Abort.run[SqlException](conn.extendedQuery(sql, bound)).map {
+        pool.runBoundedOnConn(conn)(_.extendedQuery(sql, bound)).map {
           case Result.Success(r)      => r
           case Result.Failure(sqlErr) => Abort.fail(PgErrors.toStorageError(sqlErr))
           case Result.Panic(err)      => Abort.panic(err)

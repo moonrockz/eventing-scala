@@ -101,26 +101,75 @@ final class PgPool private (
           }
     }
 
+  /** Runs a raw wire operation on an autocommit connection with the pool's configured
+    * `queryTimeout`, closing the connection uninterruptibly on timeout, transport failure, panic,
+    * or interruption so the pool never reuses a desynchronized wire socket.
+    */
+  private[postgres] def runBoundedOnConn[A](
+      conn: Connection
+  )(
+      op: Connection => A < (Async & Abort[SqlException])
+  ): Result[SqlException, A] < (Async & Abort[EventStoreError]) =
+    val timeout = client.config.queryTimeout
+    Scope.run {
+      for
+        finished <- AtomicBoolean.init(false)
+        _ <- Scope.ensure {
+          Async.uninterruptible {
+            finished.get.flatMap { ok =>
+              if ok then ((): Unit < Async)
+              else Abort.run[SqlException](conn.close).unit
+            }
+          }
+        }
+        bounded = (
+          if timeout == Duration.Infinity then op(conn)
+          else Async.timeout(timeout)(op(conn))
+        ): A < (Async & Abort[SqlException] & Abort[Timeout])
+        res <- Abort.run[Timeout](Abort.run[SqlException](bounded))
+        value <- res match
+          case Result.Success(inner @ Result.Success(_)) =>
+            Async.uninterruptible(finished.set(true).andThen(inner))
+          case Result.Success(inner @ Result.Failure(sqlErr)) =>
+            val cleanup: Unit < Async =
+              sqlErr match
+                case _: SqlServerException => ((): Unit < Async)
+                case _                     => Abort.run[SqlException](conn.close).unit
+            Async.uninterruptible(finished.set(true).andThen(cleanup).andThen(inner))
+          case Result.Success(inner @ Result.Panic(_)) =>
+            Async.uninterruptible(
+              finished.set(true).andThen(Abort.run[SqlException](conn.close).unit).andThen(inner)
+            )
+          case Result.Failure(_) =>
+            Async
+              .uninterruptible(
+                finished.set(true).andThen(Abort.run[SqlException](conn.close).unit)
+              )
+              .andThen(
+                Abort.fail(
+                  EventStoreError.StorageError(
+                    s"PostgreSQL statement timed out after ${timeout.toMillis}ms"
+                  )
+                )
+              )
+          case Result.Panic(err) =>
+            Async
+              .uninterruptible(
+                finished.set(true).andThen(Abort.run[SqlException](conn.close).unit)
+              )
+              .andThen(Abort.panic(err))
+      yield value
+    }
+
   private def runBoundedStatement[A](
       action: Connection => A < (Async & Abort[SqlException])
   ): A < (Async & Abort[EventStoreError]) =
-    val timeout = client.config.queryTimeout
     withIndependentConnection { conn =>
-      val exec: A < (Async & Abort[SqlException] & Abort[Timeout]) =
-        if timeout == Duration.Infinity then action(conn)
-        else Async.timeout(timeout)(action(conn))
-      Abort
-        .run[Timeout](Abort.run[SqlException](exec))
-        .map {
-          case Result.Success(Result.Success(v))      => v
-          case Result.Success(Result.Failure(sqlErr)) => Abort.fail(PgPool.mapSqlException(sqlErr))
-          case Result.Success(Result.Panic(err))      => Abort.panic(err)
-          case Result.Failure(_)                      =>
-            Abort.fail(
-              EventStoreError.StorageError(s"PostgreSQL query timed out after $timeout")
-            )
-          case Result.Panic(err) => Abort.panic(err)
-        }
+      runBoundedOnConn(conn)(action).map {
+        case Result.Success(v)      => v
+        case Result.Failure(sqlErr) => Abort.fail(PgPool.mapSqlException(sqlErr))
+        case Result.Panic(err)      => Abort.panic(err)
+      }
     }
 
   /** Executes a prepared `PgSql` DML statement with bound `PgParam` values and returns affected row
