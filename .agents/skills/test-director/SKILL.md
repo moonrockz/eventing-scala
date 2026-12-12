@@ -36,15 +36,12 @@ design (unit, laws, acceptance, conformance) are in section 6 of
    is **not** authoritative across forked JVMs (`Test / fork := true`, where `SbtRunner` reports
    `0 tests` on the master runner) or Scala.js / Scala Native (where `JsFramework` and
    `NativeFramework` ignore `slaveRunner`'s `send` callback and report only one worker's count).
-   Read the `[test-counts]` line emitted by `project/TestCountPlugin.scala` for every project
-   (`[test-counts] <projectId>: S suite(s), T test(s) (P passed, F failed, K skipped)`), which
-   aggregates every `sbt.testing.Event` emitted via `EventHandler` across forked JVMs, JS slaves,
-   and Native slaves and fails automatically when `S > 0 && T == 0`. On forked JVM modules, sbt 2
-   may print an intermediate cumulative `[test-counts]` line per fork batch; read the final
-   `[test-counts]` line directly preceding `passed: total S` and cross-check `S` against sbt's
-   `passed: total S` line for each module. sbt 2 `test` reuses cached results (`cached N` in the
-   summary) and skips executing listeners; `mise run test` uses `sbt testFull`, which runs every
-   test.
+   Read the `[test-counts]` line emitted by `project/TestCountPlugin.scala` (`Test / testResultLogger`)
+   for every project (`[test-counts] <projectId>: S suite(s), T test(s) (P passed, F failed, K skipped)`),
+   which reads sbt's merged `Tests.Output.events` across forked JVMs, JS slaves, and Native slaves
+   and fails the test task automatically via `MessageOnlyException` when `S > 0 && T == 0`.
+   Cross-check `S` against sbt's `passed: total S` line for each module. sbt 2 `test` reuses cached
+   results (`cached N` in the summary); `mise run test` uses `sbt testFull`, which runs every test.
 4. A flaky test is a bug. File a bead and correct the cause. Do not run it again until it passes.
 5. Tests are isolated: no shared mutable state between tests, no fixed ports, no files outside a
    temporary folder, and no dependency on test order.
