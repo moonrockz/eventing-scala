@@ -25,6 +25,7 @@ Read these files when your task enters their area:
 | Reviewing a diff, branch, or pull request | [.agents/skills/code-review/SKILL.md](.agents/skills/code-review/SKILL.md) |
 | Trying to prove a proposal, design, plan or claim wrong | [.agents/skills/adversarial-review/SKILL.md](.agents/skills/adversarial-review/SKILL.md) |
 | A delivery checkpoint (requirements written, review corrected, pull request, end of an unattended turn) | [.agents/skills/delivery-manager/SKILL.md](.agents/skills/delivery-manager/SKILL.md) |
+| Preparing, validating, publishing, or verifying a Maven Central release | [.agents/skills/release-manager/SKILL.md](.agents/skills/release-manager/SKILL.md) |
 | OpenSpec changes | The `openspec-*` skills in `.agents/skills/` and [openspec/config.yaml](openspec/config.yaml) |
 | Event Sourcing and Decider domain terms | [CONTEXT.md](CONTEXT.md) |
 | Setup commands and layout | [README.md](README.md) |
@@ -75,6 +76,9 @@ Every non-trivial feature, public API change or ported capability moves through 
 | `mise run lint` | `scalafmt` checks and yamllint |
 | `mise run validate` | OpenSpec schema and all specs and changes, in strict mode |
 | `mise run build` / `mise run test` | Compile every module with tests / run every test suite |
+| `mise run release:prepare -- X.Y.Z` | Prepare `release/vX.Y.Z` (`version.sbt`, `getting-started.md`, `CHANGELOG.md`) |
+| `mise run release:validate -- X.Y.Z` | Validate release version, finished changelog highlights, and docs alignment |
+| `mise run release:status` | Verify GitHub Release and all 25 Maven Central POMs |
 | `mise run openspec:setup` | Check the schema and regenerate the `openspec-*` skills |
 | `mise exec -- mission-control web .` | Open this repository in the Mission Control web UI |
 

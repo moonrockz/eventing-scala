@@ -1,7 +1,10 @@
 import java.io.{ByteArrayInputStream, File}
+import java.net.URI
+import java.net.http.{HttpClient, HttpRequest, HttpResponse}
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path}
-import java.util.zip.ZipFile
+import java.time.Duration
+import java.util.zip.{ZipEntry, ZipFile, ZipOutputStream}
 import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.{Element, Node, NodeList}
 import sbt.*
@@ -19,10 +22,14 @@ object ReleasePlugin extends AutoPlugin:
   val OrganizationDisplayName: String = "Moonrockz"
   val RepoUrl: String = "https://github.com/moonrockz/eventing-scala"
   val RepoSlug: String = "moonrockz/eventing-scala"
+  val MavenCentralBaseUrl: String = "https://repo1.maven.org/maven2"
+  val GettingStartedRelPath: String = "docs/_docs/guides/getting-started.md"
 
   private val semVerPattern = "\\A(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\z".r
   private val versionSbtPattern =
     """\AThisBuild\s*/\s*version\s*:=\s*"([^"]+)"\s*\z""".r
+  private val gettingStartedVersionPattern =
+    """val eventingVersion = "([^"]+)"""".r
 
   /** Strict canonical `MAJOR.MINOR.PATCH` semantic version (permits unpublished scaffold `0.0.0`).
     */
@@ -53,10 +60,11 @@ object ReleasePlugin extends AutoPlugin:
 
   object ReleaseVersion:
     def parse(text: String): Either[ReleaseError, ReleaseVersion] =
-      SemVer.parse(text).flatMap { sv =>
-        if sv.isScaffold then Left(ReleaseError.ScaffoldVersionForbidden(sv.formatted))
-        else Right(ReleaseVersion(sv))
-      }
+      SemVer.parse(text).flatMap(fromSemVer)
+
+    def fromSemVer(sv: SemVer): Either[ReleaseError, ReleaseVersion] =
+      if sv.isScaffold then Left(ReleaseError.ScaffoldVersionForbidden(sv.formatted))
+      else Right(ReleaseVersion(sv))
 
   final case class PublishedArtifact(moduleName: String, platformSuffix: String):
     def artifactId: String = s"$moduleName$platformSuffix"
@@ -84,12 +92,13 @@ object ReleasePlugin extends AutoPlugin:
     case InvalidVersion(input: String, reason: String)
     case ScaffoldVersionForbidden(version: String)
     case VersionMismatch(expected: String, actual: String)
-    case MissingVersionFile(path: String)
+    case MissingFile(path: String)
     case MalformedVersionFile(path: String, detail: String)
     case MissingChangelogSection(version: String)
     case UnfinishedHighlights(version: String)
     case GettingStartedVersionMismatch(expected: String, actual: String)
     case StagingViolation(coordinate: String, detail: String)
+    case PreconditionFailed(detail: String)
     case ExternalCommandFailed(command: String, exitCode: Int, output: String)
 
   extension (error: ReleaseError)
@@ -100,8 +109,8 @@ object ReleasePlugin extends AutoPlugin:
         s"Version $version is the unpublished scaffold and cannot be released"
       case ReleaseError.VersionMismatch(expected, actual) =>
         s"Requested version $expected differs from version.sbt version $actual"
-      case ReleaseError.MissingVersionFile(path) =>
-        s"Missing version file: $path"
+      case ReleaseError.MissingFile(path) =>
+        s"Missing required file: $path"
       case ReleaseError.MalformedVersionFile(path, detail) =>
         s"Malformed version file $path: $detail"
       case ReleaseError.MissingChangelogSection(version) =>
@@ -109,9 +118,11 @@ object ReleasePlugin extends AutoPlugin:
       case ReleaseError.UnfinishedHighlights(version) =>
         s"CHANGELOG.md section $version still contains the '<!-- Highlights:' placeholder or is empty"
       case ReleaseError.GettingStartedVersionMismatch(expected, actual) =>
-        s"docs/_docs/guides/getting-started.md has eventingVersion=$actual, expected $expected"
+        s"$GettingStartedRelPath has eventingVersion=$actual, expected $expected"
       case ReleaseError.StagingViolation(coordinate, detail) =>
         s"Staging violation [$coordinate]: $detail"
+      case ReleaseError.PreconditionFailed(detail) =>
+        s"Release precondition failed: $detail"
       case ReleaseError.ExternalCommandFailed(command, exitCode, output) =>
         s"Command '$command' failed with exit code $exitCode: $output"
 
@@ -128,6 +139,8 @@ object ReleasePlugin extends AutoPlugin:
       verifiedSignatureCount: Int
   )
 
+  private final case class CommandOutput(exitCode: Int, stdout: String, stderr: String)
+
   override lazy val globalSettings: Seq[Setting[?]] = Seq(
     commands ++= Seq(
       Command.command("cleanSonaStaging")(runCleanSonaStaging),
@@ -135,6 +148,12 @@ object ReleasePlugin extends AutoPlugin:
         "releaseStageVerify",
         "[--version=<X.Y.Z>] [--verify-gpg=true|false] [--allow-scaffold=true|false]"
       )(runReleaseStageVerify),
+      Command.command("releaseVersion")(runReleaseVersion),
+      Command.args("releasePrepare", "<X.Y.Z>")(runReleasePrepare),
+      Command.args("releaseValidate", "[X.Y.Z]")(runReleaseValidate),
+      Command.args("releaseNotes", "<X.Y.Z>")(runReleaseNotes),
+      Command.args("releaseGithub", "<X.Y.Z>")(runReleaseGithub),
+      Command.args("releaseStatus", "[X.Y.Z]")(runReleaseStatus),
       Command.command("releaseSelfTest")(runReleaseSelfTest)
     )
   )
@@ -152,6 +171,92 @@ object ReleasePlugin extends AutoPlugin:
 
   def formatVersionSbt(version: ReleaseVersion): String =
     s"""ThisBuild / version := "${version.formatted}"\n"""
+
+  def extractChangelogSection(changelogText: String, version: String): Option[String] =
+    val targetPrefix = s"## [$version]"
+    val lines = changelogText.linesIterator.toList
+
+    @tailrec
+    def findStart(rest: List[String]): Option[List[String]] =
+      rest match
+        case Nil          => None
+        case head :: tail =>
+          if head == targetPrefix || head.startsWith(s"$targetPrefix ") then Some(tail)
+          else findStart(tail)
+
+    findStart(lines).map { afterHeader =>
+      val bodyLines = afterHeader.takeWhile(line => !line.startsWith("## ["))
+      bodyLines.mkString("\n").trim
+    }
+
+  def hasFinishedHighlights(sectionBody: String): Boolean =
+    val trimmed = sectionBody.trim
+    trimmed.nonEmpty && !trimmed.contains("<!-- Highlights:")
+
+  def extractGettingStartedVersion(markdown: String): Option[String] =
+    gettingStartedVersionPattern.findFirstMatchIn(markdown).map(_.group(1))
+
+  def rewriteGettingStartedVersion(
+      markdown: String,
+      version: ReleaseVersion
+  ): Either[ReleaseError, String] =
+    gettingStartedVersionPattern.findFirstMatchIn(markdown) match
+      case None =>
+        Left(ReleaseError.GettingStartedVersionMismatch(version.formatted, "<missing>"))
+      case Some(m) =>
+        val replacement = s"""val eventingVersion = "${version.formatted}""""
+        val updated =
+          markdown.substring(0, m.start) + replacement + markdown.substring(m.end)
+        Right(updated)
+
+  def validateReleaseState(
+      versionSbtText: String,
+      versionSbtPath: String,
+      changelogText: String,
+      gettingStartedText: String,
+      requestedVersion: Option[String]
+  ): Either[ReleaseError, (ReleaseVersion, String)] =
+    for
+      semVer <- parseVersionSbt(versionSbtText, versionSbtPath)
+      relVer <- ReleaseVersion.fromSemVer(semVer)
+      _ <- requestedVersion match
+        case Some(req) if req.trim != relVer.formatted =>
+          Left(ReleaseError.VersionMismatch(req.trim, relVer.formatted))
+        case _ => Right(())
+      body <- extractChangelogSection(changelogText, relVer.formatted)
+        .toRight(ReleaseError.MissingChangelogSection(relVer.formatted))
+      _ <-
+        if hasFinishedHighlights(body) then Right(())
+        else Left(ReleaseError.UnfinishedHighlights(relVer.formatted))
+      _ <- extractGettingStartedVersion(gettingStartedText) match
+        case Some(found) if found == relVer.formatted => Right(())
+        case Some(other)                              =>
+          Left(ReleaseError.GettingStartedVersionMismatch(relVer.formatted, other))
+        case None =>
+          Left(ReleaseError.GettingStartedVersionMismatch(relVer.formatted, "<missing>"))
+    yield (relVer, body)
+
+  def renderReleaseNotes(version: ReleaseVersion, sectionBody: String): String =
+    val ver = version.formatted
+    val threeTargetLines = ThreeTargetModules
+      .map(m => s"""  "$OrganizationGroupId" %% "$m" % "$ver",""")
+      .mkString("\n")
+    s"""# eventing-scala ${version.tag}
+       |
+       |${sectionBody.trim}
+       |
+       |## Maven Central artifacts
+       |
+       |Add `eventing-core` and only the adapters or test kits that your project needs (`%%` in sbt 2; `%%%` for cross-projects in sbt 1):
+       |
+       |```sbt
+       |libraryDependencies ++= Seq(
+       |$threeTargetLines
+       |  // Scala.js only:
+       |  "$OrganizationGroupId" %% "eventing-indexeddb" % "$ver"
+       |)
+       |```
+       |""".stripMargin
 
   def parseStageVerifyArgs(args: Seq[String]): Either[String, StageVerifyOptions] =
     @tailrec
@@ -177,7 +282,8 @@ object ReleasePlugin extends AutoPlugin:
           arg.stripPrefix("--allow-scaffold=").trim.toLowerCase match
             case "true"  => loop(rest, version, verifyGpg, allowScaffold = true)
             case "false" => loop(rest, version, verifyGpg, allowScaffold = false)
-            case other   => Left(s"Invalid --allow-scaffold value '$other': expected true or false")
+            case other   =>
+              Left(s"Invalid --allow-scaffold value '$other': expected true or false")
         case other :: _ =>
           Left(
             s"Unknown releaseStageVerify argument '$other'. Expected [--version=X.Y.Z] [--verify-gpg=true|false] [--allow-scaffold=true|false]"
@@ -400,7 +506,6 @@ object ReleasePlugin extends AutoPlugin:
       val groupRelPath = OrganizationGroupId.replace('.', '/')
       val groupDir = new File(stagingDir, groupRelPath)
 
-      // Confirm no unexpected sibling top-level or intermediate directories exist outside io/github/moonrockz
       def checkOnlyGroupPath(current: File, segments: List[String]): Unit =
         segments match
           case Nil          => ()
@@ -545,19 +650,36 @@ object ReleasePlugin extends AutoPlugin:
           val totalSigs = perArtifactCounts.map(_._2).sum
           Right(StageReport(expectedVersion, PublishedArtifacts.size, totalFiles, totalSigs))
 
-  private def verifyGpgFile(sigFile: File, payloadFile: File): Either[String, Unit] =
-    val output = new StringBuilder
+  // --- Imperative shell helpers ---
+
+  private def exec(cmd: Seq[String], cwd: File): CommandOutput =
+    val out = new StringBuilder
+    val err = new StringBuilder
     val logger = ProcessLogger(
-      line => output.append(line).append('\n'),
-      line => output.append(line).append('\n')
+      line => out.append(line).append('\n'),
+      line => err.append(line).append('\n')
     )
-    val exitCode =
-      Process(
-        Seq("gpg", "--batch", "--verify", sigFile.getAbsolutePath, payloadFile.getAbsolutePath)
+    val exitCode = Process(cmd, cwd).!(logger)
+    CommandOutput(exitCode, out.toString.trim, err.toString.trim)
+
+  private def execOrFail(cmd: Seq[String], cwd: File): Either[ReleaseError, String] =
+    val res = exec(cmd, cwd)
+    if res.exitCode == 0 then Right(res.stdout)
+    else
+      val combined =
+        Seq(res.stderr, res.stdout).filter(_.nonEmpty).mkString("\n")
+      Left(ReleaseError.ExternalCommandFailed(cmd.mkString(" "), res.exitCode, combined))
+
+  private def verifyGpgFile(sigFile: File, payloadFile: File): Either[String, Unit] =
+    val res = exec(
+      Seq("gpg", "--batch", "--verify", sigFile.getAbsolutePath, payloadFile.getAbsolutePath),
+      sigFile.getParentFile
+    )
+    if res.exitCode == 0 then Right(())
+    else
+      Left(
+        s"gpg exited with ${res.exitCode}: ${Seq(res.stderr, res.stdout).filter(_.nonEmpty).mkString(" ")}"
       )
-        .!(logger)
-    if exitCode == 0 then Right(())
-    else Left(s"gpg exited with $exitCode: ${output.toString.trim}")
 
   private def deleteRecursively(path: Path): Unit =
     if Files.exists(path) then
@@ -569,12 +691,35 @@ object ReleasePlugin extends AutoPlugin:
         finally stream.close()
       Files.deleteIfExists(path)
 
+  private def readTextFile(file: File): Either[ReleaseError, String] =
+    if !file.isFile then Left(ReleaseError.MissingFile(file.getPath))
+    else Right(new String(Files.readAllBytes(file.toPath), StandardCharsets.UTF_8))
+
   private def readBaseVersion(baseDir: File): Either[ReleaseError, SemVer] =
     val versionFile = new File(baseDir, "version.sbt")
-    if !versionFile.isFile then Left(ReleaseError.MissingVersionFile(versionFile.getPath))
-    else
-      val text = new String(Files.readAllBytes(versionFile.toPath), StandardCharsets.UTF_8)
-      parseVersionSbt(text, versionFile.getPath)
+    readTextFile(versionFile).flatMap(parseVersionSbt(_, versionFile.getPath))
+
+  private def validateRepoFiles(
+      baseDir: File,
+      requestedVersion: Option[String]
+  ): Either[ReleaseError, (ReleaseVersion, String)] =
+    val versionFile = new File(baseDir, "version.sbt")
+    val changelogFile = new File(baseDir, "CHANGELOG.md")
+    val gettingStartedFile = new File(baseDir, GettingStartedRelPath)
+    for
+      versionText <- readTextFile(versionFile)
+      changelogText <- readTextFile(changelogFile)
+      gettingStartedText <- readTextFile(gettingStartedFile)
+      validated <- validateReleaseState(
+        versionSbtText = versionText,
+        versionSbtPath = versionFile.getPath,
+        changelogText = changelogText,
+        gettingStartedText = gettingStartedText,
+        requestedVersion = requestedVersion
+      )
+    yield validated
+
+  // --- sbt commands ---
 
   private def runCleanSonaStaging(state: State): State =
     val extracted = Project.extract(state)
@@ -627,7 +772,302 @@ object ReleasePlugin extends AutoPlugin:
         log.error(s"Staging verification failed with ${errors.size} violation(s).")
         state.fail
 
-  /** Deterministic pure self-tests covering version parsing, POM validation, and staging rules. */
+  private def runReleaseVersion(state: State): State =
+    val extracted = Project.extract(state)
+    val baseDir = extracted.get(ThisBuild / baseDirectory)
+    execOrFail(Seq("git-cliff", "--bumped-version"), baseDir) match
+      case Right(stdout) =>
+        val cleaned = stdout.linesIterator.map(_.trim).find(_.nonEmpty).getOrElse("")
+        println(cleaned)
+        state
+      case Left(err) =>
+        state.log.error(err.message)
+        state.fail
+
+  private def runReleasePrepare(state: State, args: Seq[String]): State =
+    val extracted = Project.extract(state)
+    val baseDir = extracted.get(ThisBuild / baseDirectory)
+    val log = state.log
+
+    val result =
+      for
+        rawVer <- args.toList match
+          case single :: Nil => Right(single)
+          case _             =>
+            Left(ReleaseError.PreconditionFailed("Usage: releasePrepare <X.Y.Z>"))
+        targetVer <- ReleaseVersion.parse(rawVer)
+        porcelain <- execOrFail(Seq("git", "status", "--porcelain"), baseDir)
+        _ <-
+          if porcelain.isEmpty then Right(())
+          else
+            Left(ReleaseError.PreconditionFailed("release:prepare requires a clean working tree"))
+        branch <- execOrFail(Seq("git", "branch", "--show-current"), baseDir)
+        _ <-
+          if branch == "main" then Right(())
+          else
+            Left(
+              ReleaseError.PreconditionFailed(
+                s"release:prepare must run from main (current branch: '$branch')"
+              )
+            )
+        _ <- execOrFail(Seq("git", "fetch", "--tags", "origin"), baseDir)
+        headSha <- execOrFail(Seq("git", "rev-parse", "HEAD"), baseDir)
+        originSha <- execOrFail(Seq("git", "rev-parse", "origin/main"), baseDir)
+        _ <-
+          if headSha == originSha then Right(())
+          else
+            Left(
+              ReleaseError.PreconditionFailed(
+                s"Update main to origin/main before preparing a release (HEAD=$headSha, origin/main=$originSha)"
+              )
+            )
+        localTag <- execOrFail(Seq("git", "tag", "--list", targetVer.tag), baseDir)
+        remoteTag <- execOrFail(
+          Seq("git", "ls-remote", "--tags", "origin", s"refs/tags/${targetVer.tag}"),
+          baseDir
+        )
+        currentVer <- readBaseVersion(baseDir)
+        _ <-
+          if localTag.nonEmpty || remoteTag.nonEmpty || currentVer.formatted == targetVer.formatted
+          then
+            Left(
+              ReleaseError.PreconditionFailed(
+                s"Version ${targetVer.formatted} (tag ${targetVer.tag}) already exists"
+              )
+            )
+          else Right(())
+        gettingStartedFile = new File(baseDir, GettingStartedRelPath)
+        gettingStartedText <- readTextFile(gettingStartedFile)
+        updatedGettingStarted <- rewriteGettingStartedVersion(gettingStartedText, targetVer)
+        _ <- execOrFail(Seq("git", "switch", "-c", s"release/${targetVer.tag}"), baseDir)
+        _ = Files.writeString(
+          new File(baseDir, "version.sbt").toPath,
+          formatVersionSbt(targetVer),
+          StandardCharsets.UTF_8
+        )
+        _ = Files.writeString(
+          gettingStartedFile.toPath,
+          updatedGettingStarted,
+          StandardCharsets.UTF_8
+        )
+        _ <- execOrFail(
+          Seq("git-cliff", "--unreleased", "--tag", targetVer.tag, "--prepend", "CHANGELOG.md"),
+          baseDir
+        )
+      yield targetVer
+
+    result match
+      case Right(ver) =>
+        log.info(
+          s"Prepared release/${ver.tag} locally. Replace the highlights placeholder in CHANGELOG.md, " +
+            s"run 'mise run check', 'mise run check:docs', and 'mise run release:validate -- ${ver.formatted}', " +
+            s"then commit 'chore(release): ${ver.tag}' and open a PR."
+        )
+        state
+      case Left(err) =>
+        log.error(err.message)
+        state.fail
+
+  private def runReleaseValidate(state: State, args: Seq[String]): State =
+    val extracted = Project.extract(state)
+    val baseDir = extracted.get(ThisBuild / baseDirectory)
+    val requested = args.toList match
+      case Nil           => Right(None)
+      case single :: Nil => Right(Some(single))
+      case _             => Left(ReleaseError.PreconditionFailed("Usage: releaseValidate [X.Y.Z]"))
+
+    requested.flatMap(req => validateRepoFiles(baseDir, req)) match
+      case Right((ver, _)) =>
+        state.log.info(s"Release validation passed for ${ver.formatted}.")
+        state
+      case Left(err) =>
+        state.log.error(err.message)
+        state.fail
+
+  private def runReleaseNotes(state: State, args: Seq[String]): State =
+    val extracted = Project.extract(state)
+    val baseDir = extracted.get(ThisBuild / baseDirectory)
+    val result =
+      for
+        rawVer <- args.toList match
+          case single :: Nil => Right(single)
+          case _             => Left(ReleaseError.PreconditionFailed("Usage: releaseNotes <X.Y.Z>"))
+        validated <- validateRepoFiles(baseDir, Some(rawVer))
+      yield renderReleaseNotes(validated._1, validated._2)
+
+    result match
+      case Right(notes) =>
+        println(notes)
+        state
+      case Left(err) =>
+        state.log.error(err.message)
+        state.fail
+
+  private def runReleaseGithub(state: State, args: Seq[String]): State =
+    val extracted = Project.extract(state)
+    val baseDir = extracted.get(ThisBuild / baseDirectory)
+    val log = state.log
+
+    val result =
+      for
+        rawVer <- args.toList match
+          case single :: Nil => Right(single)
+          case _ => Left(ReleaseError.PreconditionFailed("Usage: releaseGithub <X.Y.Z>"))
+        validated <- validateRepoFiles(baseDir, Some(rawVer))
+        (ver, body) = validated
+        notesText = renderReleaseNotes(ver, body)
+        headSha <- execOrFail(Seq("git", "rev-parse", "HEAD"), baseDir)
+        remoteTag <- execOrFail(
+          Seq("git", "ls-remote", "--tags", "origin", s"refs/tags/${ver.tag}"),
+          baseDir
+        )
+        _ <-
+          if remoteTag.nonEmpty then
+            for
+              _ <- execOrFail(Seq("git", "fetch", "origin", "tag", ver.tag), baseDir)
+              taggedSha <- execOrFail(Seq("git", "rev-parse", s"${ver.tag}^{commit}"), baseDir)
+              _ <-
+                if taggedSha == headSha then Right(())
+                else
+                  Left(
+                    ReleaseError.PreconditionFailed(
+                      s"Tag ${ver.tag} already points to $taggedSha, expected HEAD $headSha"
+                    )
+                  )
+            yield ()
+          else Right(())
+        _ <-
+          val notesFile = Files.createTempFile("eventing-scala-release-notes-", ".md")
+          try
+            Files.writeString(notesFile, notesText, StandardCharsets.UTF_8)
+            val probe = exec(
+              Seq("gh", "api", s"repos/$RepoSlug/releases/tags/${ver.tag}", "--jq", ".draft"),
+              baseDir
+            )
+            if probe.exitCode == 0 then
+              execOrFail(
+                Seq(
+                  "gh",
+                  "release",
+                  "edit",
+                  ver.tag,
+                  "--draft=false",
+                  "--notes-file",
+                  notesFile.toAbsolutePath.toString
+                ),
+                baseDir
+              ).map(_ => ())
+            else if probe.stderr.contains("404") || probe.stdout.contains("404") then
+              execOrFail(
+                Seq(
+                  "gh",
+                  "release",
+                  "create",
+                  ver.tag,
+                  "--target",
+                  headSha,
+                  "--title",
+                  ver.tag,
+                  "--notes-file",
+                  notesFile.toAbsolutePath.toString
+                ),
+                baseDir
+              ).map(_ => ())
+            else
+              Left(
+                ReleaseError.ExternalCommandFailed(
+                  s"gh api repos/$RepoSlug/releases/tags/${ver.tag}",
+                  probe.exitCode,
+                  Seq(probe.stderr, probe.stdout).filter(_.nonEmpty).mkString("\n")
+                )
+              )
+          finally Files.deleteIfExists(notesFile)
+      yield ver
+
+    result match
+      case Right(ver) =>
+        log.info(s"Published GitHub Release ${ver.tag}.")
+        state
+      case Left(err) =>
+        log.error(err.message)
+        state.fail
+
+  private def runReleaseStatus(state: State, args: Seq[String]): State =
+    val extracted = Project.extract(state)
+    val baseDir = extracted.get(ThisBuild / baseDirectory)
+    val log = state.log
+
+    val resolvedTarget: Either[ReleaseError, Option[ReleaseVersion]] =
+      args.toList match
+        case Nil =>
+          readBaseVersion(baseDir).flatMap { sv =>
+            if sv.isScaffold then Right(None)
+            else ReleaseVersion.fromSemVer(sv).map(Some(_))
+          }
+        case single :: Nil =>
+          ReleaseVersion.parse(single).map(Some(_))
+        case _ =>
+          Left(ReleaseError.PreconditionFailed("Usage: releaseStatus [X.Y.Z]"))
+
+    resolvedTarget match
+      case Left(err) =>
+        log.error(err.message)
+        state.fail
+      case Right(None) =>
+        log.info("0.0.0 is the unpublished scaffold; no release is expected.")
+        state
+      case Right(Some(ver)) =>
+        val ghResult = execOrFail(
+          Seq("gh", "release", "view", ver.tag, "--json", "url,isDraft,targetCommitish"),
+          baseDir
+        )
+        ghResult match
+          case Left(err) =>
+            log.error(err.message)
+            state.fail
+          case Right(releaseJson) =>
+            if releaseJson.contains("\"isDraft\":true") || releaseJson.contains("\"isDraft\": true")
+            then
+              log.error(s"${ver.tag} is still a draft GitHub release: $releaseJson")
+              return state.fail
+
+            log.info(s"GitHub release ${ver.tag}: $releaseJson")
+            val client = HttpClient
+              .newBuilder()
+              .connectTimeout(Duration.ofSeconds(15))
+              .followRedirects(HttpClient.Redirect.NORMAL)
+              .build()
+            val groupPath = OrganizationGroupId.replace('.', '/')
+            val missing = PublishedArtifacts.flatMap { art =>
+              val pomUrl =
+                s"$MavenCentralBaseUrl/$groupPath/${art.artifactId}/${ver.formatted}/${art.artifactId}-${ver.formatted}.pom"
+              val req = HttpRequest
+                .newBuilder(URI.create(pomUrl))
+                .timeout(Duration.ofSeconds(15))
+                .method("HEAD", HttpRequest.BodyPublishers.noBody())
+                .build()
+              try
+                val resp = client.send(req, HttpResponse.BodyHandlers.discarding())
+                if resp.statusCode() == 200 then
+                  log.info(s"ok: $OrganizationGroupId:${art.artifactId}:${ver.formatted}")
+                  None
+                else Some(s"${art.artifactId} (HTTP ${resp.statusCode()} at $pomUrl)")
+              catch
+                case ex: Exception =>
+                  Some(s"${art.artifactId} (${ex.getMessage} at $pomUrl)")
+            }
+            if missing.nonEmpty then
+              missing.foreach(m => log.error(s"Missing from Maven Central: $m"))
+              state.fail
+            else
+              log.info(
+                s"All ${PublishedArtifacts.size} artifacts for ${ver.formatted} are live on Maven Central."
+              )
+              state
+
+  /** Deterministic pure self-tests covering version parsing, changelog/docs validation, POM
+    * structure, and staging verification.
+    */
   private def runReleaseSelfTest(state: State): State =
     val log = state.log
     def check(condition: Boolean, description: String): Either[String, Unit] =
@@ -707,9 +1147,33 @@ object ReleasePlugin extends AutoPlugin:
       ""
     )
 
+    val sampleChangelog =
+      """# Changelog
+        |
+        |<!-- git-cliff: end of header -->
+        |
+        |## [0.5.0] - 2026-12-12
+        |
+        |First Maven Central release matching MoonBit v0.5.0 parity.
+        |
+        |### Features
+        |- Add EventStore adapters.
+        |
+        |## [0.4.0] - 2026-12-01
+        |
+        |<!-- Highlights: replace this comment -->
+        |""".stripMargin
+
+    val sampleGettingStarted =
+      """```sbt
+        |val eventingVersion = "0.1.0-SNAPSHOT"
+        |```""".stripMargin
+
+    val rel050 = ReleaseVersion.parse("0.5.0").toOption.getOrElse(sys.error("invalid test version"))
+    val rewrittenGuide = rewriteGettingStartedVersion(sampleGettingStarted, rel050)
+
     val tmpRoot = Files.createTempDirectory("eventing-release-selftest")
     try
-      // Build a complete synthetic 25-artifact staging directory for version 0.5.0
       val ver = SemVer.parse("0.5.0").toOption.getOrElse(sys.error("invalid test version"))
       val groupDir = tmpRoot.resolve("io/github/moonrockz")
       PublishedArtifacts.foreach { art =>
@@ -720,9 +1184,9 @@ object ReleasePlugin extends AutoPlugin:
             if name.endsWith(".pom") then validPom.replace("eventing-core_3", art.artifactId)
             else s"synthetic-$name"
           if name.endsWith("-javadoc.jar") then
-            val zos = new java.util.zip.ZipOutputStream(Files.newOutputStream(verDir.resolve(name)))
+            val zos = new ZipOutputStream(Files.newOutputStream(verDir.resolve(name)))
             try
-              zos.putNextEntry(new java.util.zip.ZipEntry("index.html"))
+              zos.putNextEntry(new ZipEntry("index.html"))
               zos.write("<html></html>".getBytes(StandardCharsets.UTF_8))
               zos.closeEntry()
             finally zos.close()
@@ -746,7 +1210,6 @@ object ReleasePlugin extends AutoPlugin:
         verifySignature = (_, _) => Right(())
       )
 
-      // Leak a private module and confirm rejection
       val leakedDir = groupDir.resolve("eventing-postgres-it_3/0.5.0")
       Files.createDirectories(leakedDir)
       val leakResult = verifyStagingTree(
@@ -758,7 +1221,6 @@ object ReleasePlugin extends AutoPlugin:
       )
       deleteRecursively(groupDir.resolve("eventing-postgres-it_3"))
 
-      // Delete one .asc signature and confirm rejection
       val removedAsc = groupDir.resolve("eventing-core_3/0.5.0/eventing-core_3-0.5.0.pom.asc")
       Files.delete(removedAsc)
       val missingAscResult = verifyStagingTree(
@@ -768,6 +1230,10 @@ object ReleasePlugin extends AutoPlugin:
         verifyGpg = false,
         verifySignature = (_, _) => Right(())
       )
+
+      val guide050 = rewrittenGuide.toOption.getOrElse("")
+      val versionSbt050 = formatVersionSbt(rel050)
+      val versionSbt000 = """ThisBuild / version := "0.0.0"""" + "\n"
 
       val checks = List(
         check(
@@ -784,9 +1250,81 @@ object ReleasePlugin extends AutoPlugin:
         check(SemVer.parse("01.2.3").isLeft, "SemVer rejects leading zero"),
         check(SemVer.parse("0.5.0-SNAPSHOT").isLeft, "SemVer rejects SNAPSHOT"),
         check(
-          parseVersionSbt("""ThisBuild / version := "0.0.0"""" + "\n", "version.sbt")
-            .exists(_.formatted == "0.0.0"),
+          parseVersionSbt(versionSbt000, "version.sbt").exists(_.formatted == "0.0.0"),
           "parseVersionSbt parses canonical version.sbt"
+        ),
+        check(
+          extractChangelogSection(sampleChangelog, "0.5.0")
+            .exists(b => hasFinishedHighlights(b) && b.contains("First Maven Central release")),
+          "extractChangelogSection extracts 0.5.0 body with finished highlights"
+        ),
+        check(
+          extractChangelogSection(sampleChangelog, "0.4.0").exists(b => !hasFinishedHighlights(b)),
+          "hasFinishedHighlights rejects <!-- Highlights: placeholder"
+        ),
+        check(
+          extractChangelogSection(sampleChangelog, "0.5.01").isEmpty,
+          "extractChangelogSection does not prefix-match 0.5.01"
+        ),
+        check(
+          rewrittenGuide.exists(g => extractGettingStartedVersion(g).contains("0.5.0")),
+          "rewriteGettingStartedVersion updates 0.1.0-SNAPSHOT to 0.5.0"
+        ),
+        check(
+          validateReleaseState(
+            versionSbt050,
+            "version.sbt",
+            sampleChangelog,
+            guide050,
+            Some("0.5.0")
+          ).isRight,
+          "validateReleaseState accepts complete 0.5.0 release"
+        ),
+        check(
+          validateReleaseState(
+            versionSbt000,
+            "version.sbt",
+            sampleChangelog,
+            guide050,
+            None
+          ).isLeft,
+          "validateReleaseState rejects 0.0.0 scaffold"
+        ),
+        check(
+          validateReleaseState(
+            versionSbt050,
+            "version.sbt",
+            sampleChangelog,
+            guide050,
+            Some("0.6.0")
+          ).isLeft,
+          "validateReleaseState rejects mismatched requested version"
+        ),
+        check(
+          validateReleaseState(
+            versionSbt050,
+            "version.sbt",
+            sampleChangelog,
+            sampleGettingStarted,
+            Some("0.5.0")
+          ).isLeft,
+          "validateReleaseState rejects getting-started.md version drift"
+        ),
+        check(
+          validateReleaseState(
+            """ThisBuild / version := "0.4.0"""" + "\n",
+            "version.sbt",
+            sampleChangelog,
+            """val eventingVersion = "0.4.0"""",
+            Some("0.4.0")
+          ).isLeft,
+          "validateReleaseState rejects unfinished highlights"
+        ),
+        check(
+          renderReleaseNotes(rel050, "Summary.").contains(
+            s""""$OrganizationGroupId" %% "eventing-core" % "0.5.0""""
+          ),
+          "renderReleaseNotes renders io.github.moonrockz coordinates"
         ),
         check(
           verifyPomXml("eventing-core_3", "0.5.0", validPom).isRight,

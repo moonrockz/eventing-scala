@@ -83,6 +83,10 @@ mise run openspec:validate
 mise run validate:contracts      # verify contracts/ VERSION, MANIFEST.sha256, and strict JSON
 mise run build:docs              # build unified Scaladoc 3 site + 9-module API reference into target/docs-site/
 mise run check:docs              # build and verify Scaladoc 3 site, compiled snippets, and internal links
+mise run release:version         # print next suggested version from git-cliff
+mise run release:prepare -- X.Y.Z # prepare release/vX.Y.Z locally (version.sbt, getting-started.md, CHANGELOG.md)
+mise run release:validate        # validate version.sbt, finished changelog highlights, and getting-started.md
+mise run release:status          # verify GitHub Release and all 25 Maven Central POMs
 mise tasks                       # the full list
 ```
 

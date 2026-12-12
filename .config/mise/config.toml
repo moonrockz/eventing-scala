@@ -107,9 +107,13 @@ openspec init --scope project --tools agents,claude,codex,cursor --profile core 
 description = "Validate contracts/ VERSION, MANIFEST.sha256 digests/order, and strict JSON syntax"
 run = 'sbt "validateContracts"'
 
+[tasks."validate:release"]
+description = "Run deterministic pure self-tests for Maven Central staging and release validation"
+run = 'sbt "releaseSelfTest"'
+
 [tasks.validate]
-description = "Validate the OpenSpec schema, specs, changes, and shared cross-runtime contracts"
-depends = ["openspec:validate", "validate:contracts"]
+description = "Validate the OpenSpec schema, specs, changes, shared cross-runtime contracts, and release tooling"
+depends = ["openspec:validate", "validate:contracts", "validate:release"]
 
 [tasks.build]
 description = "Compile every module for the JVM, Scala.js and Scala Native, with the test sources"
@@ -146,6 +150,34 @@ run = 'sbt "buildDocsSite"'
 [tasks."check:docs"]
 description = "Build and verify the unified Scaladoc 3 documentation site, snippets, and all internal links"
 run = 'sbt "checkDocsSite"'
+
+[tasks."release:version"]
+description = "Print the next suggested semantic version from git-cliff"
+run = 'sbt "releaseVersion"'
+
+[tasks."release:prepare"]
+description = "Prepare release/vX.Y.Z locally (updates version.sbt, getting-started.md, and CHANGELOG.md)"
+run = 'sbt "releasePrepare"'
+
+[tasks."release:validate"]
+description = "Validate version.sbt, CHANGELOG.md highlights, and getting-started.md for release"
+run = 'sbt "releaseValidate"'
+
+[tasks."release:stage-verify"]
+description = "Verify all 25 Maven Central staged artifacts, POMs, JMH exclusions, and GPG signatures"
+run = 'sbt "releaseStageVerify"'
+
+[tasks."release:notes"]
+description = "Render GitHub Release notes for version X.Y.Z from CHANGELOG.md"
+run = 'sbt "releaseNotes"'
+
+[tasks."release:github"]
+description = "Create or publish GitHub Release vX.Y.Z at the validated HEAD commit"
+run = 'sbt "releaseGithub"'
+
+[tasks."release:status"]
+description = "Check GitHub Release vX.Y.Z and Maven Central availability for all 25 artifacts"
+run = 'sbt "releaseStatus"'
 
 [tasks."test:docker"]
 description = "Run real-PostgreSQL conformance, integration, and acceptance suites against ephemeral Docker PostgreSQL (or EVENTING_PG_URL)"

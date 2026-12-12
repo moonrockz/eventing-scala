@@ -30,6 +30,7 @@ this repository does not follow the upstream map, and the reason.
 | Situation and verification ledger | Event-sourced record of reviews, findings, evidence and loops (opt-in trial) | `mission-control-tools factory`, see the [ledger guide](https://github.com/moonrockz/mission-control/blob/main/docs/guides/factory-ledger.md) |
 | Git hooks | Run the checks before a commit and before a push | `lefthook.yml` |
 | CI | Runs the checks for a pull request and for `main`. `ci-ok` is the gate for a merge | `.github/workflows/ci.yml` |
+| Releases | Prepares, validates, signs, and publishes all 25 artifacts to Maven Central and GitHub Releases (manual dispatch, `dry_run=true` default, never `0.0.0`) | `.github/workflows/release.yml`, `project/ReleasePlugin.scala`, `cliff.toml`, [.agents/skills/release-manager/SKILL.md](.agents/skills/release-manager/SKILL.md) |
 
 ## Stages of a change
 
