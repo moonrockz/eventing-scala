@@ -42,6 +42,8 @@ runs:
         rm -rf "$gnupg_dir"
         mkdir -p "$gnupg_dir"
         chmod 700 "$gnupg_dir"
+        # Export GNUPGHOME immediately so cleanup-gpg removes partial keyrings if any later step fails.
+        echo "GNUPGHOME=$gnupg_dir" >> "$GITHUB_ENV"
 
         key_file=""
         batch_file=""
@@ -126,5 +128,3 @@ runs:
           echo "Unsupported setup-gpg mode '$GPG_MODE' (expected 'ephemeral' or 'import')" >&2
           exit 1
         fi
-
-        echo "GNUPGHOME=$gnupg_dir" >> "$GITHUB_ENV"

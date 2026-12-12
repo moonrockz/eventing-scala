@@ -11,7 +11,8 @@ runs:
         if command -v sbt >/dev/null 2>&1; then
           sbt shutdown >/dev/null 2>&1 || true
         fi
-        if [ -n "${GNUPGHOME:-}" ] && [ -d "$GNUPGHOME" ]; then
-          GNUPGHOME="$GNUPGHOME" gpgconf --kill gpg-agent >/dev/null 2>&1 || true
-          rm -rf "$GNUPGHOME"
+        gnupg_dir="${GNUPGHOME:-${RUNNER_TEMP:-}/eventing-gnupg}"
+        if [ -n "$gnupg_dir" ] && [ -d "$gnupg_dir" ]; then
+          GNUPGHOME="$gnupg_dir" gpgconf --kill gpg-agent >/dev/null 2>&1 || true
+          rm -rf "$gnupg_dir"
         fi

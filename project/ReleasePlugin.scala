@@ -4,12 +4,14 @@ import java.net.http.{HttpClient, HttpRequest, HttpResponse}
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path}
 import java.time.Duration
+import java.util.Comparator
 import java.util.zip.{ZipEntry, ZipFile, ZipOutputStream}
 import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.{Element, Node, NodeList}
 import sbt.*
 import sbt.Keys.*
 import scala.annotation.tailrec
+import scala.jdk.CollectionConverters.*
 import scala.sys.process.{Process, ProcessLogger}
 
 /** Pure Scala sbt plugin for Maven Central staging verification and release lifecycle automation
@@ -90,6 +92,7 @@ object ReleasePlugin extends AutoPlugin:
 
   enum ReleaseError:
     case InvalidVersion(input: String, reason: String)
+    case InvalidArgument(argument: String, reason: String)
     case ScaffoldVersionForbidden(version: String)
     case VersionMismatch(expected: String, actual: String)
     case MissingFile(path: String)
@@ -105,6 +108,8 @@ object ReleasePlugin extends AutoPlugin:
     def message: String = error match
       case ReleaseError.InvalidVersion(input, reason) =>
         s"Invalid version '$input': $reason"
+      case ReleaseError.InvalidArgument(argument, reason) =>
+        s"Invalid argument '$argument': $reason"
       case ReleaseError.ScaffoldVersionForbidden(version) =>
         s"Version $version is the unpublished scaffold and cannot be released"
       case ReleaseError.VersionMismatch(expected, actual) =>
@@ -127,7 +132,7 @@ object ReleasePlugin extends AutoPlugin:
         s"Command '$command' failed with exit code $exitCode: $output"
 
   final case class StageVerifyOptions(
-      expectedVersion: Option[String],
+      expectedVersion: Option[SemVer],
       verifyGpg: Boolean,
       allowScaffold: Boolean
   )
@@ -258,35 +263,40 @@ object ReleasePlugin extends AutoPlugin:
        |```
        |""".stripMargin
 
-  def parseStageVerifyArgs(args: Seq[String]): Either[String, StageVerifyOptions] =
+  def parseStageVerifyArgs(args: Seq[String]): Either[ReleaseError, StageVerifyOptions] =
     @tailrec
     def loop(
         remaining: List[String],
-        version: Option[String],
+        version: Option[SemVer],
         verifyGpg: Boolean,
         allowScaffold: Boolean
-    ): Either[String, StageVerifyOptions] =
+    ): Either[ReleaseError, StageVerifyOptions] =
       remaining match
         case Nil =>
           Right(StageVerifyOptions(version, verifyGpg, allowScaffold))
         case arg :: rest if arg.startsWith("--version=") =>
-          val value = arg.stripPrefix("--version=").trim
-          if value.isEmpty then loop(rest, None, verifyGpg, allowScaffold)
-          else loop(rest, Some(value), verifyGpg, allowScaffold)
+          val rawValue = arg.stripPrefix("--version=").trim
+          SemVer.parse(rawValue) match
+            case Right(parsed) => loop(rest, Some(parsed), verifyGpg, allowScaffold)
+            case Left(err)     => Left(err)
         case arg :: rest if arg.startsWith("--verify-gpg=") =>
           arg.stripPrefix("--verify-gpg=").trim.toLowerCase match
             case "true"  => loop(rest, version, verifyGpg = true, allowScaffold)
             case "false" => loop(rest, version, verifyGpg = false, allowScaffold)
-            case other   => Left(s"Invalid --verify-gpg value '$other': expected true or false")
+            case other   =>
+              Left(ReleaseError.InvalidArgument(arg, s"expected true or false, got '$other'"))
         case arg :: rest if arg.startsWith("--allow-scaffold=") =>
           arg.stripPrefix("--allow-scaffold=").trim.toLowerCase match
             case "true"  => loop(rest, version, verifyGpg, allowScaffold = true)
             case "false" => loop(rest, version, verifyGpg, allowScaffold = false)
             case other   =>
-              Left(s"Invalid --allow-scaffold value '$other': expected true or false")
+              Left(ReleaseError.InvalidArgument(arg, s"expected true or false, got '$other'"))
         case other :: _ =>
           Left(
-            s"Unknown releaseStageVerify argument '$other'. Expected [--version=X.Y.Z] [--verify-gpg=true|false] [--allow-scaffold=true|false]"
+            ReleaseError.InvalidArgument(
+              other,
+              "expected [--version=X.Y.Z] [--verify-gpg=true|false] [--allow-scaffold=true|false]"
+            )
           )
 
     loop(args.toList, version = None, verifyGpg = false, allowScaffold = false)
@@ -345,106 +355,142 @@ object ReleasePlugin extends AutoPlugin:
     parseXmlSecure(xmlText, coord) match
       case Left(err)      => Left(List(err))
       case Right(project) =>
-        val errors = List.newBuilder[ReleaseError]
-        def requireEq(tag: String, expected: String): Unit =
+        def checkEq(tag: String, expected: String): List[ReleaseError] =
           firstChildText(project, tag) match
-            case Some(actual) if actual == expected => ()
+            case Some(actual) if actual == expected => Nil
             case Some(actual)                       =>
-              errors += ReleaseError.StagingViolation(
-                coord,
-                s"POM <$tag> was '$actual', expected '$expected'"
+              List(
+                ReleaseError.StagingViolation(
+                  coord,
+                  s"POM <$tag> was '$actual', expected '$expected'"
+                )
               )
             case None =>
-              errors += ReleaseError.StagingViolation(coord, s"POM missing required <$tag>")
+              List(ReleaseError.StagingViolation(coord, s"POM missing required <$tag>"))
 
-        def requireNonEmpty(tag: String): Unit =
-          if firstChildText(project, tag).isEmpty then
-            errors += ReleaseError.StagingViolation(coord, s"POM missing required <$tag>")
+        def checkNonEmpty(tag: String): List[ReleaseError] =
+          if firstChildText(project, tag).isDefined then Nil
+          else List(ReleaseError.StagingViolation(coord, s"POM missing required <$tag>"))
 
-        requireEq("groupId", OrganizationGroupId)
-        requireEq("artifactId", expectedArtifactId)
-        requireEq("version", expectedVersion)
-        requireNonEmpty("name")
-        requireNonEmpty("description")
-        requireEq("url", RepoUrl)
-
-        childElements(project, "organization").headOption match
-          case None =>
-            errors += ReleaseError.StagingViolation(coord, "POM missing <organization>")
-          case Some(org) =>
-            firstChildText(org, "name") match
-              case Some(name) if name == OrganizationDisplayName => ()
-              case other                                         =>
-                errors += ReleaseError.StagingViolation(
-                  coord,
-                  s"POM <organization>/<name> was '$other', expected '$OrganizationDisplayName'"
-                )
+        val orgErrors: List[ReleaseError] =
+          childElements(project, "organization").headOption match
+            case None =>
+              List(ReleaseError.StagingViolation(coord, "POM missing <organization>"))
+            case Some(org) =>
+              firstChildText(org, "name") match
+                case Some(name) if name == OrganizationDisplayName => Nil
+                case other                                         =>
+                  List(
+                    ReleaseError.StagingViolation(
+                      coord,
+                      s"POM <organization>/<name> was '$other', expected '$OrganizationDisplayName'"
+                    )
+                  )
 
         val licenses =
           childElements(project, "licenses").flatMap(el => childElements(el, "license"))
-        if licenses.isEmpty then
-          errors += ReleaseError.StagingViolation(coord, "POM missing <licenses>/<license>")
-        else
-          val hasApache = licenses.exists { lic =>
-            firstChildText(lic, "name").exists(_.contains("Apache")) &&
-            firstChildText(lic, "url").isDefined
-          }
-          if !hasApache then
-            errors += ReleaseError.StagingViolation(
-              coord,
-              "POM <licenses> missing Apache license with <url>"
-            )
-
-        childElements(project, "scm").headOption match
-          case None =>
-            errors += ReleaseError.StagingViolation(coord, "POM missing <scm>")
-          case Some(scm) =>
-            if firstChildText(scm, "url").isEmpty || firstChildText(scm, "connection").isEmpty then
-              errors += ReleaseError.StagingViolation(
-                coord,
-                "POM <scm> must contain both <url> and <connection>"
+        val licenseErrors: List[ReleaseError] =
+          if licenses.isEmpty then
+            List(ReleaseError.StagingViolation(coord, "POM missing <licenses>/<license>"))
+          else
+            val hasApache = licenses.exists { lic =>
+              firstChildText(lic, "name").exists(_.contains("Apache")) &&
+              firstChildText(lic, "url").isDefined
+            }
+            if hasApache then Nil
+            else
+              List(
+                ReleaseError.StagingViolation(
+                  coord,
+                  "POM <licenses> missing Apache license with <url>"
+                )
               )
+
+        val scmErrors: List[ReleaseError] =
+          childElements(project, "scm").headOption match
+            case None =>
+              List(ReleaseError.StagingViolation(coord, "POM missing <scm>"))
+            case Some(scm) =>
+              if firstChildText(scm, "url").isDefined && firstChildText(scm, "connection").isDefined
+              then Nil
+              else
+                List(
+                  ReleaseError.StagingViolation(
+                    coord,
+                    "POM <scm> must contain both <url> and <connection>"
+                  )
+                )
 
         val developers =
           childElements(project, "developers").flatMap(el => childElements(el, "developer"))
-        val hasValidDev = developers.exists { dev =>
-          firstChildText(dev, "id").isDefined && firstChildText(dev, "name").isDefined
-        }
-        if !hasValidDev then
-          errors += ReleaseError.StagingViolation(
-            coord,
-            "POM <developers> must contain at least one <developer> with <id> and <name>"
-          )
+        val developerErrors: List[ReleaseError] =
+          val hasValidDev = developers.exists { dev =>
+            firstChildText(dev, "id").isDefined && firstChildText(dev, "name").isDefined
+          }
+          if hasValidDev then Nil
+          else
+            List(
+              ReleaseError.StagingViolation(
+                coord,
+                "POM <developers> must contain at least one <developer> with <id> and <name>"
+              )
+            )
 
         val deps =
           childElements(project, "dependencies").flatMap(el => childElements(el, "dependency"))
-        deps.foreach { dep =>
+        val depErrors: List[ReleaseError] = deps.toList.flatMap { dep =>
           val depGroup = firstChildText(dep, "groupId").getOrElse("")
           val depArtifact = firstChildText(dep, "artifactId").getOrElse("")
           val depVersion = firstChildText(dep, "version").getOrElse("")
-          if depGroup == "org.openjdk.jmh" then
-            errors += ReleaseError.StagingViolation(
-              coord,
-              s"POM contains forbidden direct JMH dependency $depGroup:$depArtifact:$depVersion"
-            )
-          if depVersion.endsWith("-SNAPSHOT") then
-            errors += ReleaseError.StagingViolation(
-              coord,
-              s"POM contains forbidden SNAPSHOT dependency $depGroup:$depArtifact:$depVersion"
-            )
-          if depGroup == "io.getkyo" then
-            val exclusions =
-              childElements(dep, "exclusions").flatMap(el => childElements(el, "exclusion"))
-            val excludesJmh =
-              exclusions.exists(ex => firstChildText(ex, "groupId").contains("org.openjdk.jmh"))
-            if !excludesJmh then
-              errors += ReleaseError.StagingViolation(
-                coord,
-                s"POM Kyo dependency $depGroup:$depArtifact:$depVersion is missing <exclusion> for org.openjdk.jmh"
+          val directJmh =
+            if depGroup == "org.openjdk.jmh" then
+              List(
+                ReleaseError.StagingViolation(
+                  coord,
+                  s"POM contains forbidden direct JMH dependency $depGroup:$depArtifact:$depVersion"
+                )
               )
+            else Nil
+          val snapshotDep =
+            if depVersion.endsWith("-SNAPSHOT") then
+              List(
+                ReleaseError.StagingViolation(
+                  coord,
+                  s"POM contains forbidden SNAPSHOT dependency $depGroup:$depArtifact:$depVersion"
+                )
+              )
+            else Nil
+          val kyoExclusion =
+            if depGroup == "io.getkyo" then
+              val exclusions =
+                childElements(dep, "exclusions").flatMap(el => childElements(el, "exclusion"))
+              val excludesJmh =
+                exclusions.exists(ex => firstChildText(ex, "groupId").contains("org.openjdk.jmh"))
+              if excludesJmh then Nil
+              else
+                List(
+                  ReleaseError.StagingViolation(
+                    coord,
+                    s"POM Kyo dependency $depGroup:$depArtifact:$depVersion is missing <exclusion> for org.openjdk.jmh"
+                  )
+                )
+            else Nil
+          directJmh ++ snapshotDep ++ kyoExclusion
         }
 
-        val collected = errors.result()
+        val collected = List.concat(
+          checkEq("groupId", OrganizationGroupId),
+          checkEq("artifactId", expectedArtifactId),
+          checkEq("version", expectedVersion),
+          checkNonEmpty("name"),
+          checkNonEmpty("description"),
+          checkEq("url", RepoUrl),
+          orgErrors,
+          licenseErrors,
+          scmErrors,
+          developerErrors,
+          depErrors
+        )
         if collected.isEmpty then Right(()) else Left(collected)
 
   private def verifyJavadocJarNoSiteGuides(
@@ -502,152 +548,175 @@ object ReleasePlugin extends AutoPlugin:
         )
       )
     else
-      val errors = List.newBuilder[ReleaseError]
       val groupRelPath = OrganizationGroupId.replace('.', '/')
       val groupDir = new File(stagingDir, groupRelPath)
 
-      def checkOnlyGroupPath(current: File, segments: List[String]): Unit =
+      def checkOnlyGroupPath(current: File, segments: List[String]): List[ReleaseError] =
         segments match
-          case Nil          => ()
+          case Nil          => Nil
           case head :: tail =>
-            val children = listChildren(current)
-            val unexpected = children.filterNot(f => f.isDirectory && f.getName == head)
-            unexpected.foreach { extra =>
-              errors += ReleaseError.StagingViolation(
-                extra.getPath,
-                s"Unexpected staged entry outside group '$OrganizationGroupId'"
-              )
-            }
-            children.find(f => f.isDirectory && f.getName == head) match
+            val children = listChildren(current).toList
+            val unexpectedErrors = children
+              .filterNot(f => f.isDirectory && f.getName == head)
+              .map { extra =>
+                ReleaseError.StagingViolation(
+                  extra.getPath,
+                  s"Unexpected staged entry outside group '$OrganizationGroupId'"
+                )
+              }
+            val nextErrors = children.find(f => f.isDirectory && f.getName == head) match
               case Some(nextDir) => checkOnlyGroupPath(nextDir, tail)
               case None          =>
-                errors += ReleaseError.StagingViolation(
-                  new File(current, head).getPath,
-                  s"Missing staged group directory segment '$head'"
+                List(
+                  ReleaseError.StagingViolation(
+                    new File(current, head).getPath,
+                    s"Missing staged group directory segment '$head'"
+                  )
                 )
+            unexpectedErrors ++ nextErrors
 
-      checkOnlyGroupPath(stagingDir, OrganizationGroupId.split('.').toList)
+      val pathErrors = checkOnlyGroupPath(stagingDir, OrganizationGroupId.split('.').toList)
 
       if !groupDir.isDirectory then
-        errors += ReleaseError.StagingViolation(
-          groupDir.getPath,
-          s"Missing group directory for '$OrganizationGroupId'"
+        Left(
+          pathErrors :+ ReleaseError.StagingViolation(
+            groupDir.getPath,
+            s"Missing group directory for '$OrganizationGroupId'"
+          )
         )
-        Left(errors.result())
       else
-        val foundEntries = listChildren(groupDir)
-        foundEntries.filterNot(_.isDirectory).foreach { file =>
-          errors += ReleaseError.StagingViolation(
+        val foundEntries = listChildren(groupDir).toList
+        val strayGroupFiles = foundEntries.filterNot(_.isDirectory).map { file =>
+          ReleaseError.StagingViolation(
             file.getName,
             "Unexpected regular file directly under group directory"
           )
         }
         val foundArtifactIds = foundEntries.filter(_.isDirectory).map(_.getName).toSet
-        val missingArtifacts = (ExpectedArtifactIds -- foundArtifactIds).toSeq.sorted
-        val unexpectedArtifacts = (foundArtifactIds -- ExpectedArtifactIds).toSeq.sorted
-
-        missingArtifacts.foreach { id =>
-          errors += ReleaseError.StagingViolation(id, "Expected published artifact is missing")
+        val missingArtifactErrors = (ExpectedArtifactIds -- foundArtifactIds).toList.sorted.map {
+          id => ReleaseError.StagingViolation(id, "Expected published artifact is missing")
         }
-        unexpectedArtifacts.foreach { id =>
-          errors += ReleaseError.StagingViolation(
-            id,
-            "Unexpected or private artifact leaked into staging directory"
-          )
+        val unexpectedArtifactErrors = (foundArtifactIds -- ExpectedArtifactIds).toList.sorted.map {
+          id =>
+            ReleaseError.StagingViolation(
+              id,
+              "Unexpected or private artifact leaked into staging directory"
+            )
         }
 
         val verStr = expectedVersion.formatted
-        val perArtifactCounts = PublishedArtifacts.map { art =>
-          val artifactId = art.artifactId
-          val coord = s"$OrganizationGroupId:$artifactId:$verStr"
-          val artDir = new File(groupDir, artifactId)
-          if !artDir.isDirectory then (0, 0)
-          else
-            val versionEntries = listChildren(artDir)
-            val extraVersionEntries =
-              versionEntries.filterNot(f => f.isDirectory && f.getName == verStr)
-            extraVersionEntries.foreach { extra =>
-              errors += ReleaseError.StagingViolation(
-                coord,
-                s"Unexpected stale version or entry '${extra.getName}' (expected only '$verStr')"
-              )
-            }
-            val verDir = new File(artDir, verStr)
-            if !verDir.isDirectory then
-              errors += ReleaseError.StagingViolation(coord, s"Missing version directory '$verStr'")
-              (0, 0)
+        val perArtifactResults: List[(List[ReleaseError], Int, Int)] =
+          PublishedArtifacts.toList.map { art =>
+            val artifactId = art.artifactId
+            val coord = s"$OrganizationGroupId:$artifactId:$verStr"
+            val artDir = new File(groupDir, artifactId)
+            if !artDir.isDirectory then (Nil, 0, 0)
             else
-              val actualFiles = listChildren(verDir)
-              actualFiles.filter(_.isDirectory).foreach { sub =>
-                errors += ReleaseError.StagingViolation(
-                  coord,
-                  s"Unexpected subdirectory '${sub.getName}' inside version directory"
-                )
-              }
-              val regularFiles = actualFiles.filter(_.isFile)
-              val actualNames = regularFiles.map(_.getName).toSet
-              val expectedNames = expectedFilesForArtifact(artifactId, verStr)
-
-              (expectedNames -- actualNames).toSeq.sorted.foreach { missing =>
-                errors += ReleaseError.StagingViolation(coord, s"Missing required file '$missing'")
-              }
-              (actualNames -- expectedNames).toSeq.sorted.foreach { extra =>
-                errors += ReleaseError.StagingViolation(coord, s"Unexpected extra file '$extra'")
-              }
-              regularFiles.filter(f => expectedNames.contains(f.getName)).foreach { f =>
-                if f.length() <= 0L then
-                  errors += ReleaseError.StagingViolation(
+              val versionEntries = listChildren(artDir).toList
+              val extraVersionErrors = versionEntries
+                .filterNot(f => f.isDirectory && f.getName == verStr)
+                .map { extra =>
+                  ReleaseError.StagingViolation(
                     coord,
-                    s"Required file '${f.getName}' is empty"
+                    s"Unexpected stale version or entry '${extra.getName}' (expected only '$verStr')"
                   )
-              }
-
-              val pomFile = new File(verDir, s"$artifactId-$verStr.pom")
-              if pomFile.isFile then
-                val pomXml =
-                  new String(Files.readAllBytes(pomFile.toPath), StandardCharsets.UTF_8)
-                verifyPomXml(artifactId, verStr, pomXml) match
-                  case Right(())  => ()
-                  case Left(errs) => errs.foreach(errors += _)
-
-              val javadocJar = new File(verDir, s"$artifactId-$verStr-javadoc.jar")
-              if javadocJar.isFile && javadocJar.length() > 0L then
-                verifyJavadocJarNoSiteGuides(coord, javadocJar) match
-                  case Right(()) => ()
-                  case Left(err) => errors += err
-
-              val verifiedSigs =
-                if !verifyGpg then 0
-                else
-                  val payloads = Seq(
-                    s"$artifactId-$verStr.jar",
-                    s"$artifactId-$verStr-sources.jar",
-                    s"$artifactId-$verStr-javadoc.jar",
-                    s"$artifactId-$verStr.pom"
+                }
+              val verDir = new File(artDir, verStr)
+              if !verDir.isDirectory then
+                val missingVer =
+                  ReleaseError.StagingViolation(coord, s"Missing version directory '$verStr'")
+                (extraVersionErrors :+ missingVer, 0, 0)
+              else
+                val actualFiles = listChildren(verDir).toList
+                val subdirErrors = actualFiles.filter(_.isDirectory).map { sub =>
+                  ReleaseError.StagingViolation(
+                    coord,
+                    s"Unexpected subdirectory '${sub.getName}' inside version directory"
                   )
-                  payloads.count { name =>
-                    val payload = new File(verDir, name)
-                    val sig = new File(verDir, s"$name.asc")
-                    if payload.isFile && sig.isFile then
-                      verifySignature(sig, payload) match
-                        case Right(()) => true
-                        case Left(msg) =>
-                          errors += ReleaseError.StagingViolation(
-                            coord,
-                            s"GPG verification failed for '${sig.getName}': $msg"
-                          )
-                          false
-                    else false
+                }
+                val regularFiles = actualFiles.filter(_.isFile)
+                val actualNames = regularFiles.map(_.getName).toSet
+                val expectedNames = expectedFilesForArtifact(artifactId, verStr)
+
+                val missingFileErrors = (expectedNames -- actualNames).toList.sorted.map { m =>
+                  ReleaseError.StagingViolation(coord, s"Missing required file '$m'")
+                }
+                val extraFileErrors = (actualNames -- expectedNames).toList.sorted.map { e =>
+                  ReleaseError.StagingViolation(coord, s"Unexpected extra file '$e'")
+                }
+                val emptyFileErrors = regularFiles
+                  .filter(f => expectedNames.contains(f.getName) && f.length() <= 0L)
+                  .map { f =>
+                    ReleaseError.StagingViolation(coord, s"Required file '${f.getName}' is empty")
                   }
 
-              (actualNames.intersect(expectedNames).size, verifiedSigs)
-        }
+                val pomFile = new File(verDir, s"$artifactId-$verStr.pom")
+                val pomErrors: List[ReleaseError] =
+                  if pomFile.isFile then
+                    val pomXml =
+                      new String(Files.readAllBytes(pomFile.toPath), StandardCharsets.UTF_8)
+                    verifyPomXml(artifactId, verStr, pomXml).swap.getOrElse(Nil)
+                  else Nil
 
-        val collected = errors.result()
+                val javadocJar = new File(verDir, s"$artifactId-$verStr-javadoc.jar")
+                val javadocErrors: List[ReleaseError] =
+                  if javadocJar.isFile && javadocJar.length() > 0L then
+                    verifyJavadocJarNoSiteGuides(coord, javadocJar).swap.toOption.toList
+                  else Nil
+
+                val (sigErrors, verifiedSigs) =
+                  if !verifyGpg then (Nil, 0)
+                  else
+                    val payloads = List(
+                      s"$artifactId-$verStr.jar",
+                      s"$artifactId-$verStr-sources.jar",
+                      s"$artifactId-$verStr-javadoc.jar",
+                      s"$artifactId-$verStr.pom"
+                    )
+                    val sigResults = payloads.map { name =>
+                      val payload = new File(verDir, name)
+                      val sig = new File(verDir, s"$name.asc")
+                      if payload.isFile && sig.isFile then
+                        verifySignature(sig, payload) match
+                          case Right(()) => (Nil, 1)
+                          case Left(msg) =>
+                            (
+                              List(
+                                ReleaseError.StagingViolation(
+                                  coord,
+                                  s"GPG verification failed for '${sig.getName}': $msg"
+                                )
+                              ),
+                              0
+                            )
+                      else (Nil, 0)
+                    }
+                    (sigResults.flatMap(_._1), sigResults.map(_._2).sum)
+
+                val allArtErrors = List.concat(
+                  extraVersionErrors,
+                  subdirErrors,
+                  missingFileErrors,
+                  extraFileErrors,
+                  emptyFileErrors,
+                  pomErrors,
+                  javadocErrors,
+                  sigErrors
+                )
+                (allArtErrors, actualNames.intersect(expectedNames).size, verifiedSigs)
+          }
+
+        val collected = List.concat(
+          pathErrors,
+          strayGroupFiles,
+          missingArtifactErrors,
+          unexpectedArtifactErrors,
+          perArtifactResults.flatMap(_._1)
+        )
         if collected.nonEmpty then Left(collected)
         else
-          val totalFiles = perArtifactCounts.map(_._1).sum
-          val totalSigs = perArtifactCounts.map(_._2).sum
+          val totalFiles = perArtifactResults.map(_._2).sum
+          val totalSigs = perArtifactResults.map(_._3).sum
           Right(StageReport(expectedVersion, PublishedArtifacts.size, totalFiles, totalSigs))
 
   // --- Imperative shell helpers ---
@@ -683,13 +752,9 @@ object ReleasePlugin extends AutoPlugin:
 
   private def deleteRecursively(path: Path): Unit =
     if Files.exists(path) then
-      if Files.isDirectory(path) then
-        val stream = Files.list(path)
-        try
-          val children = stream.iterator()
-          while children.hasNext do deleteRecursively(children.next())
-        finally stream.close()
-      Files.deleteIfExists(path)
+      val stream = Files.walk(path)
+      try stream.sorted(Comparator.reverseOrder()).iterator().asScala.foreach(Files.deleteIfExists)
+      finally stream.close()
 
   private def readTextFile(file: File): Either[ReleaseError, String] =
     if !file.isFile then Left(ReleaseError.MissingFile(file.getPath))
@@ -736,30 +801,22 @@ object ReleasePlugin extends AutoPlugin:
     val baseDir = extracted.get(ThisBuild / baseDirectory)
     val log = state.log
 
-    val parsedOptions = parseStageVerifyArgs(args) match
-      case Right(opts) => opts
-      case Left(err)   =>
-        log.error(err)
-        return state.fail
+    val result: Either[List[ReleaseError], StageReport] =
+      for
+        opts <- parseStageVerifyArgs(args).left.map(List(_))
+        expectedVer <- opts.expectedVersion match
+          case Some(sv) => Right(sv)
+          case None     => readBaseVersion(baseDir).left.map(List(_))
+        report <- verifyStagingTree(
+          stagingDir = new File(baseDir, "target/sona-staging"),
+          expectedVersion = expectedVer,
+          allowScaffold = opts.allowScaffold,
+          verifyGpg = opts.verifyGpg,
+          verifySignature = verifyGpgFile
+        )
+      yield report
 
-    val expectedVerEither = parsedOptions.expectedVersion match
-      case Some(raw) => SemVer.parse(raw)
-      case None      => readBaseVersion(baseDir)
-
-    val expectedVer = expectedVerEither match
-      case Right(sv) => sv
-      case Left(err) =>
-        log.error(err.message)
-        return state.fail
-
-    val stagingDir = new File(baseDir, "target/sona-staging")
-    verifyStagingTree(
-      stagingDir = stagingDir,
-      expectedVersion = expectedVer,
-      allowScaffold = parsedOptions.allowScaffold,
-      verifyGpg = parsedOptions.verifyGpg,
-      verifySignature = verifyGpgFile
-    ) match
+    result match
       case Right(report) =>
         log.info(
           s"Verified Maven Central staging for ${report.version.formatted}: " +
@@ -940,10 +997,8 @@ object ReleasePlugin extends AutoPlugin:
           val notesFile = Files.createTempFile("eventing-scala-release-notes-", ".md")
           try
             Files.writeString(notesFile, notesText, StandardCharsets.UTF_8)
-            val probe = exec(
-              Seq("gh", "api", s"repos/$RepoSlug/releases/tags/${ver.tag}", "--jq", ".draft"),
-              baseDir
-            )
+            val probe = exec(Seq("gh", "release", "view", ver.tag, "--json", "isDraft"), baseDir)
+            val probeOutput = Seq(probe.stderr, probe.stdout).filter(_.nonEmpty).mkString("\n")
             if probe.exitCode == 0 then
               execOrFail(
                 Seq(
@@ -957,7 +1012,7 @@ object ReleasePlugin extends AutoPlugin:
                 ),
                 baseDir
               ).map(_ => ())
-            else if probe.stderr.contains("404") || probe.stdout.contains("404") then
+            else if probeOutput.toLowerCase.contains("release not found") then
               execOrFail(
                 Seq(
                   "gh",
@@ -976,9 +1031,9 @@ object ReleasePlugin extends AutoPlugin:
             else
               Left(
                 ReleaseError.ExternalCommandFailed(
-                  s"gh api repos/$RepoSlug/releases/tags/${ver.tag}",
+                  s"gh release view ${ver.tag} --json isDraft",
                   probe.exitCode,
-                  Seq(probe.stderr, probe.stdout).filter(_.nonEmpty).mkString("\n")
+                  probeOutput
                 )
               )
           finally Files.deleteIfExists(notesFile)
@@ -1009,64 +1064,79 @@ object ReleasePlugin extends AutoPlugin:
         case _ =>
           Left(ReleaseError.PreconditionFailed("Usage: releaseStatus [X.Y.Z]"))
 
-    resolvedTarget match
-      case Left(err) =>
-        log.error(err.message)
-        state.fail
-      case Right(None) =>
-        log.info("0.0.0 is the unpublished scaffold; no release is expected.")
-        state
-      case Right(Some(ver)) =>
-        val ghResult = execOrFail(
-          Seq("gh", "release", "view", ver.tag, "--json", "url,isDraft,targetCommitish"),
-          baseDir
-        )
-        ghResult match
-          case Left(err) =>
-            log.error(err.message)
-            state.fail
-          case Right(releaseJson) =>
-            if releaseJson.contains("\"isDraft\":true") || releaseJson.contains("\"isDraft\": true")
-            then
-              log.error(s"${ver.tag} is still a draft GitHub release: $releaseJson")
-              return state.fail
-
-            log.info(s"GitHub release ${ver.tag}: $releaseJson")
-            val client = HttpClient
-              .newBuilder()
-              .connectTimeout(Duration.ofSeconds(15))
-              .followRedirects(HttpClient.Redirect.NORMAL)
-              .build()
-            val groupPath = OrganizationGroupId.replace('.', '/')
-            val missing = PublishedArtifacts.flatMap { art =>
-              val pomUrl =
-                s"$MavenCentralBaseUrl/$groupPath/${art.artifactId}/${ver.formatted}/${art.artifactId}-${ver.formatted}.pom"
-              val req = HttpRequest
-                .newBuilder(URI.create(pomUrl))
-                .timeout(Duration.ofSeconds(15))
-                .method("HEAD", HttpRequest.BodyPublishers.noBody())
+    val statusResult: Either[List[ReleaseError], String] =
+      resolvedTarget.left.map(List(_)).flatMap {
+        case None =>
+          Right("0.0.0 is the unpublished scaffold; no release is expected.")
+        case Some(ver) =>
+          for
+            releaseJson <- execOrFail(
+              Seq("gh", "release", "view", ver.tag, "--json", "url,isDraft,targetCommitish"),
+              baseDir
+            ).left.map(List(_))
+            _ <-
+              if releaseJson
+                  .contains("\"isDraft\":true") || releaseJson.contains("\"isDraft\": true")
+              then
+                Left(
+                  List(
+                    ReleaseError.PreconditionFailed(
+                      s"${ver.tag} is still a draft GitHub release: $releaseJson"
+                    )
+                  )
+                )
+              else Right(())
+            _ = log.info(s"GitHub release ${ver.tag}: $releaseJson")
+            missing <-
+              val client = HttpClient
+                .newBuilder()
+                .connectTimeout(Duration.ofSeconds(15))
+                .followRedirects(HttpClient.Redirect.NORMAL)
                 .build()
               try
-                val resp = client.send(req, HttpResponse.BodyHandlers.discarding())
-                if resp.statusCode() == 200 then
-                  log.info(s"ok: $OrganizationGroupId:${art.artifactId}:${ver.formatted}")
-                  None
-                else Some(s"${art.artifactId} (HTTP ${resp.statusCode()} at $pomUrl)")
-              catch
-                case ex: Exception =>
-                  Some(s"${art.artifactId} (${ex.getMessage} at $pomUrl)")
-            }
-            if missing.nonEmpty then
-              missing.foreach(m => log.error(s"Missing from Maven Central: $m"))
-              state.fail
-            else
-              log.info(
-                s"All ${PublishedArtifacts.size} artifacts for ${ver.formatted} are live on Maven Central."
-              )
-              state
+                val groupPath = OrganizationGroupId.replace('.', '/')
+                val failures = PublishedArtifacts.toList.flatMap { art =>
+                  val pomUrl =
+                    s"$MavenCentralBaseUrl/$groupPath/${art.artifactId}/${ver.formatted}/${art.artifactId}-${ver.formatted}.pom"
+                  val req = HttpRequest
+                    .newBuilder(URI.create(pomUrl))
+                    .timeout(Duration.ofSeconds(15))
+                    .method("HEAD", HttpRequest.BodyPublishers.noBody())
+                    .build()
+                  try
+                    val resp = client.send(req, HttpResponse.BodyHandlers.discarding())
+                    if resp.statusCode() == 200 then
+                      log.info(s"ok: $OrganizationGroupId:${art.artifactId}:${ver.formatted}")
+                      None
+                    else
+                      Some(
+                        ReleaseError.PreconditionFailed(
+                          s"Missing from Maven Central: ${art.artifactId} (HTTP ${resp.statusCode()} at $pomUrl)"
+                        )
+                      )
+                  catch
+                    case ex: Exception =>
+                      Some(
+                        ReleaseError.PreconditionFailed(
+                          s"Missing from Maven Central: ${art.artifactId} (${ex.getMessage} at $pomUrl)"
+                        )
+                      )
+                }
+                if failures.isEmpty then Right(()) else Left(failures)
+              finally client.close()
+          yield s"All ${PublishedArtifacts.size} artifacts for ${ver.formatted} are live on Maven Central."
+      }
 
-  /** Deterministic pure self-tests covering version parsing, changelog/docs validation, POM
-    * structure, and staging verification.
+    statusResult match
+      case Right(summary) =>
+        log.info(summary)
+        state
+      case Left(errors) =>
+        errors.foreach(e => log.error(e.message))
+        state.fail
+
+  /** Deterministic pure self-tests covering version parsing, argument parsing, changelog/docs
+    * validation, POM structure, XXE rejection, and staging verification.
     */
   private def runReleaseSelfTest(state: State): State =
     val log = state.log
@@ -1147,6 +1217,11 @@ object ReleasePlugin extends AutoPlugin:
       ""
     )
 
+    val xxeDoctypePom =
+      """<?xml version='1.0' encoding='UTF-8'?>
+        |<!DOCTYPE project [ <!ENTITY xxe SYSTEM "file:///etc/passwd"> ]>
+        |<project><groupId>&xxe;</groupId></project>""".stripMargin
+
     val sampleChangelog =
       """# Changelog
         |
@@ -1172,16 +1247,17 @@ object ReleasePlugin extends AutoPlugin:
     val rel050 = ReleaseVersion.parse("0.5.0").toOption.getOrElse(sys.error("invalid test version"))
     val rewrittenGuide = rewriteGettingStartedVersion(sampleGettingStarted, rel050)
 
-    val tmpRoot = Files.createTempDirectory("eventing-release-selftest")
-    try
-      val ver = SemVer.parse("0.5.0").toOption.getOrElse(sys.error("invalid test version"))
-      val groupDir = tmpRoot.resolve("io/github/moonrockz")
+    def writeSyntheticStagingTree(rootDir: Path, versionStr: String): Unit =
+      val groupDir = rootDir.resolve("io/github/moonrockz")
       PublishedArtifacts.foreach { art =>
-        val verDir = groupDir.resolve(art.artifactId).resolve("0.5.0")
+        val verDir = groupDir.resolve(art.artifactId).resolve(versionStr)
         Files.createDirectories(verDir)
-        expectedFilesForArtifact(art.artifactId, "0.5.0").foreach { name =>
+        expectedFilesForArtifact(art.artifactId, versionStr).foreach { name =>
           val content =
-            if name.endsWith(".pom") then validPom.replace("eventing-core_3", art.artifactId)
+            if name.endsWith(".pom") then
+              validPom
+                .replace("eventing-core_3", art.artifactId)
+                .replace("<version>0.5.0</version>", s"<version>$versionStr</version>")
             else s"synthetic-$name"
           if name.endsWith("-javadoc.jar") then
             val zos = new ZipOutputStream(Files.newOutputStream(verDir.resolve(name)))
@@ -1194,27 +1270,44 @@ object ReleasePlugin extends AutoPlugin:
         }
       }
 
+    val tmpRoot = Files.createTempDirectory("eventing-release-selftest")
+    val tmpScaffoldRoot = Files.createTempDirectory("eventing-release-selftest-scaffold")
+    try
+      val ver050 = SemVer.parse("0.5.0").toOption.getOrElse(sys.error("invalid test version"))
+      val ver000 = SemVer.parse("0.0.0").toOption.getOrElse(sys.error("invalid test version"))
+      writeSyntheticStagingTree(tmpRoot, "0.5.0")
+      writeSyntheticStagingTree(tmpScaffoldRoot, "0.0.0")
+
       val passTree = verifyStagingTree(
         stagingDir = tmpRoot.toFile,
-        expectedVersion = ver,
+        expectedVersion = ver050,
         allowScaffold = false,
         verifyGpg = true,
         verifySignature = (_, _) => Right(())
       )
 
+      val scaffoldAllowedTree = verifyStagingTree(
+        stagingDir = tmpScaffoldRoot.toFile,
+        expectedVersion = ver000,
+        allowScaffold = true,
+        verifyGpg = true,
+        verifySignature = (_, _) => Right(())
+      )
+
       val scaffoldRejected = verifyStagingTree(
-        stagingDir = tmpRoot.toFile,
-        expectedVersion = SemVer.parse("0.0.0").toOption.getOrElse(sys.error("invalid")),
+        stagingDir = tmpScaffoldRoot.toFile,
+        expectedVersion = ver000,
         allowScaffold = false,
         verifyGpg = false,
         verifySignature = (_, _) => Right(())
       )
 
+      val groupDir = tmpRoot.resolve("io/github/moonrockz")
       val leakedDir = groupDir.resolve("eventing-postgres-it_3/0.5.0")
       Files.createDirectories(leakedDir)
       val leakResult = verifyStagingTree(
         stagingDir = tmpRoot.toFile,
-        expectedVersion = ver,
+        expectedVersion = ver050,
         allowScaffold = false,
         verifyGpg = false,
         verifySignature = (_, _) => Right(())
@@ -1225,7 +1318,7 @@ object ReleasePlugin extends AutoPlugin:
       Files.delete(removedAsc)
       val missingAscResult = verifyStagingTree(
         stagingDir = tmpRoot.toFile,
-        expectedVersion = ver,
+        expectedVersion = ver050,
         allowScaffold = false,
         verifyGpg = false,
         verifySignature = (_, _) => Right(())
@@ -1249,6 +1342,25 @@ object ReleasePlugin extends AutoPlugin:
         check(SemVer.parse("v0.5.0").isLeft, "SemVer rejects v prefix"),
         check(SemVer.parse("01.2.3").isLeft, "SemVer rejects leading zero"),
         check(SemVer.parse("0.5.0-SNAPSHOT").isLeft, "SemVer rejects SNAPSHOT"),
+        check(
+          parseStageVerifyArgs(
+            Seq("--version=0.5.0", "--verify-gpg=true", "--allow-scaffold=false")
+          )
+            .exists(o => o.expectedVersion.contains(ver050) && o.verifyGpg && !o.allowScaffold),
+          "parseStageVerifyArgs parses valid typed flags"
+        ),
+        check(
+          parseStageVerifyArgs(Seq("--version=")).isLeft,
+          "parseStageVerifyArgs rejects empty --version= instead of falling back"
+        ),
+        check(
+          parseStageVerifyArgs(Seq("--verify-gpg=maybe")).isLeft,
+          "parseStageVerifyArgs rejects invalid --verify-gpg value"
+        ),
+        check(
+          parseStageVerifyArgs(Seq("--unknown=1")).isLeft,
+          "parseStageVerifyArgs rejects unknown flag"
+        ),
         check(
           parseVersionSbt(versionSbt000, "version.sbt").exists(_.formatted == "0.0.0"),
           "parseVersionSbt parses canonical version.sbt"
@@ -1343,10 +1455,21 @@ object ReleasePlugin extends AutoPlugin:
           "POM missing <scm> fails"
         ),
         check(
+          verifyPomXml("eventing-core_3", "0.5.0", xxeDoctypePom).isLeft,
+          "POM with XXE DOCTYPE declaration fails"
+        ),
+        check(
           passTree.exists(r =>
             r.artifactCount == 25 && r.verifiedFileCount == 400 && r.verifiedSignatureCount == 100
           ),
           s"complete synthetic staging tree passes (got $passTree)"
+        ),
+        check(
+          scaffoldAllowedTree.exists(r =>
+            r.version.isScaffold && r.artifactCount == 25 && r.verifiedFileCount == 400 &&
+              r.verifiedSignatureCount == 100
+          ),
+          s"staging verify accepts 0.0.0 with --allow-scaffold=true (got $scaffoldAllowedTree)"
         ),
         check(
           scaffoldRejected.isLeft,
@@ -1363,4 +1486,6 @@ object ReleasePlugin extends AutoPlugin:
       else
         log.info(s"releaseSelfTest passed (${checks.size}/${checks.size} assertions).")
         state
-    finally deleteRecursively(tmpRoot)
+    finally
+      deleteRecursively(tmpRoot)
+      deleteRecursively(tmpScaffoldRoot)
