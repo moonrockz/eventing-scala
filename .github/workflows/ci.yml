@@ -47,12 +47,34 @@ jobs:
       # The Ubuntu runner has clang, which Scala Native needs to link.
       - run: mise run test:${{ matrix.target }}
 
+  test-docker:
+    name: Test Docker (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [jvm, js, native]
+    env:
+      EVENTING_REQUIRE_DOCKER: 'true'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify clang and OpenSSL headers on Native
+        if: matrix.target == 'native'
+        run: |
+          clang --version
+          pkg-config --exists openssl || (sudo apt-get update && sudo apt-get install -y libssl-dev)
+      - run: mise run test:docker:${{ matrix.target }}
+
   ci-ok:
     name: ci-ok
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: always()
-    needs: [lint, test]
+    needs: [lint, test, test-docker]
     steps:
       - name: Require every job to succeed
         env:
