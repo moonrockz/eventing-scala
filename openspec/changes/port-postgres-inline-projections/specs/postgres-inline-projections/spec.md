@@ -27,6 +27,10 @@ When any registered inline projection aborts with an `EventStoreError`, panics, 
 - **WHEN** inline projection `A` updates a table and inline projection `B` aborts with an `EventStoreError` during `append`
 - **THEN** PostgreSQL rolls back the transaction, the stream version remains unchanged, `A`'s write is not persisted, no `NOTIFY` event is emitted, and the caller receives the typed error
 
+#### Scenario: Caught inline hook failure inside withTransaction rolls back append and notification cleanly
+- **WHEN** a caller catches a failed inline projection error from `appendInTx` inside `withTransaction` and then commits an unrelated SQL write on the outer `PgTx`
+- **THEN** the `appendInTx` savepoint rolls back and releases cleanly, the unrelated outer write commits, and neither the failed append, earlier hook writes, nor any `pg_notify` persist
+
 ### Requirement: No duplicate inline execution on idempotent retry or empty batch
 When `append` resolves as an idempotent retry of already-committed `EventId` values, encounters a conflict/duplicate/archived/codec failure, or receives an empty `ProposedEvent` batch, the store SHALL NOT invoke registered inline projections and SHALL NOT emit notifications.
 
@@ -35,7 +39,7 @@ When `append` resolves as an idempotent retry of already-committed `EventId` val
 - **THEN** the retry returns the original `AppendResult` without invoking the inline projection a second time and without emitting a duplicate notification
 
 ### Requirement: Typed PostgreSQL transaction handle for atomic projection writes
-The store SHALL expose a typed `PgTx` transaction handle for inline projections and `withTransaction` catch-up handlers that supports PostgreSQL `$1`/`$2` parameterized SQL and `PgQuery`/`PgSql`/`RawSql` execution with JSONB operators (`?`, `?|`, `?&`), atomic `CheckpointStore` updates inside one PostgreSQL transaction, savepoint recovery on `appendInTx` conflicts without `SQLSTATE 25P02`, and deterministic invalidation of escaped handles.
+The store SHALL expose a typed `PgTx` transaction handle backed by an owned connection lease for inline projections and `withTransaction` handlers supporting guarded PostgreSQL `$1`/`$2` SQL with JSONB operators (`?`, `?|`, `?&`), atomic `CheckpointStore` updates, full savepoint recovery on `appendInTx` without `SQLSTATE 25P02`, whole-transaction rollback-only on `40001`/`40P01`, and connection-wide admission with escaped-handle invalidation.
 
 #### Scenario: Durable catch-up handler commits read model and checkpoint atomically
 - **WHEN** a catch-up projection handler executes read-model SQL and updates `event_progression` through the same `PgTx` inside `withTransaction`
@@ -43,8 +47,8 @@ The store SHALL expose a typed `PgTx` transaction handle for inline projections 
 
 #### Scenario: Inline projection executes mixed positional parameters and JSONB operators
 - **WHEN** an inline projection runs `UPDATE account_balances SET balance = $1 WHERE metadata ? $2` through `PgTx`
-- **THEN** PostgreSQL binds `$1` and `$2` as parameters and evaluates `?` as the JSONB key-existence operator without placeholder corruption
+- **THEN** `PgSqlGuard` accepts the statement, PostgreSQL binds `$1` and `$2` as parameters, and evaluates `?` as the JSONB key-existence operator without placeholder corruption
 
 #### Scenario: Concurrent first-append race with inline projections avoids aborted-transaction errors
 - **WHEN** two concurrent callers append to an absent stream while inline projections are registered or inside `withTransaction`
-- **THEN** unique-violation recovery rolls back or restores its savepoint before post-conflict inspection or `ExpectedVersion.Any` retry so callers receive clean `AppendResult` or `EventStoreError.ConcurrencyConflict` without `SQLSTATE 25P02` errors and without preserving aborted writes
+- **THEN** unique-violation recovery rolls back or restores and releases its savepoint before post-conflict inspection or `ExpectedVersion.Any` retry so callers receive clean `AppendResult` or `EventStoreError.ConcurrencyConflict` without `SQLSTATE 25P02` errors and without preserving aborted writes
