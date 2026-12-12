@@ -109,7 +109,11 @@ lazy val root = (project in file("."))
     sqlite.native,
     postgres.jvm,
     postgres.js,
-    postgres.native
+    postgres.native,
+    indexeddbCore.jvm,
+    indexeddbCore.js,
+    indexeddbCore.native,
+    indexeddb
   )
   .settings(
     name := "eventing-scala",
@@ -413,4 +417,49 @@ lazy val postgresIt = crossProject(JVMPlatform, JSPlatform, NativePlatform)
     nativeConfig ~= (_.withLinkingOptions(
       _.++(nativeOpenSslLinkingOptions())
     ))
+  )
+
+// Pure three-target IndexedDB core: validated config/schema types, lossless 8-byte Int64 keys,
+// strict RFC 8259 record wire DTOs, synchronous IdbTxStep protocol, deterministic InMemoryIdbBackend,
+// and IndexedDbEngine (JVM, Scala.js, Scala Native).
+lazy val indexeddbCore = crossProject(JVMPlatform, JSPlatform, NativePlatform)
+  .crossType(CrossType.Pure)
+  .in(file("modules/indexeddb-core"))
+  .dependsOn(core, testkit % Test, conformance % Test)
+  .settings(
+    name := "eventing-indexeddb-core",
+    scalacOptions ++= commonScalacOptions,
+    libraryDependencies ++= Seq(
+      kyo("kyo-schema-json")
+    ),
+    kyoDependencyCheckSettings
+  )
+  .jvmSettings(kyoTestJvmSettings)
+  .jsSettings(kyoTestJsSettings)
+  .nativeSettings(kyoTestNativeSettings)
+
+// Scala.js browser IndexedDB EventStore, CheckpointStore, SnapshotStore, inline projections,
+// and BroadcastChannel notifier (Scala.js only per CODING_STANDARDS.md section 4).
+lazy val indexeddb = (project in file("modules/indexeddb"))
+  .enablePlugins(ScalaJSPlugin)
+  .dependsOn(indexeddbCore.js, testkit.js % Test, conformance.js % Test)
+  .settings(
+    name := "eventing-indexeddb",
+    scalacOptions ++= commonScalacOptions,
+    kyoDependencyCheckSettings,
+    kyoTestJsSettings,
+    Test / jsEnv := Def.uncached {
+      val nodeModulesDir = (ThisBuild / baseDirectory).value / "node_modules"
+      val existingNodePath = sys.env.get("NODE_PATH").filter(_.nonEmpty)
+      val mergedNodePath = existingNodePath match {
+        case Some(existing) =>
+          s"${nodeModulesDir.getAbsolutePath}${java.io.File.pathSeparator}$existing"
+        case None => nodeModulesDir.getAbsolutePath
+      }
+      new NodeJSEnv(
+        NodeJSEnv
+          .Config()
+          .withEnv(Map("NODE_PATH" -> mergedNodePath))
+      )
+    }
   )

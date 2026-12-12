@@ -158,8 +158,9 @@ own Scala.js-only module).
     `tx.onabort` / `tx.onerror`.
   - `IdbTxStep.SampleClock` executes `EventClock.now: Timestamp < Sync` inside Kyo `Sync` in
     `InMemoryIdbBackend` (zero `AllowUnsafe`) and at the single private `BrowserIdbBackend` JS
-    callback boundary restoring `Locals.save` (preserving caller's scoped `Clock.let(...)` for
-    `EventClock.fromKyoClock`, documented per `CODING_STANDARDS.md` §2 lines 85–87).
+    callback boundary restoring the captured `Clock.get` via `Clock.let(scopedClock)` (preserving
+    caller's scoped `Clock.let(...)` for `EventClock.fromKyoClock`, documented per
+    `CODING_STANDARDS.md` §2 lines 85–87).
   - Close and interruption lifecycle: explicit or external close preserves the first
     `IndexedDbCloseReason`, rejects subsequent transactions with `EventStoreError.StorageError`,
     and treats fiber interruption after `IDBTransaction` submission as an unknown-outcome boundary
