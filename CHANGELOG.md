@@ -5,3 +5,58 @@ Versions follow [Semantic Versioning](https://semver.org); while the version
 is 0.x, a minor release can contain breaking changes.
 
 <!-- git-cliff: end of header -->
+
+
+## [0.5.0] - 2026-12-12
+
+This is the first release of Eventing for Scala on Maven Central. It brings the Event Sourcing
+primitives of [moonrockz/eventing](https://github.com/moonrockz/eventing) to Scala 3, with
+[Kyo](https://github.com/getkyo/kyo) for effects.
+
+- **Pure core:** `eventing-core` has `Decider`, `View` and `Reactor`, event codecs and upcasters, and
+  the contracts for event, checkpoint and snapshot stores.
+- **Storage:** choose in-memory, JSONL files, SQLite, PostgreSQL or browser IndexedDB. SQLite,
+  PostgreSQL and IndexedDB can update inline projections in the same transaction as the events. The
+  SQLite and PostgreSQL adapters do not use JDBC.
+- **Tests:** `eventing-testkit` has Given-When-Then specifications for deciders, and
+  `eventing-conformance` checks that your own store follows the store contracts.
+- **Platforms:** every module runs on the JVM, Scala.js and Scala Native, except
+  `eventing-indexeddb`, which is for browsers (Scala.js only).
+- **Documentation:** start with the
+  [guides and API reference](https://moonrockz.github.io/eventing-scala/).
+
+The group ID is `io.github.moonrockz`. This release uses Scala 3.9.0 and Kyo 1.0.0-RC7, which is a
+release candidate. Until version 1.0.0, a minor release can contain breaking changes.
+
+### Features
+
+- *(core)* Port wave A pure core capabilities (event-primitives, decider-view-reactor, event-codec-upcasting) ([#5](https://github.com/moonrockz/eventing-scala/pull/5)) by @DamianReeves
+- *(wave-b)* Port event-store-contract, testing-kits, and in-memory-event-store ([#7](https://github.com/moonrockz/eventing-scala/pull/7)) by @DamianReeves
+- *(jsonl)* Port Wave C JSONL EventStore adapter (eventing-jsonl) ([#8](https://github.com/moonrockz/eventing-scala/pull/8)) by @DamianReeves
+- *(sqlite)* Port eventing-sqlite (Wave D.1) over kyo-sql-sqlite ([#9](https://github.com/moonrockz/eventing-scala/pull/9)) by @DamianReeves
+- *(postgres)* Port Wave D.2 eventing-postgres and real-PostgreSQL conformance testing ([#10](https://github.com/moonrockz/eventing-scala/pull/10)) by @DamianReeves
+- *(indexeddb)* Port eventing-indexeddb (Wave E) ([#12](https://github.com/moonrockz/eventing-scala/pull/12)) by @DamianReeves
+- *(contracts)* Sync and verify shared cross-runtime contracts v0.1.0 ([#13](https://github.com/moonrockz/eventing-scala/pull/13)) by @DamianReeves
+- *(docs)* Add unified Scaladoc 3 documentation site and verified Scala 3 examples ([#14](https://github.com/moonrockz/eventing-scala/pull/14)) by @DamianReeves
+- *(release)* Add Maven Central publishing and release pipeline ([#15](https://github.com/moonrockz/eventing-scala/pull/15)) by @DamianReeves
+
+### Refactoring
+
+- *(core)* Use kyo-schema Structure.Value for Payload.Json and record Kyo policy ([#6](https://github.com/moonrockz/eventing-scala/pull/6)) by @DamianReeves
+
+### Documentation
+
+- State functional Scala, DMMF, ADT and Scala simplicity rules for the port ([#2](https://github.com/moonrockz/eventing-scala/pull/2)) by @DamianReeves
+- *(openspec)* Propose the wave A port changes (pure core) ([#4](https://github.com/moonrockz/eventing-scala/pull/4)) by @DamianReeves
+
+### Build and CI
+
+- Exclude JMH that Kyo RC7 kyo-kernel declares at compile scope ([#3](https://github.com/moonrockz/eventing-scala/pull/3)) by @DamianReeves
+
+### Maintenance
+
+- Initial Scala 3.9 and sbt 2.x repository setup by @DamianReeves
+- Set up the Mission Control software factory ([#1](https://github.com/moonrockz/eventing-scala/pull/1)) by @DamianReeves
+- Record remaining Owner decisions and add reliable sbt TestCountPlugin ([#11](https://github.com/moonrockz/eventing-scala/pull/11)) by @DamianReeves
+
+
