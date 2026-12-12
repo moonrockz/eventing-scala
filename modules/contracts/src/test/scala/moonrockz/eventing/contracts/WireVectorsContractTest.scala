@@ -676,8 +676,23 @@ class WireVectorsContractTest extends Test:
         case SqliteValue.Blob(_)    => wireTag("blob", obj("blobIndex" -> intVal(0)))
       }
       assert(jsonEquals(encodeSqliteVal(SqliteValue.Null), field(sqlVals, "null", "sqlVals")))
-      assert(jsonEquals(wireTag("bool", boolVal(true)), field(sqlVals, "bool", "sqlVals")))
-      assert(jsonEquals(wireTag("int", intVal(42)), field(sqlVals, "int", "sqlVals")))
+      // Recorded Scala/MoonBit difference: MoonBit SQLite shares generic `DbValue` variants
+      // (`bool`, `int`, `time`, `numeric`, `uuid`, `json`, `array`), whereas `eventing-scala`
+      // models SQLite's exact 5 native storage classes (`Null`, `Integer`, `Real`, `Text`, `Blob`)
+      // with `SqliteValue.fromBool` / `SqliteValue.fromInt` normalization.
+      val boolInput = asBool(
+        field(asObj(field(sqlVals, "bool", "sqlVals"), "bool"), "bool", "bool"),
+        "sqlite.values.bool"
+      )
+      assert(SqliteValue.fromBool(boolInput) == SqliteValue.Integer(1L))
+      assert(jsonEquals(wireTag("bool", boolVal(boolInput)), field(sqlVals, "bool", "sqlVals")))
+
+      val intInput = asInt(
+        field(asObj(field(sqlVals, "int", "sqlVals"), "int"), "int", "int"),
+        "sqlite.values.int"
+      )
+      assert(SqliteValue.fromInt(intInput) == SqliteValue.Integer(42L))
+      assert(jsonEquals(wireTag("int", intVal(intInput)), field(sqlVals, "int", "sqlVals")))
       assert(
         jsonEquals(
           encodeSqliteVal(SqliteValue.Integer(9007199254740993L)),
@@ -737,10 +752,65 @@ class WireVectorsContractTest extends Test:
           field(sqlVals, "blob", "sqlVals")
         )
       )
-      assert(
-        sqlVals.contains("time") && sqlVals.contains("numeric") && sqlVals.contains("uuid") &&
-          sqlVals.contains("json") && sqlVals.contains("array")
+      // Exercise remaining MoonBit generic `DbValue` vectors (`time`, `numeric`, `uuid`, `json`,
+      // `array`) via their normalized Scala SQLite storage-class representations (`Text`, `Blob`,
+      // and element-wise `SqliteValue` items since SQLite has no native array storage class).
+      val timeText = SqliteValue.Text(
+        asStr(field(asObj(field(sqlVals, "time", "sqlVals"), "time"), "time", "time"), "time")
       )
+      assert(timeText == SqliteValue.Text("2026-12-09T00:00:00Z"))
+      val timeStr = timeText match
+        case SqliteValue.Text(s) => s
+        case other => throw new AssertionError(s"Expected SqliteValue.Text, got $other")
+      assert(jsonEquals(wireTag("time", str(timeStr)), field(sqlVals, "time", "sqlVals")))
+
+      val numericText = SqliteValue.Text(
+        asStr(
+          field(asObj(field(sqlVals, "numeric", "sqlVals"), "numeric"), "numeric", "numeric"),
+          "numeric"
+        )
+      )
+      assert(numericText == SqliteValue.Text("123.45"))
+      val numericStr = numericText match
+        case SqliteValue.Text(s) => s
+        case other => throw new AssertionError(s"Expected SqliteValue.Text, got $other")
+      assert(jsonEquals(wireTag("numeric", str(numericStr)), field(sqlVals, "numeric", "sqlVals")))
+
+      val uuidBlobIdx = asInt(
+        field(
+          asObj(field(asObj(field(sqlVals, "uuid", "sqlVals"), "uuid"), "uuid", "uuid"), "uuid"),
+          "blobIndex",
+          "uuid"
+        ),
+        "uuid.blobIndex"
+      )
+      assert(uuidBlobIdx == 0)
+      assert(
+        jsonEquals(
+          wireTag("uuid", obj("blobIndex" -> intVal(uuidBlobIdx))),
+          field(sqlVals, "uuid", "sqlVals")
+        )
+      )
+
+      val jsonText = SqliteValue.Text(
+        asStr(field(asObj(field(sqlVals, "json", "sqlVals"), "json"), "json", "json"), "json")
+      )
+      val jsonStr = jsonText match
+        case SqliteValue.Text(s) => s
+        case other => throw new AssertionError(s"Expected SqliteValue.Text, got $other")
+      assert(jsonEquals(parseJson(jsonStr, "sqlite.values.json"), obj("k" -> intVal(1))))
+      assert(jsonEquals(wireTag("json", str(jsonStr)), field(sqlVals, "json", "sqlVals")))
+
+      val arrayElems = asSeq(
+        field(asObj(field(sqlVals, "array", "sqlVals"), "array"), "array", "array"),
+        "sqlite.values.array"
+      )
+      val expectedArrayWire = wireTag(
+        "array",
+        arr(encodeSqliteVal(SqliteValue.Text("a")), encodeSqliteVal(SqliteValue.Null))
+      )
+      assert(arrayElems.length == 2)
+      assert(jsonEquals(expectedArrayWire, field(sqlVals, "array", "sqlVals")))
 
       val sqlOpenErrs = asObj(field(sqlite, "openErrors", "sqlite"), "openErrors")
       val encodeSqliteOpenErr: SqliteOpenError => Structure.Value = {

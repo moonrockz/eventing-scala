@@ -360,7 +360,19 @@ class PostgresWireContractTest extends Test:
           field(params, "json", "params")
         )
       )
-      assert(params.contains("array"))
+      // Recorded Scala/MoonBit difference: `PgParam` omits a generic `Array` variant; validate
+      // the fixture's array elements directly via `PgParam.Text` and `PgParam.Int32`.
+      val paramArrayElems = asSeq(
+        field(asObj(field(params, "array", "params"), "array"), "array", "array"),
+        "params.array"
+      )
+      assert(paramArrayElems.length == 2)
+      assert(
+        jsonEquals(
+          wireTag("array", arr(encodePgParam(PgParam.Text("a")), encodePgParam(PgParam.Int32(7)))),
+          field(params, "array", "params")
+        )
+      )
 
       // Exact JSONB `?` -> `??` escaping agreement with MoonBit contract!
       val rawSqlText = asStr(field(pg, "rawSql", "pg"), "rawSql")
