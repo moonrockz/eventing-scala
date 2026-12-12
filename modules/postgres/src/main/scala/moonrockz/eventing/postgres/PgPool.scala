@@ -4,7 +4,6 @@ import kyo.Abort
 import kyo.Absent
 import kyo.Async
 import kyo.AtomicBoolean
-import kyo.AtomicRef
 import kyo.Chunk
 import kyo.Duration
 import kyo.Fiber
@@ -274,69 +273,69 @@ object PgPool:
       closeRequested <- Promise.init[Unit, Any]
       closedFlag <- AtomicBoolean.init(false)
       openedFlag <- AtomicBoolean.init(false)
-      ownerFiberRef <- AtomicRef.init[Option[Fiber[Unit, Any]]](None)
+      startGate <- Promise.init[Unit, Any]
       handedOff <- AtomicBoolean.init(false)
       opened <- Scope.run {
         for
-          _ <- Scope.ensure {
+          ownerFiber <- Scope.acquireRelease(
+            Fiber.initUnscoped {
+              val runOwner: Unit < Async =
+                startGate.get.andThen {
+                  Scope.run {
+                    for
+                      openRes <- Abort.run[SqlException](backend.open(url, sqlConfig))
+                      _ <- openRes match
+                        case Result.Panic(err) =>
+                          ready.completeDiscard(
+                            Result.succeed(
+                              Left(
+                                EventStoreError.StorageError(
+                                  s"PostgreSQL pool initialization failed: ${Option(err.getMessage).getOrElse(err.getClass.getName)}"
+                                )
+                              )
+                            )
+                          )
+                        case Result.Failure(sqlErr) =>
+                          ready.completeDiscard(Result.succeed(Left(mapSqlException(sqlErr))))
+                        case Result.Success(client) =>
+                          client match
+                            case pgClient: PostgresClient =>
+                              openedFlag
+                                .set(true)
+                                .andThen(ready.completeDiscard(Result.succeed(Right(pgClient))))
+                                .andThen(closeRequested.get)
+                            case other =>
+                              ready.completeDiscard(
+                                Result.succeed(
+                                  Left(
+                                    EventStoreError.StorageError(
+                                      s"Expected PostgresClient from PostgresBackendFactory, got ${other.getClass.getName}"
+                                    )
+                                  )
+                                )
+                              )
+                    yield ()
+                  }
+                }
+              runOwner
+            }
+          ) { fiber =>
             Async.uninterruptible {
-              handedOff.get.map { ok =>
-                if ok then ()
+              handedOff.get.flatMap { ok =>
+                if ok then ((): Unit < Async)
                 else
-                  ownerFiberRef.get.map {
-                    case None        => ()
-                    case Some(fiber) =>
-                      openedFlag.get.map { wasOpened =>
-                        if wasOpened then
-                          closeRequested.completeUnitDiscard.andThen(fiber.getResult.unit)
-                        else
-                          closeRequested.completeUnitDiscard
-                            .andThen(fiber.interrupt.unit)
-                            .andThen(fiber.getResult.unit)
-                      }
+                  openedFlag.get.flatMap { wasOpened =>
+                    if wasOpened then
+                      closeRequested.completeUnitDiscard.andThen(fiber.getResult.unit)
+                    else
+                      closeRequested.completeUnitDiscard
+                        .andThen(fiber.interrupt.unit)
+                        .andThen(fiber.getResult.unit)
                   }
               }
             }
           }
-          ownerFiber <- Fiber.initUnscoped {
-            val runOwner: Unit < Async = Scope.run {
-              for
-                openRes <- Abort.run[SqlException](backend.open(url, sqlConfig))
-                _ <- openRes match
-                  case Result.Panic(err) =>
-                    ready.completeDiscard(
-                      Result.succeed(
-                        Left(
-                          EventStoreError.StorageError(
-                            s"PostgreSQL pool initialization failed: ${Option(err.getMessage).getOrElse(err.getClass.getName)}"
-                          )
-                        )
-                      )
-                    )
-                  case Result.Failure(sqlErr) =>
-                    ready.completeDiscard(Result.succeed(Left(mapSqlException(sqlErr))))
-                  case Result.Success(client) =>
-                    client match
-                      case pgClient: PostgresClient =>
-                        openedFlag
-                          .set(true)
-                          .andThen(ready.completeDiscard(Result.succeed(Right(pgClient))))
-                          .andThen(closeRequested.get)
-                      case other =>
-                        ready.completeDiscard(
-                          Result.succeed(
-                            Left(
-                              EventStoreError.StorageError(
-                                s"Expected PostgresClient from PostgresBackendFactory, got ${other.getClass.getName}"
-                              )
-                            )
-                          )
-                        )
-              yield ()
-            }
-            runOwner
-          }
-          _ <- ownerFiberRef.set(Some(ownerFiber))
+          _ <- startGate.completeUnitDiscard
           res <- ready.get
           pgPool <- res match
             case Right(pgClient) =>
