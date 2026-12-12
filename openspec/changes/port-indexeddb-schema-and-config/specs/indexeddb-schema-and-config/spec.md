@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Validated IndexedDB configuration and schema domain types
-The system SHALL parse database names (`IndexedDbName`), projection object store names (`ObjectStoreName`), schema versions (`IndexedDbSchemaVersion`, `1L..=9_007_199_254_740_991L`), broadcast channel names (`BroadcastChannelName`), durability modes (`IdbDurability`), and `IndexedDbConfig` (with explicit `EventClock`) via smart constructors returning `Either[IndexedDbConfigError, A]`.
+The system SHALL parse database names (`IndexedDbName`), projection store names (`ObjectStoreName`), schema versions (`IndexedDbSchemaVersion`, `1L..=9_007_199_254_740_991L`), broadcast channel names (`BroadcastChannelName`), durability modes (`IdbDurability`), and `IndexedDbConfig` (with explicit `EventClock`) via smart constructors returning `Either[IndexedDbConfigError, A]`.
 
 #### Scenario: Smart constructors enforce bounds and reject reserved or duplicate store names
 - **WHEN** a caller parses `IndexedDbName.parse("")`, `ObjectStoreName.parse("eventing_events")`, `IndexedDbSchemaVersion.parse(0L)`, `IndexedDbSchemaVersion.parse(9_007_199_254_740_992L)`, or `IndexedDbConfig.parse(...)` registering `"account_balances"` twice
@@ -23,26 +23,26 @@ The system SHALL encode non-negative `Long` coordinates (`GlobalPosition` and `S
 - **THEN** decoding returns `Left(IndexedDbCodecError.InvalidKeyLength(...))` or `Left(IndexedDbCodecError.NegativeKeyBytes)` without throwing
 
 ### Requirement: Externally tagged record wire DTOs and full metadata fidelity
-The system SHALL encode persisted event, snapshot, and projection payloads using externally tagged wire variants (`{"json": ...}` and `{"binary": ...}`) and decimal-string `Long` fields, preserving `StreamVersion`, `GlobalPosition`, `SchemaVersion`, `Timestamp`, optional `StreamType`, `EventMetadata` (including `custom`), and exact binary bytes losslessly.
+The system SHALL validate persistable `Structure.Value` JSON via strict RFC 8259 rules and canonical round-trip (`IdbJsonCodec`), SHALL encode payloads as externally tagged wire variants (`{"json": ...}` and `{"binary": ...}`) with decimal-string `Long` fields, and SHALL preserve all coordinates, optional `StreamType`, `EventMetadata`, and standalone binary bytes losslessly.
 
-#### Scenario: Event and snapshot records round-trip JSON and Binary payloads with full metadata
-- **WHEN** a `StoredEvent[Payload]` or `Snapshot` carrying `Payload.Json` or `Payload.Binary` (with `0x00` and `0xFF` bytes) and `EventMetadata` (`correlationId`, `causationId`, `custom`) is encoded to an `IdbEventRecord` or `IdbSnapshotRecord` DTO and decoded back
-- **THEN** every field equals the original domain value without precision loss or mutation
+#### Scenario: Event and snapshot records round-trip canonical JSON and Binary payloads with full metadata
+- **WHEN** a `StoredEvent[Payload]` or `Snapshot` carrying canonical `Payload.Json` or `Payload.Binary` (with `0x00` and `0xFF` bytes) and `EventMetadata` (`correlationId`, `causationId`, `custom`) is encoded to an `IdbEventRecord` or `IdbSnapshotRecord` DTO and decoded back
+- **THEN** every field equals the canonical domain value without precision loss or buffer aliasing, and non-persistable `Structure.Value` variants (`Bytes`, `MapEntries`, `VariantCase`, `Instant`, `Duration`, `NaN`, `Infinity`, duplicate keys, lone surrogates) or non-RFC-8259 text (`01`, `+1`, `1.`) fail with typed `IndexedDbCodecError`
 
 ### Requirement: Schema bootstrap, upgrade-time format guard, and open-error taxonomy
-When opening an IndexedDB database on Scala.js (`BrowserIdbBackend.open`), the system SHALL verify `schema_format_version <= 1` inside `onupgradeneeded` before creating or modifying stores, SHALL reject foreign databases lacking internal eventing stores, SHALL verify all internal and declared projection stores exist on open, and SHALL report open faults with typed `IndexedDbOpenError` variants via `Abort[IndexedDbOpenError]`.
+When opening an IndexedDB database on Scala.js (`BrowserIdbBackend.open` / `scoped`), the system SHALL bootstrap internal stores only at `oldVersion == 0`, SHALL validate `schema_format_version == 1` and internal store/index structure on both upgrade and read-only paths before any DDL, SHALL abort late upgrades after `Blocked`, and SHALL report every fault through the 8 typed `IndexedDbOpenError` variants via `Abort[IndexedDbOpenError]`.
 
-#### Scenario: Opening a newer unsupported internal schema version aborts without modifying stores
-- **WHEN** a database records `schema_format_version = 2` and a caller opens it with a higher `IndexedDbSchemaVersion`
-- **THEN** the upgrade transaction aborts without creating or altering any store and opening fails with `IndexedDbOpenError.UnsupportedSchemaVersion(found = 2, maxSupported = 1)`
+#### Scenario: Opening a newer unsupported schema version or drifted schema aborts without modifying stores
+- **WHEN** a database records `schema_format_version = 2`, malformed metadata (`NaN`, `0`, `0.5`, string, missing), an empty pre-existing `oldVersion > 0` schema, a lookalike store lacking `eventing_meta`, or drifted keyPath/index definitions on `eventing_events`
+- **THEN** opening aborts without creating or modifying any store, leaves the existing database version and sentinel data intact, and fails with `UnsupportedSchemaVersion(found = 2, maxSupported = 1)`, `MissingEventingStores`, or `StorageError`
 
-#### Scenario: Open-time schema drift and browser lifecycle errors map to typed variants
-- **WHEN** opening fails due to missing `indexedDB`, a lower requested version (`VersionError`), a blocked upgrade (`onblocked`), an undeclared new projection store without a schema version bump, or a non-eventing database lacking eventing stores
-- **THEN** opening fails with `Unavailable`, `VersionTooLow`, `Blocked`, `MissingProjectionStore`, `MissingEventingStores`, `UpgradeAborted`, or `StorageError` respectively without leaking raw JS exceptions
+#### Scenario: All 8 open-error variants have distinct triggers and leave schemas unchanged
+- **WHEN** opening encounters (1) missing `indexedDB`, (2) `schema_format_version > 1`, (3) a requested version lower than existing (`VersionError`), (4) an active blocker (`onblocked`, including a late `onupgradeneeded`), (5) an aborted upgrade transaction, (6) an undeclared new projection store without a schema bump, (7) a pre-existing DB missing internal eventing stores, or (8) a storage/drift/malformed-metadata fault
+- **THEN** opening fails with (1) `Unavailable`, (2) `UnsupportedSchemaVersion`, (3) `VersionTooLow(requested, existing)` without recreating deleted databases, (4) `Blocked` while aborting any late upgrade and closing any late handle, (5) `UpgradeAborted`, (6) `MissingProjectionStore`, (7) `MissingEventingStores`, or (8) `StorageError`
 
 ### Requirement: Four-target core isolation, pure transaction program, and pluggable IdbBackend
-The `eventing-indexeddb-core` cross-target module (`modules/indexeddb-core`) SHALL implement the IndexedDB transaction wire protocol as a pure synchronous `IdbTxStep[A]` state machine interpreted by an open `IdbBackend` port and deterministic `InMemoryIdbBackend`, SHALL pass unit, property-law, and in-memory tests on JVM, Scala.js, and Scala Native, and SHALL keep `modules/core` (`eventing-core`) untouched with zero new dependencies.
+The `eventing-indexeddb-core` cross-target module (`modules/indexeddb-core`) SHALL implement a pure synchronous `IdbTxStep[A]` protocol (`Add`, `Put`, sequential `Batch`, validated `IdbKeyRange`, admitted `SampleClock`) interpreted identically by `BrowserIdbBackend` and serialized `InMemoryIdbBackend`, SHALL pass unit and law suites on JVM, Scala.js, and Scala Native, and SHALL keep `modules/core` untouched.
 
-#### Scenario: Pure core and in-memory backend pass on JVM, Scala.js, and Scala Native
-- **WHEN** `mise run test` runs on `jvm`, `js`, and `native`
-- **THEN** `indexeddbCoreJVM`, `indexeddbCoreJS`, and `indexeddbCoreNative` compile and pass all unit and property-law tests with zero warnings and non-zero `[test-counts]`
+#### Scenario: Pure core and interpreter parity pass across JVM, Scala.js, and Scala Native
+- **WHEN** unit, property-law, and transaction-parity suites run on `indexeddbCoreJVM`, `indexeddbCoreJS`, `indexeddbCoreNative`, and `indexeddb` (`fake-indexeddb`)
+- **THEN** both interpreters agree on UTF-16 `IdbTxKey` ordering, insert-only `Add` vs `Put` collisions (`DuplicateEventId` vs `StorageError`), sequential mixed cursor/write batches, empty binary keys, validated key ranges, rollback, and serialized read-after-write order with zero warnings and non-zero `[test-counts]`

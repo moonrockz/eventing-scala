@@ -7,8 +7,9 @@ brings durable browser IndexedDB Event Sourcing to `eventing-scala` (Owner decis
 Before implementing the IndexedDB `EventStore`, `CheckpointStore`, `SnapshotStore`, inline
 projections, or `BroadcastChannel` sync, the repository needs the pure cross-target IndexedDB core
 module (`modules/indexeddb-core`) and the Scala.js Web Platform open/guard contract: validated
-configuration and schema domain types, lossless 8-byte unsigned big-endian `Int64` keys, externally
-tagged wire record DTOs, open-time schema/format guards and typed error taxonomy, pure synchronous
+configuration and schema domain types, lossless 8-byte unsigned big-endian `Int64` keys, strict
+RFC 8259 persistable JSON and externally tagged wire record DTOs, fail-closed open-time schema and
+structural-drift guards covering all 8 typed `IndexedDbOpenError` variants, pure synchronous
 `IdbTxStep[A]` transaction programs, the pluggable `IdbBackend` port, and the deterministic
 `InMemoryIdbBackend`.
 
@@ -22,21 +23,27 @@ tagged wire record DTOs, open-time schema/format guards and typed error taxonomy
   `v0.5.0` (`1b9a565a`):
   1. Validated IndexedDB configuration and schema domain types (`IndexedDbName`, `ObjectStoreName`,
      `IndexedDbSchemaVersion`, `BroadcastChannelName`, `IdbDurability`, `ProjectionStoreSpec`,
-     `IndexedDbConfig`, `IndexedDbConfigError`, `IndexedDbCloseReason`, `IndexedDbOpenError`).
+     `IndexedDbConfig`, `IndexedDbConfigError`, `IndexedDbCloseReason`, all 8 `IndexedDbOpenError`
+     variants).
   2. Lossless 8-byte unsigned big-endian `Int64` IndexedDB key encoding (`IdbKeys.encodeInt64Key`,
      `decodeInt64Key`, `minInt64Key`, `maxInt64Key`, `compareKeyBytes`, `globalPositionKey`,
      `streamVersionKey`, `IndexedDbCodecError`).
-  3. Externally tagged record wire DTOs (`IdbPayloadDto`, `IdbMetadataDto`, `IdbEventRecord`,
+  3. Strict RFC 8259 persistable JSON validation/canonicalization (`IdbJsonCodec`) and externally
+     tagged record wire DTOs (`IdbPayloadDto`, `IdbMetadataDto`, `IdbEventRecord`,
      `IdbCheckpointRecord`, `IdbSnapshotRecord`, `IdbProjectionValue`, `IdbProjectionKey`,
      `IdbProjectionSnapshot`, `IdbProjectionOp`, `IdbRecord`, `CommitNotification`).
-  4. Schema bootstrap, upgrade-time format guard (`schema_format_version <= 1`), read-only drift
-     checks, and typed `IndexedDbOpenError` taxonomy (with Scala.js `IdbEnvironment` and
-     `BrowserIdbBackend.open` scaffolded in `modules/indexeddb`).
-  5. Three-target pure core isolation, pure synchronous `IdbTxStep[A]` transaction program,
-     pluggable `IdbBackend` port, and deterministic `InMemoryIdbBackend` with atomic rollback.
+  4. Schema bootstrap (`oldVersion == 0` only), shared upgrade-time and read-only format guard
+     (`schema_format_version == 1`), internal store/keyPath/index structural drift validation,
+     abandoned-`Blocked` late-upgrade abort protection, read-only `VersionTooLow` reporting without
+     unversioned-open side effects, and all 8 typed `IndexedDbOpenError` variants (with Scala.js
+     `IdbEnvironment` and `BrowserIdbBackend.open` / `scoped` in `modules/indexeddb`).
+  5. Three-target pure core isolation, pure synchronous `IdbTxStep[A]` transaction program
+     (insert-only `Add` for events, upsert `Put` for mutable records, validated `IdbKeyRange`,
+     sequential `Batch`, admitted `SampleClock`), pluggable `IdbBackend` port, and serialized
+     deterministic `InMemoryIdbBackend` with atomic rollback matching `BrowserIdbBackend` semantics.
 - Add `modules/indexeddb` (`indexeddb`, artifact `eventing-indexeddb`, Scala.js only per
   `CODING_STANDARDS.md` §4, aggregated in `root` and added to `test:js`) with pinned
-  `"fake-indexeddb": "6.2.9"` in `package.json` for open-guard and Web Platform verification.
+  `"fake-indexeddb": "6.2.9"` in `package.json` for open-guard and interpreter parity verification.
 - Keep `modules/core` (`eventing-core`) completely untouched with zero new dependencies.
 
 ## Capabilities
@@ -44,9 +51,9 @@ tagged wire record DTOs, open-time schema/format guards and typed error taxonomy
 ### New Capabilities
 
 - `indexeddb-schema-and-config`: Validated IndexedDB configuration and schema domain types,
-  lossless 64-bit `Long` IndexedDB key encoding, externally tagged record wire DTOs, open-time
-  schema/format guards and error taxonomy, pure synchronous `IdbTxStep[A]` transaction program,
-  pluggable `IdbBackend` port, and deterministic `InMemoryIdbBackend`.
+  lossless 64-bit `Long` IndexedDB key encoding, strict RFC 8259 externally tagged record wire
+  DTOs, fail-closed open-time schema/drift guards and 8-variant error taxonomy, pure synchronous
+  `IdbTxStep[A]` transaction program, pluggable `IdbBackend` port, and serialized `InMemoryIdbBackend`.
 
 ### Modified Capabilities
 
@@ -55,7 +62,8 @@ None.
 ## Out of Scope
 
 - `IndexedDbEngine`, `IndexedDbEventStore`, `IndexedDbCheckpointStore`, `IndexedDbSnapshotStore`,
-  and shared `EventStore` conformance (owned by `port-indexeddb-event-store`).
+  and shared `EventStore` conformance (owned by `port-indexeddb-event-store`; Requirement 5's
+  engine and conformance clauses are completed there).
 - Sequential inline projection execution during `append`, `BroadcastChannel` pub/sub notifications,
   and real Chromium Playwright E2E verification (owned by
   `port-indexeddb-inline-projections-and-sync`).

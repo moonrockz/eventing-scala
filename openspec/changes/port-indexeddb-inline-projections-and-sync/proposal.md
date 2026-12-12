@@ -5,15 +5,19 @@
 To complete Wave E parity with `moonrockz/eventing` `v0.5.0`
 (`1b9a565a75929469951b1a0e41ad7e5273023b37`), `eventing-indexeddb` needs:
 1. Sequential declarative transactional inline projections running inside the same `readwrite`
-   `IDBTransaction` as `append` (observing earlier projection writes and rolling back atomically
-   on error or undeclared target store, while skipping idempotent retries, conflicts, and empty
-   batches).
-2. Optional `BroadcastChannel` same-tab and cross-tab post-commit notifications (`CommitNotification`
-   delivered strictly after `tx.oncomplete`, untrusted message parsing and database filtering,
-   idempotent `IdbSubscription.unsubscribe`, and `isBroadcastAvailable`).
+   `IDBTransaction` as `append` (observing earlier projection `Put` and `Delete` writes, rolling
+   back atomically on error or undeclared target store while preserving non-`StorageError`
+   failures, and skipping idempotent retries, conflicts, and empty batches).
+2. Optional `BroadcastChannel` per-active-subscription local and cross-tab post-commit
+   notifications (`CommitNotification => Unit < Sync` callbacks supporting reentrant unsubscribe
+   and per-callback nonfatal exception isolation, delivered strictly after `tx.oncomplete`,
+   untrusted message parsing and database filtering, idempotent `IdbSubscription.unsubscribe`, and
+   `isBroadcastAvailable`).
 3. All 6 Gherkin acceptance scenarios (`IndexedDbAcceptanceTest`) against `fake-indexeddb`, plus an
-   automated real headless Chromium Playwright verification harness (`mise run test:indexeddb:browser`)
-   wired into CI (`ci-ok`).
+   automated real headless Chromium Playwright verification suite (`mise run test:indexeddb:browser`)
+   with Scala-owned HTTP/assertion orchestration (`project/IndexedDbBrowserPlugin.scala`), writer-lock
+   overlap proof for two-tab concurrency, bidirectional MoonBit/Scala fixture checks, and CI
+   enforcement (`test-indexeddb-browser` in `ci-ok`).
 
 ## What Changes
 
@@ -26,17 +30,24 @@ To complete Wave E parity with `moonrockz/eventing` `v0.5.0`
   2. Exactly-once inline projection invocation across retries, conflicts, and empty batches, plus
      immutable handle isolation (`withInlineProjection` returns a new handle without mutating
      existing handles).
-  3. Optional `BroadcastChannel` same-tab and cross-tab `CommitNotification` delivery
-     (`BroadcastNotifier`, `IdbSubscription`, `IndexedDbStore.subscribe`, `isBroadcastAvailable`,
-     `IndexedDbEngine.onCommit`), delivering strictly after `tx.oncomplete` and closing cleanly on
-     explicit `close` or external `versionchange`/`Abnormal` close.
+  3. Optional `BroadcastChannel` per-active-subscription local and cross-tab `CommitNotification`
+     delivery (`BroadcastNotifier`, `IdbSubscription`, `IndexedDbStore.subscribe`,
+     `isBroadcastAvailable`, `IndexedDbEngine.onCommit`) using `CommitNotification => Unit < Sync`
+     with snapshotted active-membership checks and per-callback nonfatal failure isolation,
+     delivering strictly after `tx.oncomplete` and closing cleanly on explicit `close` or external
+     `versionchange`/`Abnormal` close.
   4. Real headless Chromium Playwright browser verification: private unaggregated Scala.js ESModule
-     harness (`modules/indexeddb-browser-harness`), Scala sbt runner plugin
-     (`project/IndexedDbBrowserPlugin.scala`, matching `CODING_STANDARDS.md` §5), minimal Playwright
-     driver (`modules/indexeddb-browser-harness/playwright/run-playwright.mjs`), pinned
+     harness (`modules/indexeddb-browser-harness` exporting named `createEventingHarness`), Scala
+     sbt plugin (`project/IndexedDbBrowserPlugin.scala`, owning `fastLinkJS`, local HTTP server,
+     HTML module bootstrap importing `createEventingHarness` onto `globalThis.__eventingHarness`,
+     missing-browser skip/fail gate, and structured assertion verification per
+     `CODING_STANDARDS.md` §5), minimal Node Playwright binding glue
+     (`modules/indexeddb-browser-harness/playwright/run-playwright.mjs`), pinned
      `"playwright": "1.64.1"` in `package.json`, `mise run test:indexeddb:browser`, and CI job
      `test-indexeddb-browser` added to `needs` of `ci-ok`.
-- Port all 6 Gherkin acceptance scenarios in `modules/indexeddb/src/test/scala/moonrockz/eventing/indexeddb/IndexedDbAcceptanceTest.scala` against `fake-indexeddb`.
+- Port all 6 Gherkin acceptance scenarios in
+  `modules/indexeddb/src/test/scala/moonrockz/eventing/indexeddb/IndexedDbAcceptanceTest.scala`
+  against `fake-indexeddb`.
 - Keep `modules/core` (`eventing-core`) untouched.
 
 ## Capabilities
@@ -44,8 +55,9 @@ To complete Wave E parity with `moonrockz/eventing` `v0.5.0`
 ### New Capabilities
 
 - `indexeddb-inline-projections-and-sync`: Sequential declarative transactional inline projections,
-  exactly-once invocation semantics, optional `BroadcastChannel` same-tab and cross-tab commit
-  notifications, and automated real Chromium Playwright browser E2E verification.
+  exactly-once invocation semantics, optional `BroadcastChannel` per-subscription commit
+  notifications with reentrant unsubscribe and error isolation, and automated real Chromium
+  Playwright browser E2E verification.
 
 ### Modified Capabilities
 
