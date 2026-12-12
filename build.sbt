@@ -1,4 +1,8 @@
+import java.nio.file.{Files, StandardCopyOption}
+import java.util.zip.ZipFile
+import org.scalajs.jsenv.nodejs.NodeJSEnv
 import sbtcrossproject.CrossPlugin.autoImport.{crossProject, CrossType}
+import scala.sys.process.Process
 
 ThisBuild / organization := "io.github.moonrockz.eventing"
 ThisBuild / scalaVersion := "3.9.0"
@@ -99,7 +103,10 @@ lazy val root = (project in file("."))
     memory.native,
     jsonl.jvm,
     jsonl.js,
-    jsonl.native
+    jsonl.native,
+    sqlite.jvm,
+    sqlite.js,
+    sqlite.native
   )
   .settings(
     name := "eventing-scala",
@@ -196,4 +203,148 @@ lazy val jsonl = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .nativeSettings(
     kyoTestNativeSettings,
     Compile / unmanagedSourceDirectories += baseDirectory.value.getParentFile / "src" / "main" / "scala-native"
+  )
+
+// Detect the Node.js platform tuple (`darwin-aarch64`, `linux-x86_64`, `linux-musl-x86_64`, etc.)
+// and shared library filename for extracting `libkyo_sqlite` from `kyo-sql-sqlite` on Scala.js.
+def detectNodeKyoFfiPlatform(): (String, String) = {
+  val probe =
+    try
+      Process(
+        Seq(
+          "node",
+          "-p",
+          "process.platform + ':' + process.arch + ':' + (process.report && process.report.getReport().header.glibcVersionRuntime ? 'glibc' : 'musl')"
+        )
+      ).!!.trim
+    catch {
+      case _: Throwable =>
+        val osName = sys.props.getOrElse("os.name", "").toLowerCase
+        val archName = sys.props.getOrElse("os.arch", "").toLowerCase
+        val plat =
+          if (osName.contains("mac") || osName.contains("darwin")) "darwin"
+          else if (osName.contains("win")) "win32"
+          else "linux"
+        val arch =
+          if (archName.contains("aarch64") || archName.contains("arm64")) "arm64"
+          else "x64"
+        s"$plat:$arch:glibc"
+    }
+  val parts = probe.split(":")
+  val platform = if (parts.nonEmpty) parts(0) else "linux"
+  val arch = if (parts.length > 1) parts(1) else "x64"
+  val libc = if (parts.length > 2) parts(2) else "glibc"
+  val kyoArch = arch match {
+    case "arm64" | "aarch64" => "aarch64"
+    case _                   => "x86_64"
+  }
+  platform match {
+    case "darwin" => (s"darwin-$kyoArch", "libkyo_sqlite.dylib")
+    case "win32"  => (s"windows-$kyoArch", "kyo_sqlite.dll")
+    case _        =>
+      val osPrefix = if (libc == "musl") "linux-musl" else "linux"
+      (s"$osPrefix-$kyoArch", "libkyo_sqlite.so")
+  }
+}
+
+// OpenSSL linking flags required on Scala Native because `kyo-sql` transitively depends on `kyo-net`.
+def nativeOpenSslLinkingOptions(): Seq[String] = {
+  val candidateLibDirs = Seq(
+    sys.env.get("OPENSSL_ROOT_DIR").map(d => s"$d/lib"),
+    Some("/opt/homebrew/opt/openssl@3/lib"),
+    Some("/usr/local/opt/openssl@3/lib"),
+    Some("/opt/homebrew/opt/openssl/lib"),
+    Some("/usr/local/opt/openssl/lib")
+  ).flatten.filter(p => new java.io.File(p).isDirectory).distinct
+  candidateLibDirs.map(dir => s"-L$dir") ++ Seq("-lssl", "-lcrypto")
+}
+
+lazy val extractKyoSqliteNativeLib =
+  taskKey[File](
+    "Extract the host platform libkyo_sqlite binary from kyo-sql-sqlite for Scala.js Node tests"
+  )
+
+// Embedded SQLite EventStore, CheckpointStore, SnapshotStore, and inline projections
+// built on kyo-sql-sqlite (JVM, Scala.js on Node.js via koffi, Scala Native via vendored C SQLite).
+lazy val sqlite = crossProject(JVMPlatform, JSPlatform, NativePlatform)
+  .crossType(CrossType.Pure)
+  .in(file("modules/sqlite"))
+  .dependsOn(core, testkit % Test, conformance % Test)
+  .settings(
+    name := "eventing-sqlite",
+    scalacOptions ++= commonScalacOptions,
+    libraryDependencies ++= Seq(
+      kyo("kyo-sql-sqlite"),
+      kyo("kyo-schema-json")
+    ),
+    kyoDependencyCheckSettings
+  )
+  .jvmSettings(
+    kyoTestJvmSettings,
+    Test / fork := true,
+    Test / javaOptions += "--enable-native-access=ALL-UNNAMED",
+    Compile / unmanagedSourceDirectories += baseDirectory.value.getParentFile / "src" / "main" / "scala-jvm",
+    Test / unmanagedSourceDirectories += baseDirectory.value.getParentFile / "src" / "test" / "scala-jvm"
+  )
+  .jsSettings(
+    kyoTestJsSettings,
+    Compile / unmanagedSourceDirectories += baseDirectory.value.getParentFile / "src" / "main" / "scala-js",
+    Test / unmanagedSourceDirectories += baseDirectory.value.getParentFile / "src" / "test" / "scala-js",
+    Test / extractKyoSqliteNativeLib := Def.uncached {
+      val (platformDir, libName) = detectNodeKyoFfiPlatform()
+      val entryPath = s"kyo-ffi/native/$platformDir/$libName"
+      val outFile = target.value / "kyo-ffi" / platformDir / libName
+      val sqliteJars = (Test / update).value.select(
+        module = moduleFilter(organization = "io.getkyo", name = "kyo-sql-sqlite_sjs1_3*")
+      )
+      val sourceJar = sqliteJars.headOption.getOrElse(
+        sys.error("Could not find kyo-sql-sqlite_sjs1_3 jar in Test/update report")
+      )
+      if (!outFile.exists() || outFile.lastModified() < sourceJar.lastModified()) {
+        val zip = new ZipFile(sourceJar)
+        try {
+          val entry = Option(zip.getEntry(entryPath)).getOrElse(
+            sys.error(s"Missing native library entry '$entryPath' in ${sourceJar.getName}")
+          )
+          Files.createDirectories(outFile.toPath.getParent)
+          val in = zip.getInputStream(entry)
+          try {
+            Files.copy(in, outFile.toPath, StandardCopyOption.REPLACE_EXISTING)
+          } finally {
+            in.close()
+          }
+        } finally {
+          zip.close()
+        }
+      }
+      outFile
+    },
+    Test / jsEnv := Def.uncached {
+      val libFile = (Test / extractKyoSqliteNativeLib).value
+      val nodeModulesDir = (ThisBuild / baseDirectory).value / "node_modules"
+      val existingNodePath = sys.env.get("NODE_PATH").filter(_.nonEmpty)
+      val mergedNodePath = existingNodePath match {
+        case Some(existing) =>
+          s"${nodeModulesDir.getAbsolutePath}${java.io.File.pathSeparator}$existing"
+        case None => nodeModulesDir.getAbsolutePath
+      }
+      new NodeJSEnv(
+        NodeJSEnv
+          .Config()
+          .withEnv(
+            Map(
+              "KYO_FFI_KYO_SQLITE_PATH" -> libFile.getAbsolutePath,
+              "NODE_PATH" -> mergedNodePath
+            )
+          )
+      )
+    }
+  )
+  .nativeSettings(
+    kyoTestNativeSettings,
+    Compile / unmanagedSourceDirectories += baseDirectory.value.getParentFile / "src" / "main" / "scala-native",
+    Test / unmanagedSourceDirectories += baseDirectory.value.getParentFile / "src" / "test" / "scala-native",
+    nativeConfig ~= (_.withLinkingOptions(
+      _.++(nativeOpenSslLinkingOptions())
+    ))
   )

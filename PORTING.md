@@ -45,9 +45,9 @@ change to the plan needs a new approval.
 | `jsonl-format-and-config` | 5 | `eventing-jsonl` | C | ported |
 | `jsonl-event-store` | 7 | `eventing-jsonl` | C | ported |
 | `jsonl-runtime-and-recovery` | 5 | `eventing-jsonl` | C | ported |
-| `sqlite-connection-schema` | 6 | `eventing-sqlite` | D | not started |
-| `sqlite-event-store` | 6 | `eventing-sqlite` | D | not started |
-| `sqlite-inline-projections` | 4 | `eventing-sqlite` | D | not started |
+| `sqlite-connection-schema` | 6 | `eventing-sqlite` | D | ported |
+| `sqlite-event-store` | 6 | `eventing-sqlite` | D | ported |
+| `sqlite-inline-projections` | 4 | `eventing-sqlite` | D | ported |
 | `postgres-schema-and-config` | 4 | `eventing-postgres` | D | not started |
 | `postgres-event-store` | 6 | `eventing-postgres` | D | not started |
 | `postgres-async-coordination` | 4 | `eventing-postgres` | D | not started |
@@ -71,7 +71,6 @@ Record each answer here and in the epic bead of the campaign before the change t
 
 | Decision | Needed before | Options |
 | --- | --- | --- |
-| Adapter drivers: `kyo-sql-sqlite` and `kyo-sql-postgres`, or JDBC | Wave D | `kyo-sql` drivers speak the wire protocol with no JDBC |
 | IndexedDB, the TypeScript SDK and its bridges, and the documentation site | Their wave | Port, replace with a Scala equivalent, or mark `out of scope` |
 
 ## Answered Owner decisions
@@ -83,6 +82,7 @@ Record each answer here and in the epic bead of the campaign before the change t
 | `kyo-data` in `eventing-core` | Superseded on 2026-12-11: all Kyo modules (`kyo-data`, `kyo-core`, `kyo-schema`, `kyo-schema-json`, etc.) are standard and available as needed across modules, including `eventing-core`. Add only the Kyo dependencies a module needs, and do not reimplement Kyo functionality. Pure domain types, Deciders, Views, Reactors, codecs and upcasters stay pure; `event-store-contract` stays in `eventing-core` with Kyo effects. See sections 1 and 2 of [CODING_STANDARDS.md](CODING_STANDARDS.md) | 2026-12-11 |
 | Campaign flow | Yes. The port uses the campaign flow of [SOFTWARE_FACTORY.md](SOFTWARE_FACTORY.md#campaign-flow), with the wave plan in the capability map (A to D). The epic bead of the campaign records it | 2026-12-10 |
 | Wave C (`eventing-jsonl`) targets | Target all three platforms: JVM, Scala.js (Node.js `fs`), and Scala Native, using pinned Kyo modules (`kyo-schema-json` and `kyo-system`) | 2026-12-11 |
+| Wave D adapter drivers | Use the pinned Kyo SQL libraries (`kyo-sql-sqlite` and `kyo-sql-postgres` `1.0.0-RC7`) with no JDBC, targeting JVM, Scala.js (Node.js), and Scala Native | 2026-12-11 |
 
 ## Parity rules
 
