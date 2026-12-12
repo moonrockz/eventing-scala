@@ -75,8 +75,10 @@ lazy val kyoTestJsSettings = Seq(
     kyo("kyo-test-prop") % Test
   ),
   Test / testFrameworks += new TestFramework("kyo.test.runner.JsFramework"),
-  // The same module kind as the Kyo build uses for its Scala.js tests.
-  Test / scalaJSLinkerConfig ~= (_.withModuleKind(ModuleKind.CommonJSModule))
+  // The same module kind as the Kyo build uses for its Scala.js tests. Batch mode frees each
+  // project's incremental linker IR/optimizer graph after linking so running all 11 Scala.js test
+  // projects sequentially stays well within the 4 GiB sbt heap without GC thrashing or OOM.
+  Test / scalaJSLinkerConfig ~= (_.withModuleKind(ModuleKind.CommonJSModule).withBatchMode(true))
 )
 
 lazy val kyoTestNativeSettings = Seq(
