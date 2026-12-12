@@ -18,7 +18,7 @@ Version `0.0.0` is the unpublished scaffold and must never be released.
 
 1. Verify a clean `main` branch synced with `origin/main`, passing `ci-ok`, and `mise run release:status`.
 2. Track the release in Beads under the appropriate epic and claim the release task.
-3. Inspect `mise run release:version`, then run `mise run release:prepare -- X.Y.Z` with the intended nonzero version. This creates `release/vX.Y.Z` locally, updates `version.sbt` and `docs/_docs/guides/getting-started.md`, and prepends a `git-cliff` section to `CHANGELOG.md`.
+3. Inspect `mise run release:version`, then run `mise run release:prepare -- X.Y.Z` with the intended nonzero version. This runs the `release` command of sbt-release with the process in `project/ReleasePlugin.scala`. It does not commit, tag, publish, or push. It creates `release/vX.Y.Z` locally, updates `version.sbt` and `docs/_docs/guides/getting-started.md`, and prepends a `git-cliff` section to `CHANGELOG.md`.
 4. Replace the `<!-- Highlights: ... -->` placeholder in `CHANGELOG.md` with concrete user-facing release notes.
 5. Run `mise run check`, `mise run check:docs`, and `mise run release:validate -- X.Y.Z`. Run `sbt shutdown` when done.
 6. Commit `chore(release): vX.Y.Z`, push, and open a release PR once authorized by the owner. Wait for `ci-ok` (including the `staging` job) and code review before merging.
@@ -36,6 +36,7 @@ Version `0.0.0` is the unpublished scaffold and must never be released.
 
 ## Safety rules
 
+- Keep `sonaRelease` out of `releaseProcess` until a release of sbt-release contains [sbt/sbt-release#681](https://github.com/sbt/sbt-release/pull/681). Until then, wrap each release step in `failFast`: without it, a failed step does not stop the next steps on sbt 2.
 - Never publish `0.0.0` or `-SNAPSHOT` versions.
 - Never publish from a local workstation; publishing runs only through `.github/workflows/release.yml` on `refs/heads/main`.
 - Always run `sbt shutdown` before changing `GNUPGHOME`, `SONATYPE_USERNAME`, or `SONATYPE_PASSWORD` because sbt 2 keeps a persistent server process.

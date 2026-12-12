@@ -10,15 +10,32 @@ import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.{Element, Node, NodeList}
 import sbt.*
 import sbt.Keys.*
+import sbt.internal.util.MessageOnlyException
+import sbtrelease.Compat.FailureCommand
+import sbtrelease.ReleasePlugin.autoImport.*
+import sbtrelease.ReleaseStateTransformations.{
+  checkSnapshotDependencies,
+  globalVersionString,
+  inquireVersions,
+  publishArtifacts,
+  pushChanges,
+  setReleaseVersion,
+  tagRelease
+}
 import scala.annotation.tailrec
 import scala.jdk.CollectionConverters.*
 import scala.sys.process.{Process, ProcessLogger}
+import scala.util.Try
 
 /** Pure Scala sbt plugin for Maven Central staging verification and release lifecycle automation
   * (`CODING_STANDARDS.md` section 5).
+  *
+  * The `release` command of sbt-release prepares the release branch with [[PrepareProcess]]. The
+  * Maven Central upload is not a release step: `.github/workflows/release.yml` runs it.
   */
 object ReleasePlugin extends AutoPlugin:
   override def trigger: PluginTrigger = allRequirements
+  override def requires: Plugins = sbtrelease.ReleasePlugin
 
   val OrganizationGroupId: String = "io.github.moonrockz"
   val OrganizationDisplayName: String = "Moonrockz"
@@ -153,14 +170,27 @@ object ReleasePlugin extends AutoPlugin:
         "releaseStageVerify",
         "[--version=<X.Y.Z>] [--verify-gpg=true|false] [--allow-scaffold=true|false]"
       )(runReleaseStageVerify),
-      Command.command("releaseVersion")(runReleaseVersion),
-      Command.args("releasePrepare", "<X.Y.Z>")(runReleasePrepare),
+      Command.command("releaseSuggestVersion")(runReleaseSuggestVersion),
       Command.args("releaseValidate", "[X.Y.Z]")(runReleaseValidate),
       Command.args("releaseNotes", "<X.Y.Z>")(runReleaseNotes),
       Command.args("releaseGithub", "<X.Y.Z>")(runReleaseGithub),
       Command.args("releaseStatus", "[X.Y.Z]")(runReleaseStatus),
       Command.command("releaseSelfTest")(runReleaseSelfTest)
     )
+  )
+
+  // Set these on every project. The default sbt-release process tags, publishes and pushes, so no
+  // project may keep it.
+  override lazy val projectSettings: Seq[Setting[?]] = Seq(
+    releaseProcess := PrepareProcess,
+    releaseVersionFile := (ThisBuild / baseDirectory).value / "version.sbt",
+    releaseVersion := {
+      val baseDir = (ThisBuild / baseDirectory).value
+      val currentState = state.value
+      _ => orAbort(currentState, suggestVersion(baseDir)).stripPrefix("v")
+    },
+    // `version.sbt` keeps the released version until the next release PR: there is no -SNAPSHOT.
+    releaseNextVersion := identity
   )
 
   def parseVersionSbt(content: String, path: String): Either[ReleaseError, SemVer] =
@@ -173,9 +203,6 @@ object ReleasePlugin extends AutoPlugin:
             """expected single line: ThisBuild / version := "X.Y.Z""""
           )
         )
-
-  def formatVersionSbt(version: ReleaseVersion): String =
-    s"""ThisBuild / version := "${version.formatted}"\n"""
 
   def extractChangelogSection(changelogText: String, version: String): Option[String] =
     val targetPrefix = s"## [$version]"
@@ -829,101 +856,163 @@ object ReleasePlugin extends AutoPlugin:
         log.error(s"Staging verification failed with ${errors.size} violation(s).")
         state.fail
 
-  private def runReleaseVersion(state: State): State =
-    val extracted = Project.extract(state)
-    val baseDir = extracted.get(ThisBuild / baseDirectory)
-    execOrFail(Seq("git-cliff", "--bumped-version"), baseDir) match
-      case Right(stdout) =>
-        val cleaned = stdout.linesIterator.map(_.trim).find(_.nonEmpty).getOrElse("")
-        println(cleaned)
+  private def suggestVersion(baseDir: File): Either[ReleaseError, String] =
+    execOrFail(Seq("git-cliff", "--bumped-version"), baseDir)
+      .map(_.linesIterator.map(_.trim).find(_.nonEmpty).getOrElse(""))
+
+  private def runReleaseSuggestVersion(state: State): State =
+    suggestVersion(rootDirectory(state)) match
+      case Right(suggested) =>
+        println(suggested)
         state
       case Left(err) =>
         state.log.error(err.message)
         state.fail
 
-  private def runReleasePrepare(state: State, args: Seq[String]): State =
-    val extracted = Project.extract(state)
-    val baseDir = extracted.get(ThisBuild / baseDirectory)
-    val log = state.log
+  // --- sbt-release process: prepare the release branch ---
 
-    val result =
+  private def rootDirectory(state: State): File =
+    Project.extract(state).get(ThisBuild / baseDirectory)
+
+  /** Logs the error and stops the release process. sbt-release always stops on an exception, but
+    * the sbt client does not show the message of an exception that a command throws.
+    */
+  private def abort(state: State, message: String): Nothing =
+    state.log.error(message)
+    throw MessageOnlyException(message)
+
+  private def orAbort[A](state: State, result: Either[ReleaseError, A]): A =
+    result.fold(err => abort(state, err.message), identity)
+
+  private def require(condition: Boolean, detail: => String): Either[ReleaseError, Unit] =
+    if condition then Right(()) else Left(ReleaseError.PreconditionFailed(detail))
+
+  /** The version that [[inquireVersions]] stored in the state. */
+  private def targetVersion(state: State): Either[ReleaseError, ReleaseVersion] =
+    state
+      .get(ReleaseKeys.versions)
+      .toRight(ReleaseError.PreconditionFailed("The release version is not set"))
+      .flatMap((releaseVersion, _) => ReleaseVersion.parse(releaseVersion))
+
+  /** A step that uses the repository root and the target version, and keeps the state. */
+  private def versionStep(
+      run: (File, ReleaseVersion) => Either[ReleaseError, Unit]
+  ): State => State = state =>
+    orAbort(state, targetVersion(state).flatMap(run(rootDirectory(state), _)))
+    state
+
+  /** Stops the process when a step fails through `State.fail`.
+    *
+    * sbt-release 1.6.0 runs the next steps after such a failure in a normal sbt 2 session
+    * (https://github.com/sbt/sbt-release/issues/656). Remove this function when a release of
+    * sbt-release contains https://github.com/sbt/sbt-release/pull/681.
+    */
+  private def failFast(step: ReleaseStep): ReleaseStep =
+    step.copy(action = state =>
+      val next = step.action(state)
+      // The failed step logged its error. `State.fail` uses up the `onFailure` handler that
+      // sbt-release sets before each step.
+      if next.onFailure.isEmpty || next.remainingCommands.headOption.contains(FailureCommand) then
+        throw MessageOnlyException("A release step failed. The next steps did not run.")
+      else next)
+
+  private val requireSyncedMain: ReleaseStep = ReleaseStep(
+    action = identity,
+    check = state =>
+      val baseDir = rootDirectory(state)
+      orAbort(
+        state,
+        for
+          porcelain <- execOrFail(Seq("git", "status", "--porcelain"), baseDir)
+          _ <- require(porcelain.isEmpty, "release:prepare requires a clean working tree")
+          branch <- execOrFail(Seq("git", "branch", "--show-current"), baseDir)
+          _ <- require(
+            branch == "main",
+            s"release:prepare must run from main (current branch: '$branch')"
+          )
+          _ <- execOrFail(Seq("git", "fetch", "--tags", "origin"), baseDir)
+          headSha <- execOrFail(Seq("git", "rev-parse", "HEAD"), baseDir)
+          originSha <- execOrFail(Seq("git", "rev-parse", "origin/main"), baseDir)
+          _ <- require(
+            headSha == originSha,
+            s"Update main to origin/main before preparing a release (HEAD=$headSha, origin/main=$originSha)"
+          )
+        yield ()
+      )
+      state
+  )
+
+  private val requireUnusedVersion: ReleaseStep = ReleaseStep(versionStep { (baseDir, target) =>
+    for
+      localTag <- execOrFail(Seq("git", "tag", "--list", target.tag), baseDir)
+      remoteTag <- execOrFail(
+        Seq("git", "ls-remote", "--tags", "origin", s"refs/tags/${target.tag}"),
+        baseDir
+      )
+      current <- readBaseVersion(baseDir)
+      _ <- require(
+        localTag.isEmpty && remoteTag.isEmpty && current != target.semver,
+        s"Version ${target.formatted} (tag ${target.tag}) already exists"
+      )
+    yield ()
+  })
+
+  private val createReleaseBranch: ReleaseStep = ReleaseStep(versionStep { (baseDir, target) =>
+    execOrFail(Seq("git", "switch", "-c", s"release/${target.tag}"), baseDir).map(_ => ())
+  })
+
+  private val updateGettingStarted: ReleaseStep = ReleaseStep(
+    action = versionStep { (baseDir, target) =>
+      val guide = new File(baseDir, GettingStartedRelPath)
       for
-        rawVer <- args.toList match
-          case single :: Nil => Right(single)
-          case _             =>
-            Left(ReleaseError.PreconditionFailed("Usage: releasePrepare <X.Y.Z>"))
-        targetVer <- ReleaseVersion.parse(rawVer)
-        porcelain <- execOrFail(Seq("git", "status", "--porcelain"), baseDir)
-        _ <-
-          if porcelain.isEmpty then Right(())
-          else
-            Left(ReleaseError.PreconditionFailed("release:prepare requires a clean working tree"))
-        branch <- execOrFail(Seq("git", "branch", "--show-current"), baseDir)
-        _ <-
-          if branch == "main" then Right(())
-          else
-            Left(
-              ReleaseError.PreconditionFailed(
-                s"release:prepare must run from main (current branch: '$branch')"
-              )
-            )
-        _ <- execOrFail(Seq("git", "fetch", "--tags", "origin"), baseDir)
-        headSha <- execOrFail(Seq("git", "rev-parse", "HEAD"), baseDir)
-        originSha <- execOrFail(Seq("git", "rev-parse", "origin/main"), baseDir)
-        _ <-
-          if headSha == originSha then Right(())
-          else
-            Left(
-              ReleaseError.PreconditionFailed(
-                s"Update main to origin/main before preparing a release (HEAD=$headSha, origin/main=$originSha)"
-              )
-            )
-        localTag <- execOrFail(Seq("git", "tag", "--list", targetVer.tag), baseDir)
-        remoteTag <- execOrFail(
-          Seq("git", "ls-remote", "--tags", "origin", s"refs/tags/${targetVer.tag}"),
-          baseDir
+        text <- readTextFile(guide)
+        updated <- rewriteGettingStartedVersion(text, target)
+      yield IO.write(guide, updated)
+    },
+    // Find a guide without a version before the process changes a file.
+    check = state =>
+      orAbort(
+        state,
+        readTextFile(new File(rootDirectory(state), GettingStartedRelPath)).flatMap(text =>
+          extractGettingStartedVersion(text)
+            .toRight(ReleaseError.PreconditionFailed(s"$GettingStartedRelPath has no version"))
         )
-        currentVer <- readBaseVersion(baseDir)
-        _ <-
-          if localTag.nonEmpty || remoteTag.nonEmpty || currentVer.formatted == targetVer.formatted
-          then
-            Left(
-              ReleaseError.PreconditionFailed(
-                s"Version ${targetVer.formatted} (tag ${targetVer.tag}) already exists"
-              )
-            )
-          else Right(())
-        gettingStartedFile = new File(baseDir, GettingStartedRelPath)
-        gettingStartedText <- readTextFile(gettingStartedFile)
-        updatedGettingStarted <- rewriteGettingStartedVersion(gettingStartedText, targetVer)
-        _ <- execOrFail(Seq("git", "switch", "-c", s"release/${targetVer.tag}"), baseDir)
-        _ = Files.writeString(
-          new File(baseDir, "version.sbt").toPath,
-          formatVersionSbt(targetVer),
-          StandardCharsets.UTF_8
-        )
-        _ = Files.writeString(
-          gettingStartedFile.toPath,
-          updatedGettingStarted,
-          StandardCharsets.UTF_8
-        )
-        _ <- execOrFail(
-          Seq("git-cliff", "--unreleased", "--tag", targetVer.tag, "--prepend", "CHANGELOG.md"),
-          baseDir
-        )
-      yield targetVer
+      )
+      state
+  )
 
-    result match
-      case Right(ver) =>
-        log.info(
-          s"Prepared release/${ver.tag} locally. Replace the highlights placeholder in CHANGELOG.md, " +
-            s"run 'mise run check', 'mise run check:docs', and 'mise run release:validate -- ${ver.formatted}', " +
-            s"then commit 'chore(release): ${ver.tag}' and open a PR."
-        )
-        state
-      case Left(err) =>
-        log.error(err.message)
-        state.fail
+  private val prependChangelog: ReleaseStep = ReleaseStep(versionStep { (baseDir, target) =>
+    execOrFail(
+      Seq("git-cliff", "--unreleased", "--tag", target.tag, "--prepend", "CHANGELOG.md"),
+      baseDir
+    ).map(_ => ())
+  })
+
+  private val showNextSteps: ReleaseStep = ReleaseStep((state: State) =>
+    val version = orAbort(state, targetVersion(state))
+    state.log.info(
+      s"Prepared release/${version.tag} locally. Replace the highlights placeholder in CHANGELOG.md, " +
+        s"run 'mise run check', 'mise run check:docs', and 'mise run release:validate -- ${version.formatted}', " +
+        s"then commit 'chore(release): ${version.tag}' and open a PR."
+    )
+    state
+  )
+
+  // The process stops before a commit, because the maintainer must write the highlights first.
+  private val PrepareSteps: Seq[ReleaseStep] = Seq(
+    requireSyncedMain,
+    checkSnapshotDependencies,
+    inquireVersions,
+    requireUnusedVersion,
+    createReleaseBranch,
+    setReleaseVersion,
+    updateGettingStarted,
+    prependChangelog,
+    showNextSteps
+  )
+
+  /** The steps of `release` (`mise run release:prepare -- X.Y.Z`). */
+  val PrepareProcess: Seq[ReleaseStep] = PrepareSteps.map(failFast)
 
   private def runReleaseValidate(state: State, args: Seq[String]): State =
     val extracted = Project.extract(state)
@@ -1325,10 +1414,31 @@ object ReleasePlugin extends AutoPlugin:
       )
 
       val guide050 = rewrittenGuide.toOption.getOrElse("")
-      val versionSbt050 = formatVersionSbt(rel050)
+      // The exact line that the setReleaseVersion step of sbt-release writes.
+      val versionSbt050 = globalVersionString.format(rel050.formatted) + "\n"
       val versionSbt000 = """ThisBuild / version := "0.0.0"""" + "\n"
 
+      val extracted = Project.extract(state)
+      val stepState = state.copy(onFailure = Some(FailureCommand))
+
       val checks = List(
+        check(
+          Try(failFast(ReleaseStep((s: State) => s.fail)).action(stepState)).isFailure,
+          "failFast stops the process when a step calls State.fail"
+        ),
+        check(
+          Try(failFast(ReleaseStep((s: State) => s)).action(stepState)).isSuccess,
+          "failFast keeps the state of a successful step"
+        ),
+        check(
+          Seq(tagRelease, publishArtifacts, pushChanges).forall(!PrepareSteps.contains(_)),
+          "the prepare process does not tag, publish or push"
+        ),
+        check(
+          extracted.structure.allProjectRefs
+            .forall(ref => extracted.get(ref / releaseProcess) == PrepareProcess),
+          "every project uses the prepare process for the release command"
+        ),
         check(
           PublishedArtifacts.size == 25,
           s"expected 25 artifacts, got ${PublishedArtifacts.size}"

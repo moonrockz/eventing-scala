@@ -21,6 +21,12 @@ Bead: eventing-scala-cx0.3
 - [x] 3.1 Add `.github/actions/setup-gpg/action.yml` (`mode: ephemeral | import`, running `sbt shutdown`, `--passphrase-fd 0` import, and `gpg-preset-passphrase` with zero passphrase in `GITHUB_ENV` or `argv`), `.github/workflows/release.yml` (`workflow_dispatch`, `dry_run=true` default, `refs/heads/main` guard, mirrored `libssl-dev` and Playwright Chromium setup, ephemeral staging verification, and `dry_run=false` org-secret signing + `sonaRelease` + `release:github` + `docs.yml` dispatch), and a `staging` job in `.github/workflows/ci.yml` wired into `ci-ok`; verify `mise run lint:yaml` passes with `--strict`.
 - [x] 3.2 Run full `Strict` verification (`mise run check`, `mise run check:docs`, and ephemeral-GPG `publishSigned` + `release:stage-verify`) and confirm zero errors and clean `sbt shutdown`.
 
+## 4. Release preparation on sbt-release
+
+Bead: eventing-scala-cx0.4
+
+- [x] 4.1 Add `sbt-release` (`1.6.0`) to `project/plugins.sbt`, replace the `releasePrepare` command with `PrepareProcess` (each step wrapped in `failFast`) on every project, point `release:prepare` at `release with-defaults release-version`, and rename the `releaseVersion` command to `releaseSuggestVersion` (sbt-release has a `releaseVersion` key); verify `releaseSelfTest` and, in a scratch clone with its own remote, one successful preparation and the rejection of `0.0.0`, a malformed version, a used tag, an unclean tree, a wrong branch, an unsynced `main`, and an existing release branch.
+
 ## Workflow follow-up
 
 - Run `delivery-manager` checkpoints (requirements written, review corrected, pull request) and `adversarial-review` before implementation.

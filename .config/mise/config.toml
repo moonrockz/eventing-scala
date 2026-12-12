@@ -153,11 +153,11 @@ run = 'sbt "checkDocsSite"'
 
 [tasks."release:version"]
 description = "Print the next suggested semantic version from git-cliff"
-run = 'sbt "releaseVersion"'
+run = 'sbt "releaseSuggestVersion"'
 
 [tasks."release:prepare"]
-description = "Prepare release/vX.Y.Z locally (updates version.sbt, getting-started.md, and CHANGELOG.md)"
-run = 'sbt "releasePrepare"'
+description = "Prepare release/vX.Y.Z locally with sbt-release (updates version.sbt, getting-started.md, and CHANGELOG.md)"
+run = 'sbt "release with-defaults release-version"'
 
 [tasks."release:validate"]
 description = "Validate version.sbt, CHANGELOG.md highlights, and getting-started.md for release"

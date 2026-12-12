@@ -39,6 +39,17 @@ The repository SHALL store the single release version in `version.sbt` (defaulti
 - **WHEN** `mise run release:prepare -- X.Y.Z` runs from a clean `main` synchronized with `origin/main` for an unused nonzero `X.Y.Z` version
 - **THEN** the task creates branch `release/vX.Y.Z`, writes `version.sbt`, updates `eventingVersion` in `docs/_docs/guides/getting-started.md`, and prepends the `X.Y.Z` section to `CHANGELOG.md` using `git-cliff`
 
+### Requirement: Fail-fast release preparation with sbt-release
+`mise run release:prepare` SHALL run the `release` command of sbt-release with a release process that does not commit, tag, publish, or push, and each step of that process SHALL stop the process when it fails.
+
+#### Scenario: A rejected or failed preparation stops before the next step
+- **WHEN** `mise run release:prepare -- X.Y.Z` runs with version `0.0.0`, a malformed version, a used version, an unclean tree, a branch other than `main`, or a `main` that differs from `origin/main`, or when a release step fails
+- **THEN** the task prints a diagnostic, exits with a non-zero status, and does not run the next steps
+
+#### Scenario: No project keeps the default sbt-release process
+- **WHEN** `releaseSelfTest` runs
+- **THEN** it confirms that every sbt project uses the prepare process, and that this process does not contain the tag, publish, or push step of sbt-release
+
 ### Requirement: Manual-dispatch CI release workflow with dry-run default
 The repository SHALL provide `.github/workflows/release.yml` triggered only by `workflow_dispatch` with required `version` and `dry_run` (default `true`), running full validation, cross-target tests, Docker/browser checks, docs checks, and signed staging verification before publishing via `sonaRelease`, creating GitHub Release `vX.Y.Z`, and dispatching `docs.yml` only when `dry_run` is `false`.
 
