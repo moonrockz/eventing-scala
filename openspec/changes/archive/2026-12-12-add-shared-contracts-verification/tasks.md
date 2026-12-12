@@ -16,4 +16,4 @@ Bead: eventing-scala-x98
 
 ## 3. Verification, code review, archival, and PR
 
-- [ ] 3.1 Run `Strict` verification (`mise run check`, plus negative control verifying `validateContracts` rejects tampered files/manifests), run read-only Code Review, fix all findings, archive `add-shared-contracts-verification`, run Delivery Manager PR checkpoint, and open PR #13.
+- [x] 3.1 Run `Strict` verification (`mise run check`, plus negative control verifying `validateContracts` rejects tampered files/manifests), run read-only Code Review, fix all findings, archive `add-shared-contracts-verification`, run Delivery Manager PR checkpoint, and open PR #13.

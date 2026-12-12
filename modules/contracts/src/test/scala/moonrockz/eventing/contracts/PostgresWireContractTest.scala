@@ -26,6 +26,30 @@ class PostgresWireContractTest extends Test:
   private def must[E, A](res: Either[E, A]): A =
     res.fold(e => throw new AssertionError(s"Unexpected Left($e)"), identity)
 
+  private def encodeEventNotificationWire(n: EventNotification): Structure.Value =
+    val pairs = Vector.newBuilder[(String, Structure.Value)]
+    pairs += ("streamId" -> str(n.streamId.value))
+    n.streamType.foreach(st => pairs += ("streamType" -> str(st.value)))
+    pairs += ("lastGlobalPosition" -> longStr(n.lastGlobalPosition.toLong))
+    pairs += ("eventCount" -> intVal(n.eventCount.toInt))
+    Structure.Value.Record(Chunk.from(pairs.result()))
+
+  private def decodeEventNotificationWire(v: Structure.Value): EventNotification =
+    val enObj = asObj(v, "eventNotification")
+    EventNotification(
+      streamId = must(StreamId.parse(asStr(field(enObj, "streamId", "en"), "streamId"))),
+      streamType = enObj
+        .get("streamType")
+        .map(x => must(StreamType.parse(asStr(x, "streamType"))))
+        .fold(Maybe.empty[StreamType])(Maybe.Present.apply),
+      lastGlobalPosition = must(
+        GlobalPosition.parse(
+          asDecimalLong(field(enObj, "lastGlobalPosition", "en"), "lastGlobalPosition")
+        )
+      ),
+      eventCount = must(BatchSize.parse(asInt(field(enObj, "eventCount", "en"), "eventCount")))
+    )
+
   private def encodeCatchUpStatus(status: CatchUpStatus): Structure.Value = status match
     case CatchUpStatus.CaughtUp                          => unitVariant("caughtUp")
     case CatchUpStatus.AdvancedPastPermanentGap(skipped) =>
@@ -65,6 +89,32 @@ class PostgresWireContractTest extends Test:
     case PgParam.Bytes(_)   => wireTag("bytes", obj("blobIndex" -> intVal(0)))
     case PgParam.Json(raw)  => wireTag("json", parseJson(raw, "PgParam.Json"))
 
+  private def encodePoolConfig(pc: PoolConfig): Structure.Value =
+    obj(
+      "minConnections" -> intVal(pc.minConnections),
+      "maxConnections" -> intVal(pc.maxConnections),
+      "acquireTimeoutMillis" -> longStr(pc.acquireTimeout.millis)
+    )
+
+  private def decodePoolConfig(v: Structure.Value): PoolConfig =
+    val pcObj = asObj(v, "poolConfig")
+    must(
+      PoolConfig.parse(
+        minConnections = asInt(field(pcObj, "minConnections", "pc"), "minConnections"),
+        maxConnections = asInt(field(pcObj, "maxConnections", "pc"), "maxConnections"),
+        acquireTimeout = must(
+          DurationMillis.parse(
+            asDecimalLong(field(pcObj, "acquireTimeoutMillis", "pc"), "acquireTimeoutMillis")
+          )
+        )
+      )
+    )
+
+  private def encodePollResult(r: NotificationPollResult): Structure.Value = r match
+    case NotificationPollResult.Received(n) => wireTag("received", encodeEventNotificationWire(n))
+    case NotificationPollResult.TimedOut    => unitVariant("timedOut")
+    case NotificationPollResult.Closed      => unitVariant("closed")
+
   "contracts/postgres/v1/wire-vectors.json" - {
     "contains wireVersion 1 and all 28 expected PostgreSQL sections" in {
       assert(asInt(field(root, "wireVersion", "root"), "wireVersion") == 1)
@@ -102,8 +152,9 @@ class PostgresWireContractTest extends Test:
     }
 
     "verifies connectionConfig, poolConfig, storeConfig, txSnapshot, eventNotification, gapPolicy, pendingGap, skippedGap, and catchUpStatuses" in {
-      // connectionConfig
-      val ccObj = asObj(field(pg, "connectionConfig", "pg"), "connectionConfig")
+      // connectionConfig round-trip
+      val ccRaw = field(pg, "connectionConfig", "pg")
+      val ccObj = asObj(ccRaw, "connectionConfig")
       val connCfg = must(
         PgConnectionConfig.parse(
           host = asStr(field(ccObj, "host", "cc"), "host"),
@@ -114,64 +165,68 @@ class PostgresWireContractTest extends Test:
         )
       )
       assert(
-        connCfg.host == "127.0.0.1" && connCfg.port == 5432 && connCfg.database == "eventing_test"
-      )
-
-      // poolConfig
-      val pcObj = asObj(field(pg, "poolConfig", "pg"), "poolConfig")
-      val poolCfg = must(
-        PoolConfig.parse(
-          minConnections = asInt(field(pcObj, "minConnections", "pc"), "minConnections"),
-          maxConnections = asInt(field(pcObj, "maxConnections", "pc"), "maxConnections"),
-          acquireTimeout = must(
-            DurationMillis.parse(
-              asDecimalLong(field(pcObj, "acquireTimeoutMillis", "pc"), "acquireTimeoutMillis")
-            )
-          )
+        jsonEquals(
+          obj(
+            "host" -> str(connCfg.host),
+            "port" -> intVal(connCfg.port),
+            "user" -> str(connCfg.user),
+            "password" -> str(connCfg.password),
+            "database" -> str(connCfg.database)
+          ),
+          ccRaw
         )
       )
-      assert(
-        poolCfg.minConnections == 1 && poolCfg.maxConnections == 16 && poolCfg.acquireTimeout.millis == 30000L
-      )
 
-      // storeConfig + clockModes
+      // poolConfig round-trip
+      val pcRaw = field(pg, "poolConfig", "pg")
+      val poolCfg = decodePoolConfig(pcRaw)
+      assert(jsonEquals(encodePoolConfig(poolCfg), pcRaw))
+
+      // storeConfig (including nested pool) + clockModes
       val clockModes = asObj(field(pg, "clockModes", "pg"), "clockModes")
       assert(clockModes.keySet == Set("system", "fixed", "custom"))
-      val scObj = asObj(field(pg, "storeConfig", "pg"), "storeConfig")
+      val scRaw = field(pg, "storeConfig", "pg")
+      val scObj = asObj(scRaw, "storeConfig")
       val schemaName = must(PgSchemaName.parse(asStr(field(scObj, "schema", "sc"), "schema")))
       val prefix = must(TablePrefix.parse(asStr(field(scObj, "tablePrefix", "sc"), "tablePrefix")))
       val channel =
         must(PgChannelName.parse(asStr(field(scObj, "notifyChannel", "sc"), "notifyChannel")))
-      assert(schemaName.value == "eventing_app")
-      assert(prefix.value == "mt_")
-      assert(channel.value == "eventing_events")
+      val nestedPool = decodePoolConfig(field(scObj, "pool", "sc"))
+      assert(
+        jsonEquals(
+          obj(
+            "clockMode" -> field(scObj, "clockMode", "sc"),
+            "schema" -> str(schemaName.value),
+            "tablePrefix" -> str(prefix.value),
+            "notifyChannel" -> str(channel.value),
+            "pool" -> encodePoolConfig(nestedPool)
+          ),
+          scRaw
+        )
+      )
 
       // txSnapshot (including UInt64 max 18446744073709551615)
-      val snapObj = asObj(field(pg, "txSnapshot", "pg"), "txSnapshot")
+      val snapRaw = field(pg, "txSnapshot", "pg")
+      val snapObj = asObj(snapRaw, "txSnapshot")
       val xmin = must(PgXid8.parse(asStr(field(snapObj, "xmin", "txSnapshot"), "xmin")))
       val xmax = must(PgXid8.parse(asStr(field(snapObj, "xmax", "txSnapshot"), "xmax")))
       val txSnap = must(PgTxSnapshot.parse(xmin, xmax))
-      assert(txSnap.xmin.asString == "9007199254740993")
-      assert(txSnap.xmax.asString == "18446744073709551615")
-
-      // eventNotification (domain parse + EventNotification.toJsonString/parseJson round-trip)
-      val enObj = asObj(field(pg, "eventNotification", "pg"), "eventNotification")
-      val notif = EventNotification(
-        streamId = must(StreamId.parse(asStr(field(enObj, "streamId", "en"), "streamId"))),
-        streamType = Maybe.Present(
-          must(StreamType.parse(asStr(field(enObj, "streamType", "en"), "streamType")))
-        ),
-        lastGlobalPosition = must(
-          GlobalPosition.parse(
-            asDecimalLong(field(enObj, "lastGlobalPosition", "en"), "lastGlobalPosition")
-          )
-        ),
-        eventCount = must(BatchSize.parse(asInt(field(enObj, "eventCount", "en"), "eventCount")))
+      assert(
+        jsonEquals(
+          obj("xmin" -> str(txSnap.xmin.asString), "xmax" -> str(txSnap.xmax.asString)),
+          snapRaw
+        )
       )
+
+      // eventNotification (wire round-trip + native NOTIFY JSON codec round-trip)
+      val enRaw = field(pg, "eventNotification", "pg")
+      val notif = decodeEventNotificationWire(enRaw)
+      assert(jsonEquals(encodeEventNotificationWire(notif), enRaw))
       assert(EventNotification.parseJson(notif.toJsonString) == Right(notif))
 
-      // gapPolicy
-      val gpObj = asObj(field(pg, "gapPolicy", "pg"), "gapPolicy")
+      // gapPolicy round-trip
+      val gpRaw = field(pg, "gapPolicy", "pg")
+      val gpObj = asObj(gpRaw, "gapPolicy")
       val gapPolicy = GapPolicy(
         stallWarningThreshold = must(
           DurationMillis.parse(
@@ -183,10 +238,19 @@ class PostgresWireContractTest extends Test:
         ),
         maxGapSpan = must(BatchSize.parse(asInt(field(gpObj, "maxGapSpan", "gp"), "maxGapSpan")))
       )
-      assert(gapPolicy.stallWarningThreshold.millis == 5000L && gapPolicy.maxGapSpan.toInt == 500)
+      assert(
+        jsonEquals(
+          obj(
+            "stallWarningThresholdMillis" -> longStr(gapPolicy.stallWarningThreshold.millis),
+            "maxGapSpan" -> intVal(gapPolicy.maxGapSpan.toInt)
+          ),
+          gpRaw
+        )
+      )
 
-      // pendingGap & skippedGap
-      val pendingObj = asObj(field(pg, "pendingGap", "pg"), "pendingGap")
+      // pendingGap & skippedGap round-trip
+      val pendingRaw = field(pg, "pendingGap", "pg")
+      val pendingObj = asObj(pendingRaw, "pendingGap")
       val pendingXid =
         must(PgXid8.parse(asStr(field(pendingObj, "observedXmax", "p"), "observedXmax")))
       val pending = PendingGap(
@@ -198,10 +262,19 @@ class PostgresWireContractTest extends Test:
         ),
         fenceXid = Maybe.Present(pendingXid)
       )
-      assert(pending.missingFrom.toLong == 42L)
-      assert(pending.fenceXid.exists(_.asString == "9007199254740995"))
+      assert(
+        jsonEquals(
+          obj(
+            "missingFrom" -> longStr(pending.missingFrom.toLong),
+            "observedAt" -> longStr(pending.observedAt.epochMillis),
+            "observedXmax" -> str(pending.fenceXid.fold("")(_.asString))
+          ),
+          pendingRaw
+        )
+      )
 
-      val skippedObj = asObj(field(pg, "skippedGap", "pg"), "skippedGap")
+      val skippedRaw = field(pg, "skippedGap", "pg")
+      val skippedObj = asObj(skippedRaw, "skippedGap")
       val skippedFrom =
         must(GlobalPosition.parse(asDecimalLong(field(skippedObj, "from", "s"), "from")))
       val skippedTo =
@@ -212,7 +285,15 @@ class PostgresWireContractTest extends Test:
         skippedCount = skippedTo.toLong - skippedFrom.toLong + 1L,
         provenByXmin = pendingXid
       )
-      assert(skipped.fromPosition.toLong == 42L && skipped.toPosition.toLong == 45L)
+      assert(
+        jsonEquals(
+          obj(
+            "from" -> longStr(skipped.fromPosition.toLong),
+            "through" -> longStr(skipped.toPosition.toLong)
+          ),
+          skippedRaw
+        )
+      )
 
       // catchUpStatuses
       val statuses = asObj(field(pg, "catchUpStatuses", "pg"), "catchUpStatuses")
@@ -286,22 +367,43 @@ class PostgresWireContractTest extends Test:
       val expectedPgSql = asStr(field(pg, "pgSql", "pg"), "pgSql")
       assert(RawSql(rawSqlText).prepare.asString == expectedPgSql)
 
-      // pgQuery & statements
-      val qObj = asObj(field(pg, "pgQuery", "pg"), "pgQuery")
+      // Construct a real Scala PgQuery and compare its prepared SQL + encoded params against pgQuery vector!
+      val qRaw = field(pg, "pgQuery", "pg")
+      val builtQuery = PgQuery
+        .sql("SELECT * FROM docs WHERE id = ")
+        .param(PgParam.Text("doc-1"))
+        .sql(" AND payload ? ")
+        .param(PgParam.Text("amount"))
       assert(
-        asStr(
-          field(qObj, "sql", "pgQuery"),
-          "sql"
-        ) == "SELECT * FROM docs WHERE id = $1 AND payload ?? $2"
-      )
-      assert(asSeq(field(qObj, "params", "pgQuery"), "params").length == 2)
-      assert(
-        asObj(field(pg, "statements", "pg"), "statements").keySet == Set(
-          "query",
-          "rawSql",
-          "prepared"
+        jsonEquals(
+          obj(
+            "sql" -> str(builtQuery.toPgSql.asString),
+            "params" -> Structure.Value.Sequence(builtQuery.params.map(encodePgParam))
+          ),
+          qRaw
         )
       )
+
+      // Verify statements: RawSql(rawStmtSql).prepare.asString == preparedStmtSql
+      val stmts = asObj(field(pg, "statements", "pg"), "statements")
+      assert(stmts.keySet == Set("query", "rawSql", "prepared"))
+      val rawStmtSql = asStr(
+        field(
+          asObj(field(asObj(field(stmts, "rawSql", "stmts"), "s"), "rawSql", "s"), "s"),
+          "sql",
+          "s"
+        ),
+        "statements.rawSql.sql"
+      )
+      val preparedStmtSql = asStr(
+        field(
+          asObj(field(asObj(field(stmts, "prepared", "stmts"), "s"), "prepared", "s"), "s"),
+          "sql",
+          "s"
+        ),
+        "statements.prepared.sql"
+      )
+      assert(RawSql(rawStmtSql).prepare.asString == preparedStmtSql)
 
       // dbValues, dbRow, execResult
       val dbValues = asObj(field(pg, "dbValues", "pg"), "dbValues")
@@ -327,14 +429,31 @@ class PostgresWireContractTest extends Test:
       assert(lockKey.toLong == -9007199254740993L)
       assert(jsonEquals(field(leases, "alreadyHeld", "leases"), unitVariant("alreadyHeld")))
 
-      // notificationPollResults
+      // notificationPollResults: decode received into NotificationPollResult.Received and round-trip!
       val polls = asObj(field(pg, "notificationPollResults", "pg"), "notificationPollResults")
       assert(polls.keySet == Set("received", "timedOut", "closed"))
-      assert(jsonEquals(field(polls, "timedOut", "polls"), unitVariant("timedOut")))
-      assert(jsonEquals(field(polls, "closed", "polls"), unitVariant("closed")))
+      val receivedNotif = decodeEventNotificationWire(
+        field(asObj(field(polls, "received", "polls"), "received"), "received", "received")
+      )
+      assert(
+        jsonEquals(
+          encodePollResult(NotificationPollResult.Received(receivedNotif)),
+          field(polls, "received", "polls")
+        )
+      )
+      assert(
+        jsonEquals(
+          encodePollResult(NotificationPollResult.TimedOut),
+          field(polls, "timedOut", "polls")
+        )
+      )
+      assert(
+        jsonEquals(encodePollResult(NotificationPollResult.Closed), field(polls, "closed", "polls"))
+      )
 
       // gapCatchUpSummary
-      val sumObj = asObj(field(pg, "gapCatchUpSummary", "pg"), "gapCatchUpSummary")
+      val sumRaw = field(pg, "gapCatchUpSummary", "pg")
+      val sumObj = asObj(sumRaw, "gapCatchUpSummary")
       val summary = GapCatchUpSummary(
         eventsProcessed = asInt(field(sumObj, "eventsProcessed", "sum"), "eventsProcessed"),
         lastCheckpoint = Maybe.Present(
@@ -353,14 +472,67 @@ class PostgresWireContractTest extends Test:
           )
         )
       )
-      assert(summary.eventsProcessed == 7)
-      assert(summary.lastCheckpoint.exists(_.toLong == 9007199254740993L))
-      assert(jsonEquals(encodeCatchUpStatus(summary.status), field(sumObj, "status", "sum")))
+      assert(
+        jsonEquals(
+          obj(
+            "eventsProcessed" -> intVal(summary.eventsProcessed),
+            "lastPosition" -> longStr(summary.lastCheckpoint.fold(0L)(_.toLong)),
+            "status" -> encodeCatchUpStatus(summary.status)
+          ),
+          sumRaw
+        )
+      )
     }
 
     "verifies all PostgreSQL error contract sections (coordinator, listener, config, connection, snapshot, sqlstate, bridge)" in {
-      // coordinatorErrors
+      // coordinatorErrors: extract inputs from JSON, construct Scala types, encode and compare!
       val coordErrs = asObj(field(pg, "coordinatorErrors", "pg"), "coordinatorErrors")
+      val coordConnReason = asStr(
+        field(
+          asObj(
+            field(asObj(field(coordErrs, "connectionError", "ce"), "ce"), "connectionError", "ce"),
+            "ce"
+          ),
+          "reason",
+          "ce"
+        ),
+        "coordinatorErrors.connectionError.reason"
+      )
+      val coordConnErr: PgCoordinatorError = PgCoordinatorError.ConnectionError(coordConnReason)
+      val coordConnWire = coordConnErr match
+        case PgCoordinatorError.ConnectionError(r) =>
+          wireTag("connectionError", obj("reason" -> str(r)))
+        case other => throw new AssertionError(s"Unexpected PgCoordinatorError: $other")
+      assert(jsonEquals(coordConnWire, field(coordErrs, "connectionError", "ce")))
+
+      val coordRelLock = asDecimalLong(
+        field(
+          asObj(
+            field(
+              asObj(field(coordErrs, "leaseAlreadyReleased", "ce"), "ce"),
+              "leaseAlreadyReleased",
+              "ce"
+            ),
+            "ce"
+          ),
+          "lockKey",
+          "ce"
+        ),
+        "coordinatorErrors.leaseAlreadyReleased.lockKey"
+      )
+      val unlockKey = AdvisoryLockKey.fromLong(coordRelLock)
+      val coordUnlockErr: PgCoordinatorError = PgCoordinatorError.UnlockFailed(unlockKey)
+      assert(
+        coordUnlockErr == PgCoordinatorError.UnlockFailed(
+          AdvisoryLockKey.fromLong(-9007199254740993L)
+        )
+      )
+      assert(
+        jsonEquals(
+          wireTag("leaseAlreadyReleased", obj("lockKey" -> longStr(unlockKey.toLong))),
+          field(coordErrs, "leaseAlreadyReleased", "ce")
+        )
+      )
       assert(
         coordErrs.keySet == Set(
           "connectionError",
@@ -370,11 +542,29 @@ class PostgresWireContractTest extends Test:
           "leaseAlreadyReleased"
         )
       )
-      val _ = PgCoordinatorError.ConnectionError("connection refused")
-      val _ = PgCoordinatorError.LeaseAlreadyReleased
 
-      // listenerErrors
+      // listenerErrors: feed invalidPayload directly into EventNotification.parseJson and verify InvalidJson!
       val listErrs = asObj(field(pg, "listenerErrors", "pg"), "listenerErrors")
+      val badPayloadObj = asObj(
+        field(asObj(field(listErrs, "invalidPayload", "le"), "le"), "invalidPayload", "le"),
+        "le"
+      )
+      val badPayloadText = asStr(field(badPayloadObj, "payload", "le"), "invalidPayload.payload")
+      val badPayloadChan = asStr(field(badPayloadObj, "channel", "le"), "invalidPayload.channel")
+      val parsedInvalidNotif = EventNotification.parseJson(badPayloadText)
+      assert(parsedInvalidNotif match
+        case Left(EventNotificationError.InvalidJson(_)) => true
+        case _                                           => false)
+      assert(must(PgChannelName.parse(badPayloadChan)).value == badPayloadChan)
+      val concurrentWait: PgListenerError = PgListenerError.ConcurrentWait
+      assert(
+        jsonEquals(
+          concurrentWait match
+            case PgListenerError.ConcurrentWait => unitVariant("concurrentWait")
+            case other => throw new AssertionError(s"Unexpected PgListenerError: $other"),
+          field(listErrs, "concurrentWait", "le")
+        )
+      )
       assert(
         listErrs.keySet == Set(
           "connectionError",
@@ -384,63 +574,162 @@ class PostgresWireContractTest extends Test:
           "concurrentWait"
         )
       )
-      val _ = PgListenerError.ConcurrentWait
-      assert(EventNotification.parseJson("not-json").isLeft)
 
-      // configErrors
+      // configErrors: read inputs from JSON, parse with Scala smart constructors, re-encode, compare!
       val cfgErrs = asObj(field(pg, "configErrors", "pg"), "configErrors")
-      assert(
-        PgSchemaName
-          .parse("")
-          .left
-          .exists(_ == PgConfigError.EmptyIdentifier(PgIdentifierField.Schema, ""))
+      val emptyIdObj = asObj(
+        field(asObj(field(cfgErrs, "emptyIdentifier", "cfg"), "cfg"), "emptyIdentifier", "cfg"),
+        "cfg"
       )
-      assert(DurationMillis.parse(0L).left.exists(_ == PgConfigError.NonPositiveDuration(0L)))
-      assert(
-        PoolConfig
-          .parse(minConnections = 5, maxConnections = 2)
-          .left
-          .exists(_ == PgConfigError.MinExceedsMaxConnections(5, 2))
+      val emptyIdInput = asStr(field(emptyIdObj, "input", "cfg"), "emptyIdentifier.input")
+      val emptyIdWire = PgSchemaName.parse(emptyIdInput) match
+        case Left(PgConfigError.EmptyIdentifier(PgIdentifierField.Schema, inp)) =>
+          wireTag("emptyIdentifier", obj("field" -> unitVariant("schema"), "input" -> str(inp)))
+        case other => throw new AssertionError(s"Expected EmptyIdentifier(Schema), got $other")
+      assert(jsonEquals(emptyIdWire, field(cfgErrs, "emptyIdentifier", "cfg")))
+
+      val nonPosDurInput = asDecimalLong(
+        field(
+          asObj(
+            field(
+              asObj(field(cfgErrs, "nonPositiveDuration", "cfg"), "cfg"),
+              "nonPositiveDuration",
+              "cfg"
+            ),
+            "cfg"
+          ),
+          "millis",
+          "cfg"
+        ),
+        "nonPositiveDuration.millis"
       )
-      assert(
-        cfgErrs.keySet == Set("emptyIdentifier", "nonPositiveDuration", "minExceedsMaxConnections")
+      val nonPosDurWire = DurationMillis.parse(nonPosDurInput) match
+        case Left(PgConfigError.NonPositiveDuration(ms)) =>
+          wireTag("nonPositiveDuration", obj("millis" -> longStr(ms)))
+        case other => throw new AssertionError(s"Expected NonPositiveDuration, got $other")
+      assert(jsonEquals(nonPosDurWire, field(cfgErrs, "nonPositiveDuration", "cfg")))
+
+      val minMaxObj = asObj(
+        field(
+          asObj(field(cfgErrs, "minExceedsMaxConnections", "cfg"), "cfg"),
+          "minExceedsMaxConnections",
+          "cfg"
+        ),
+        "cfg"
       )
+      val minConn = asInt(field(minMaxObj, "minConnections", "cfg"), "minConnections")
+      val maxConn = asInt(field(minMaxObj, "maxConnections", "cfg"), "maxConnections")
+      val minMaxWire = PoolConfig.parse(minConnections = minConn, maxConnections = maxConn) match
+        case Left(PgConfigError.MinExceedsMaxConnections(mn, mx)) =>
+          wireTag(
+            "minExceedsMaxConnections",
+            obj("minConnections" -> intVal(mn), "maxConnections" -> intVal(mx))
+          )
+        case other => throw new AssertionError(s"Expected MinExceedsMaxConnections, got $other")
+      assert(jsonEquals(minMaxWire, field(cfgErrs, "minExceedsMaxConnections", "cfg")))
 
       // connectionConfigErrors
       val connErrs = asObj(field(pg, "connectionConfigErrors", "pg"), "connectionConfigErrors")
-      assert(
-        PgConnectionConfig
-          .parse(host = "", port = 5432, user = "u", password = "p", database = "d")
-          .left
-          .exists(_ == PgConnectionConfigError.EmptyField(PgConnectionField.Host, ""))
+      val emptyFieldObj = asObj(
+        field(asObj(field(connErrs, "emptyField", "ce"), "ce"), "emptyField", "ce"),
+        "ce"
       )
-      assert(
-        PgConnectionConfig
-          .parse(host = "localhost", port = 70000, user = "u", password = "p", database = "d")
-          .left
-          .exists(_ == PgConnectionConfigError.InvalidPort(70000))
+      val emptyHostWire = PgConnectionConfig
+        .parse(
+          host = asStr(field(emptyFieldObj, "input", "ce"), "emptyField.input"),
+          port = 5432,
+          user = "u",
+          password = "p",
+          database = "d"
+        ) match
+        case Left(PgConnectionConfigError.EmptyField(PgConnectionField.Host, inp)) =>
+          wireTag("emptyField", obj("field" -> unitVariant("host"), "input" -> str(inp)))
+        case other => throw new AssertionError(s"Expected EmptyField(Host), got $other")
+      assert(jsonEquals(emptyHostWire, field(connErrs, "emptyField", "ce")))
+
+      val badPortInput = asInt(
+        field(
+          asObj(
+            field(asObj(field(connErrs, "invalidPort", "ce"), "ce"), "invalidPort", "ce"),
+            "ce"
+          ),
+          "port",
+          "ce"
+        ),
+        "invalidPort.port"
       )
-      assert(connErrs.keySet == Set("emptyField", "invalidPort"))
+      val badPortWire = PgConnectionConfig
+        .parse(
+          host = "localhost",
+          port = badPortInput,
+          user = "u",
+          password = "p",
+          database = "d"
+        ) match
+        case Left(PgConnectionConfigError.InvalidPort(p)) =>
+          wireTag("invalidPort", obj("port" -> intVal(p)))
+        case other => throw new AssertionError(s"Expected InvalidPort, got $other")
+      assert(jsonEquals(badPortWire, field(connErrs, "invalidPort", "ce")))
 
       // snapshotErrors
       val snapErrs = asObj(field(pg, "snapshotErrors", "pg"), "snapshotErrors")
-      assert(PgXid8.parse("0").left.exists(_ == PgSnapshotError.ZeroXid8))
-      assert(
-        PgTxSnapshot
-          .parse(must(PgXid8.parse("10")), must(PgXid8.parse("5")))
-          .left
-          .exists(
-            _ == PgSnapshotError
-              .XminExceedsXmax(must(PgXid8.parse("10")), must(PgXid8.parse("5")))
-          )
+      val zeroXidWire = PgXid8.parse("0") match
+        case Left(PgSnapshotError.ZeroXid8) => unitVariant("zeroXid")
+        case other => throw new AssertionError(s"Expected ZeroXid8, got $other")
+      assert(jsonEquals(zeroXidWire, field(snapErrs, "zeroXid", "se")))
+
+      val xminGtObj = asObj(
+        field(asObj(field(snapErrs, "xminExceedsXmax", "se"), "se"), "xminExceedsXmax", "se"),
+        "se"
       )
-      assert(snapErrs.keySet == Set("zeroXid", "xminExceedsXmax"))
+      val badXmin = must(PgXid8.parse(asStr(field(xminGtObj, "xmin", "se"), "xmin")))
+      val badXmax = must(PgXid8.parse(asStr(field(xminGtObj, "xmax", "se"), "xmax")))
+      val xminGtWire = PgTxSnapshot.parse(badXmin, badXmax) match
+        case Left(PgSnapshotError.XminExceedsXmax(mn, mx)) =>
+          wireTag("xminExceedsXmax", obj("xmin" -> str(mn.asString), "xmax" -> str(mx.asString)))
+        case other => throw new AssertionError(s"Expected XminExceedsXmax, got $other")
+      assert(jsonEquals(xminGtWire, field(snapErrs, "xminExceedsXmax", "se")))
 
       // sqlStateErrors
       val sqlStateErrs = asObj(field(pg, "sqlStateErrors", "pg"), "sqlStateErrors")
-      assert(SqlState.parse("235") == Left(SqlStateError.InvalidLength("235", 3)))
-      assert(SqlState.parse("2350!") == Left(SqlStateError.InvalidCharacter("2350!", '!')))
-      assert(sqlStateErrs.keySet == Set("invalidLength", "invalidCharacter"))
+      val badLenInput = asStr(
+        field(
+          asObj(
+            field(asObj(field(sqlStateErrs, "invalidLength", "ss"), "ss"), "invalidLength", "ss"),
+            "ss"
+          ),
+          "input",
+          "ss"
+        ),
+        "invalidLength.input"
+      )
+      val badLenWire = SqlState.parse(badLenInput) match
+        case Left(SqlStateError.InvalidLength(inp, len)) =>
+          wireTag("invalidLength", obj("input" -> str(inp), "actualLength" -> intVal(len)))
+        case other => throw new AssertionError(s"Expected SqlStateError.InvalidLength, got $other")
+      assert(jsonEquals(badLenWire, field(sqlStateErrs, "invalidLength", "ss")))
+
+      val badCharInput = asStr(
+        field(
+          asObj(
+            field(
+              asObj(field(sqlStateErrs, "invalidCharacter", "ss"), "ss"),
+              "invalidCharacter",
+              "ss"
+            ),
+            "ss"
+          ),
+          "input",
+          "ss"
+        ),
+        "invalidCharacter.input"
+      )
+      val badCharWire = SqlState.parse(badCharInput) match
+        case Left(SqlStateError.InvalidCharacter(inp, ch)) =>
+          wireTag("invalidCharacter", obj("input" -> str(inp), "ch" -> str(ch.toString)))
+        case other =>
+          throw new AssertionError(s"Expected SqlStateError.InvalidCharacter, got $other")
+      assert(jsonEquals(badCharWire, field(sqlStateErrs, "invalidCharacter", "ss")))
 
       // bridgeErrors (MoonBit C-ABI bridge section — structural validation)
       val bridgeErrs = asObj(field(pg, "bridgeErrors", "pg"), "bridgeErrors")

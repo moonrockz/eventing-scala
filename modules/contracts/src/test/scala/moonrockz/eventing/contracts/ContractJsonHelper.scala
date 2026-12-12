@@ -89,7 +89,10 @@ private[contracts] object ContractJsonHelper:
     else if d == Double.NegativeInfinity then str("-Infinity")
     else Structure.Value.Decimal(d)
 
-  /** Order-independent structural JSON equality normalizing integer, decimal, and BigNum leaves. */
+  /** Order-independent structural JSON equality normalizing integer, decimal, and BigNum leaves,
+    * without silently deduplicating duplicate object keys or calling `BigDecimal` on non-finite
+    * doubles.
+    */
   def jsonEquals(a: Structure.Value, b: Structure.Value): Boolean =
     (a, b) match
       case (Structure.Value.Null, Structure.Value.Null)             => true
@@ -99,9 +102,9 @@ private[contracts] object ContractJsonHelper:
       case (Structure.Value.Decimal(x), Structure.Value.Decimal(y)) =>
         (x.isNaN && y.isNaN) || x == y
       case (Structure.Value.Decimal(x), Structure.Value.BigNum(y)) =>
-        BigDecimal(x) == y
+        !x.isNaN && !x.isInfinite && BigDecimal(x) == y
       case (Structure.Value.BigNum(x), Structure.Value.Decimal(y)) =>
-        x == BigDecimal(y)
+        !y.isNaN && !y.isInfinite && x == BigDecimal(y)
       case (Structure.Value.Integer(x), Structure.Value.BigNum(y)) =>
         y.isWhole && y.isValidLong && x == y.toLong
       case (Structure.Value.BigNum(x), Structure.Value.Integer(y)) =>
@@ -112,6 +115,9 @@ private[contracts] object ContractJsonHelper:
       case (Structure.Value.Record(xs), Structure.Value.Record(ys)) =>
         val xm = xs.toMap
         val ym = ys.toMap
-        xm.keySet == ym.keySet && xm.forall { case (k, xv) => jsonEquals(xv, ym(k)) }
+        xs.length == xm.size &&
+        ys.length == ym.size &&
+        xm.keySet == ym.keySet &&
+        xm.forall { case (k, xv) => ym.get(k).exists(yv => jsonEquals(xv, yv)) }
       case _ => false
 end ContractJsonHelper

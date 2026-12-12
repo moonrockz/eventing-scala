@@ -496,10 +496,12 @@ lazy val contracts = crossProject(JVMPlatform, JSPlatform, NativePlatform)
       kyo("kyo-schema-json") % Test
     ),
     Test / sourceGenerators += Def.task {
-      ContractsPlugin.generateFixtureSource(
-        contractsDir = (ThisBuild / baseDirectory).value / "contracts",
-        managedDir = (Test / sourceManaged).value
-      )
+      Def.uncached {
+        ContractsPlugin.generateFixtureSource(
+          contractsDir = (ThisBuild / baseDirectory).value / "contracts",
+          managedDir = (Test / sourceManaged).value
+        )
+      }
     }.taskValue,
     kyoDependencyCheckSettings
   )

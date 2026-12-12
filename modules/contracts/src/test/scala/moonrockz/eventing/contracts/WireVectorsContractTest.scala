@@ -29,12 +29,14 @@ class WireVectorsContractTest extends Test:
 
   private def decodeExpectedVersion(v: Structure.Value): ExpectedVersion =
     val m = asObj(v, "ExpectedVersion")
-    if m.contains("any") then ExpectedVersion.Any
-    else if m.contains("noStream") then ExpectedVersion.NoStream
-    else if m.contains("streamExists") then ExpectedVersion.StreamExists
-    else if m.contains("exact") then
-      ExpectedVersion.Exact(must(StreamVersion.parse(asDecimalLong(m("exact"), "exact"))))
-    else throw new AssertionError(s"Unknown ExpectedVersion: $v")
+    m.get("exact") match
+      case Some(exactVal) =>
+        ExpectedVersion.Exact(must(StreamVersion.parse(asDecimalLong(exactVal, "exact"))))
+      case None =>
+        if m.contains("any") then ExpectedVersion.Any
+        else if m.contains("noStream") then ExpectedVersion.NoStream
+        else if m.contains("streamExists") then ExpectedVersion.StreamExists
+        else throw new AssertionError(s"Unknown ExpectedVersion: $v")
 
   private def encodeReadDirection(d: ReadDirection): Structure.Value = d match
     case ReadDirection.Forward  => unitVariant("forward")
@@ -46,6 +48,20 @@ class WireVectorsContractTest extends Test:
     else if m.contains("backward") then ReadDirection.Backward
     else throw new AssertionError(s"Unknown ReadDirection: $v")
 
+  private def encodeReadStreamOptions(rso: ReadStreamOptions): Structure.Value =
+    val pairs = Vector.newBuilder[(String, Structure.Value)]
+    rso.fromVersion.foreach(v => pairs += ("fromVersion" -> longStr(v.toLong)))
+    pairs += ("direction" -> encodeReadDirection(rso.direction))
+    rso.batchSize.foreach(b => pairs += ("batchSize" -> intVal(b.toInt)))
+    Structure.Value.Record(Chunk.from(pairs.result()))
+
+  private def encodeReadAllOptions(rao: ReadAllOptions): Structure.Value =
+    val pairs = Vector.newBuilder[(String, Structure.Value)]
+    rao.afterPosition.foreach(p => pairs += ("afterPosition" -> longStr(p.toLong)))
+    rao.streamType.foreach(st => pairs += ("streamType" -> str(st.value)))
+    rao.batchSize.foreach(b => pairs += ("batchSize" -> intVal(b.toInt)))
+    Structure.Value.Record(Chunk.from(pairs.result()))
+
   private def encodePayload(p: Payload): Structure.Value = p match
     case Payload.Json(value)   => wireTag("json", value)
     case Payload.Binary(_, ct) =>
@@ -53,16 +69,19 @@ class WireVectorsContractTest extends Test:
 
   private def decodePayload(v: Structure.Value): Payload =
     val m = asObj(v, "Payload")
-    if m.contains("json") then Payload.Json(m("json"))
-    else if m.contains("binary") then
-      val b = asObj(m("binary"), "binary")
-      if asInt(field(b, "blobIndex", "binary"), "blobIndex") != 0 then
-        throw new AssertionError("Expected blobIndex 0")
-      Payload.Binary(
-        Chunk(1.toByte, 2.toByte),
-        must(ContentType.parse(asStr(field(b, "contentType", "binary"), "contentType")))
-      )
-    else throw new AssertionError(s"Unknown Payload: $v")
+    m.get("json") match
+      case Some(jsonVal) => Payload.Json(jsonVal)
+      case None          =>
+        m.get("binary") match
+          case Some(binVal) =>
+            val b = asObj(binVal, "binary")
+            if asInt(field(b, "blobIndex", "binary"), "blobIndex") != 0 then
+              throw new AssertionError("Expected blobIndex 0")
+            Payload.Binary(
+              Chunk(1.toByte, 2.toByte),
+              must(ContentType.parse(asStr(field(b, "contentType", "binary"), "contentType")))
+            )
+          case None => throw new AssertionError(s"Unknown Payload: $v")
 
   private def encodeMetadata(meta: EventMetadata): Structure.Value =
     val pairs = Vector.newBuilder[(String, Structure.Value)]
@@ -139,6 +158,25 @@ class WireVectorsContractTest extends Test:
       data = decodePayload(field(m, "data", "StoredEvent"))
     )
 
+  private def encodeAppendResult(ar: AppendResult): Structure.Value =
+    val pairs = Vector.newBuilder[(String, Structure.Value)]
+    pairs += ("streamId" -> str(ar.streamId.value))
+    ar.nextExpectedVersion.foreach(v => pairs += ("nextExpectedVersion" -> longStr(v.toLong)))
+    ar.lastGlobalPosition.foreach(p => pairs += ("lastGlobalPosition" -> longStr(p.toLong)))
+    pairs += ("recordedEvents" -> Structure.Value.Sequence(
+      ar.recordedEvents.map(encodeStoredEvent)
+    ))
+    Structure.Value.Record(Chunk.from(pairs.result()))
+
+  private def encodeSnapshot(snap: Snapshot): Structure.Value =
+    obj(
+      "streamId" -> str(snap.streamId.value),
+      "streamVersion" -> longStr(snap.streamVersion.toLong),
+      "schemaVersion" -> intVal(snap.schemaVersion.toInt),
+      "payload" -> encodePayload(snap.payload),
+      "recordedAt" -> longStr(snap.recordedAt.epochMillis)
+    )
+
   private def encodePayloadKind(k: PayloadKind): Structure.Value = k match
     case PayloadKind.Json   => unitVariant("json")
     case PayloadKind.Binary => unitVariant("binary")
@@ -199,7 +237,8 @@ class WireVectorsContractTest extends Test:
         assert(jsonEquals(encodeReadDirection(decodeReadDirection(v)), v))
       }
 
-      val rsoJson = asObj(field(root, "readStreamOptions", "wire"), "readStreamOptions")
+      val rsoRaw = field(root, "readStreamOptions", "wire")
+      val rsoJson = asObj(rsoRaw, "readStreamOptions")
       val rso = ReadStreamOptions(
         fromVersion = Maybe.Present(
           must(
@@ -211,11 +250,10 @@ class WireVectorsContractTest extends Test:
           must(BatchSize.parse(asInt(field(rsoJson, "batchSize", "rso"), "batchSize")))
         )
       )
-      assert(rso.fromVersion.exists(_.toLong == 5L))
-      assert(rso.direction == ReadDirection.Backward)
-      assert(rso.batchSize.exists(_.toInt == 50))
+      assert(jsonEquals(encodeReadStreamOptions(rso), rsoRaw))
 
-      val raoJson = asObj(field(root, "readAllOptions", "wire"), "readAllOptions")
+      val raoRaw = field(root, "readAllOptions", "wire")
+      val raoJson = asObj(raoRaw, "readAllOptions")
       val rao = ReadAllOptions(
         afterPosition = Maybe.Present(
           must(
@@ -231,9 +269,7 @@ class WireVectorsContractTest extends Test:
           must(BatchSize.parse(asInt(field(raoJson, "batchSize", "rao"), "batchSize")))
         )
       )
-      assert(rao.afterPosition.exists(_.toLong == 9007199254740993L))
-      assert(rao.streamType.exists(_.value == "account"))
-      assert(rao.batchSize.exists(_.toInt == 25))
+      assert(jsonEquals(encodeReadAllOptions(rao), raoRaw))
 
       val payloads = asObj(field(root, "payloads", "wire"), "payloads")
       payloads.values.foreach(v => assert(jsonEquals(encodePayload(decodePayload(v)), v)))
@@ -250,7 +286,8 @@ class WireVectorsContractTest extends Test:
       assert(se.globalPosition.toLong == Long.MaxValue)
       assert(jsonEquals(encodeStoredEvent(se), seJson))
 
-      val arJson = asObj(field(root, "appendResult", "wire"), "appendResult")
+      val arRaw = field(root, "appendResult", "wire")
+      val arJson = asObj(arRaw, "appendResult")
       val ar = AppendResult(
         streamId = must(StreamId.parse(asStr(field(arJson, "streamId", "ar"), "streamId"))),
         nextExpectedVersion = Maybe.Present(
@@ -270,10 +307,10 @@ class WireVectorsContractTest extends Test:
         recordedEvents =
           asSeq(field(arJson, "recordedEvents", "ar"), "recordedEvents").map(decodeStoredEvent)
       )
-      assert(ar.recordedEvents.length == 1)
-      assert(ar.lastGlobalPosition.exists(_.toLong == Long.MaxValue))
+      assert(jsonEquals(encodeAppendResult(ar), arRaw))
 
-      val snapJson = asObj(field(root, "snapshot", "wire"), "snapshot")
+      val snapRaw = field(root, "snapshot", "wire")
+      val snapJson = asObj(snapRaw, "snapshot")
       val snap = Snapshot(
         streamId = must(StreamId.parse(asStr(field(snapJson, "streamId", "snap"), "streamId"))),
         streamVersion = must(
@@ -289,8 +326,7 @@ class WireVectorsContractTest extends Test:
           Timestamp.parse(asDecimalLong(field(snapJson, "recordedAt", "snap"), "recordedAt"))
         )
       )
-      assert(snap.streamVersion.toLong == 10L)
-      assert(snap.recordedAt.epochMillis == 1733700000999L)
+      assert(jsonEquals(encodeSnapshot(snap), snapRaw))
 
       val sp = asObj(field(root, "snapshotPolicies", "wire"), "snapshotPolicies")
       assert(jsonEquals(field(sp, "never", "sp"), unitVariant("never")))
@@ -304,12 +340,69 @@ class WireVectorsContractTest extends Test:
         )
       )
 
+      // Primitive errors: read inputs from JSON, parse with Scala smart constructors, re-encode, and compare!
       val pe = asObj(field(root, "primitiveErrors", "wire"), "primitiveErrors")
-      assert(StreamId.parse("").left.exists(_.rule == IdentifierRule.Empty))
-      assert(StreamVersion.parse(0L).left.exists(_.value == 0L))
-      assert(Timestamp.parse(-1L) == Left(TimestampError.Negative(-1L)))
-      assert(BatchSize.parse(0).left.exists(_.value == 0L))
-      assert(pe.size == 4)
+      val emptyInput = asStr(
+        field(
+          asObj(field(asObj(field(pe, "streamIdEmpty", "pe"), "pe"), "empty", "pe"), "pe"),
+          "input",
+          "pe"
+        ),
+        "streamIdEmpty.input"
+      )
+      val emptyErrWire = StreamId.parse(emptyInput) match
+        case Left(IdentifierError(_, inp, IdentifierRule.Empty)) =>
+          wireTag("empty", obj("input" -> str(inp)))
+        case other => throw new AssertionError(s"Expected StreamId Empty, got $other")
+      assert(jsonEquals(emptyErrWire, field(pe, "streamIdEmpty", "pe")))
+
+      val nonPosVerInput = asDecimalLong(
+        field(
+          asObj(
+            field(asObj(field(pe, "streamVersionNonPositive", "pe"), "pe"), "nonPositive", "pe"),
+            "pe"
+          ),
+          "value",
+          "pe"
+        ),
+        "streamVersionNonPositive.value"
+      )
+      val nonPosVerWire = StreamVersion.parse(nonPosVerInput) match
+        case Left(NonPositiveError(NumericKind.StreamVersion, v)) =>
+          wireTag("nonPositive", obj("value" -> longStr(v)))
+        case other => throw new AssertionError(s"Expected StreamVersion NonPositive, got $other")
+      assert(jsonEquals(nonPosVerWire, field(pe, "streamVersionNonPositive", "pe")))
+
+      val negTsInput = asDecimalLong(
+        field(
+          asObj(field(asObj(field(pe, "timestampNegative", "pe"), "pe"), "negative", "pe"), "pe"),
+          "epochMillis",
+          "pe"
+        ),
+        "timestampNegative.epochMillis"
+      )
+      val negTsWire = Timestamp.parse(negTsInput) match
+        case Left(TimestampError.Negative(ms)) =>
+          wireTag("negative", obj("epochMillis" -> longStr(ms)))
+        case other => throw new AssertionError(s"Expected Timestamp Negative, got $other")
+      assert(jsonEquals(negTsWire, field(pe, "timestampNegative", "pe")))
+
+      val nonPosBatchInput = asInt(
+        field(
+          asObj(
+            field(asObj(field(pe, "batchSizeNonPositive", "pe"), "pe"), "nonPositive", "pe"),
+            "pe"
+          ),
+          "value",
+          "pe"
+        ),
+        "batchSizeNonPositive.value"
+      )
+      val nonPosBatchWire = BatchSize.parse(nonPosBatchInput) match
+        case Left(NonPositiveError(NumericKind.BatchSize, v)) =>
+          wireTag("nonPositive", obj("value" -> intVal(v.toInt)))
+        case other => throw new AssertionError(s"Expected BatchSize NonPositive, got $other")
+      assert(jsonEquals(nonPosBatchWire, field(pe, "batchSizeNonPositive", "pe")))
 
       val ese = asObj(field(root, "eventStoreErrors", "wire"), "eventStoreErrors")
       val sid = must(StreamId.parse("account-1"))
@@ -446,7 +539,10 @@ class WireVectorsContractTest extends Test:
       val delOp = IdbProjectionOp.Delete(balStore, "acct-1")
       val encodeOp: IdbProjectionOp => Structure.Value = {
         case IdbProjectionOp.Put(s, k, v) =>
-          wireTag("put", obj("store" -> str(s.asString), "key" -> str(k), "value" -> encodePv(v)))
+          wireTag(
+            "put",
+            obj("store" -> str(s.asString), "key" -> str(k), "value" -> encodePv(v))
+          )
         case IdbProjectionOp.Delete(s, k) =>
           wireTag("delete", obj("store" -> str(s.asString), "key" -> str(k)))
       }
@@ -454,8 +550,6 @@ class WireVectorsContractTest extends Test:
       assert(jsonEquals(encodeOp(delOp), field(idbOps, "delete", "ops")))
 
       val idbOpenErrs = asObj(field(idb, "openErrors", "idb"), "openErrors")
-      val idbUnavail: IndexedDbOpenError = IndexedDbOpenError.Unavailable("indexedDB missing")
-      val idbVerLow: IndexedDbOpenError = IndexedDbOpenError.VersionTooLow(1L, Maybe.Present(2L))
       val encodeIdbOpenErr: IndexedDbOpenError => Structure.Value = {
         case IndexedDbOpenError.Unavailable(reason) =>
           wireTag("unavailable", obj("reason" -> str(reason)))
@@ -464,13 +558,30 @@ class WireVectorsContractTest extends Test:
             "versionTooLow",
             obj("requested" -> longStr(req), "existing" -> longStr(ex.getOrElse(0L)))
           )
-        case other => throw new AssertionError(s"Unexpected IndexedDbOpenError: $other")
+        case IndexedDbOpenError.UnsupportedSchemaVersion(f, s) =>
+          wireTag("unsupportedSchemaVersion", obj("found" -> intVal(f), "supported" -> intVal(s)))
+        case IndexedDbOpenError.MissingEventingStores(missing) =>
+          wireTag("missingEventingStores", obj("missing" -> str(missing)))
+        case IndexedDbOpenError.MissingProjectionStore(name) =>
+          wireTag("missingProjectionStore", obj("store" -> str(name.asString)))
+        case IndexedDbOpenError.Blocked(reason) =>
+          wireTag("blocked", obj("reason" -> str(reason)))
+        case IndexedDbOpenError.UpgradeAborted(reason) =>
+          wireTag("upgradeAborted", obj("reason" -> str(reason)))
+        case IndexedDbOpenError.StorageError(reason) =>
+          wireTag("storageError", obj("reason" -> str(reason)))
       }
       assert(
-        jsonEquals(encodeIdbOpenErr(idbUnavail), field(idbOpenErrs, "unavailable", "idbOpenErrs"))
+        jsonEquals(
+          encodeIdbOpenErr(IndexedDbOpenError.Unavailable("indexedDB missing")),
+          field(idbOpenErrs, "unavailable", "idbOpenErrs")
+        )
       )
       assert(
-        jsonEquals(encodeIdbOpenErr(idbVerLow), field(idbOpenErrs, "versionTooLow", "idbOpenErrs"))
+        jsonEquals(
+          encodeIdbOpenErr(IndexedDbOpenError.VersionTooLow(1L, Maybe.Present(2L))),
+          field(idbOpenErrs, "versionTooLow", "idbOpenErrs")
+        )
       )
 
       // JSONL section
@@ -508,9 +619,6 @@ class WireVectorsContractTest extends Test:
       assert(jsonEquals(encodeRec(RecoveryPolicy.Strict), field(recs, "strict", "recs")))
 
       val jsonlOpenErrs = asObj(field(jsonl, "openErrors", "jsonl"), "openErrors")
-      val lmErr: JsonlOpenError =
-        JsonlOpenError.LayoutMismatch(JsonlLayout.PerStream, JsonlLayout.SingleLog)
-      val ioErr: JsonlOpenError = JsonlOpenError.IoError("permission denied")
       val encodeJsonlOpenErr: JsonlOpenError => Structure.Value = {
         case JsonlOpenError.LayoutMismatch(expected, found) =>
           wireTag(
@@ -519,16 +627,34 @@ class WireVectorsContractTest extends Test:
           )
         case JsonlOpenError.IoError(reason) =>
           wireTag("ioError", obj("reason" -> str(reason)))
-        case other => throw new AssertionError(s"Unexpected JsonlOpenError: $other")
+        case JsonlOpenError.UnsupportedFormatVersion(found, maxSupported) =>
+          wireTag(
+            "unsupportedFormatVersion",
+            obj("found" -> intVal(found), "supported" -> intVal(maxSupported))
+          )
+        case JsonlOpenError.CorruptManifest(reason) =>
+          wireTag("corruptManifest", obj("reason" -> str(reason)))
+        case JsonlOpenError.CorruptLog(path, reason) =>
+          wireTag("corruptLog", obj("path" -> str(path.value), "reason" -> str(reason)))
+        case JsonlOpenError.LockTimeoutExceeded(lockPath, timeout) =>
+          wireTag(
+            "lockTimeout",
+            obj("path" -> str(lockPath.value), "timeoutMs" -> intVal(timeout.millis))
+          )
       }
       assert(
         jsonEquals(
-          encodeJsonlOpenErr(lmErr),
+          encodeJsonlOpenErr(
+            JsonlOpenError.LayoutMismatch(JsonlLayout.PerStream, JsonlLayout.SingleLog)
+          ),
           field(jsonlOpenErrs, "layoutMismatch", "jsonlOpenErrs")
         )
       )
       assert(
-        jsonEquals(encodeJsonlOpenErr(ioErr), field(jsonlOpenErrs, "ioError", "jsonlOpenErrs"))
+        jsonEquals(
+          encodeJsonlOpenErr(JsonlOpenError.IoError("permission denied")),
+          field(jsonlOpenErrs, "ioError", "jsonlOpenErrs")
+        )
       )
 
       // SQLite section
@@ -587,7 +713,6 @@ class WireVectorsContractTest extends Test:
           field(sqlVals, "blob", "sqlVals")
         )
       )
-      // Verify remaining SQLite/MoonBit-DB-Value wire tokens parse cleanly
       assert(
         asDoubleToken(field(asObj(field(sqlVals, "doubleNaN", "v"), "d"), "double", "d"), "d").isNaN
       )
@@ -595,15 +720,13 @@ class WireVectorsContractTest extends Test:
         asDoubleToken(
           field(asObj(field(sqlVals, "doubleInfinity", "v"), "d"), "double", "d"),
           "d"
-        ) ==
-          Double.PositiveInfinity
+        ) == Double.PositiveInfinity
       )
       assert(
         asDoubleToken(
           field(asObj(field(sqlVals, "doubleNegInfinity", "v"), "d"), "double", "d"),
           "d"
-        ) ==
-          Double.NegativeInfinity
+        ) == Double.NegativeInfinity
       )
       assert(
         sqlVals.contains("time") && sqlVals.contains("numeric") && sqlVals.contains("uuid") &&
@@ -611,19 +734,31 @@ class WireVectorsContractTest extends Test:
       )
 
       val sqlOpenErrs = asObj(field(sqlite, "openErrors", "sqlite"), "openErrors")
-      val driverErr: SqliteOpenError = SqliteOpenError.DriverError("missing peer")
       val encodeSqliteOpenErr: SqliteOpenError => Structure.Value = {
         case SqliteOpenError.DriverError(reason) =>
           wireTag("driverError", obj("reason" -> str(reason)))
-        case other => throw new AssertionError(s"Unexpected SqliteOpenError: $other")
+        case SqliteOpenError.UnsupportedTargetStorage(target, reason) =>
+          wireTag("unsupportedTargetStorage", obj("target" -> str(target), "reason" -> str(reason)))
+        case SqliteOpenError.UnsupportedSchemaVersion(found, maxSupported) =>
+          wireTag(
+            "unsupportedSchemaVersion",
+            obj("found" -> intVal(found), "supported" -> intVal(maxSupported))
+          )
       }
       assert(
         jsonEquals(
-          encodeSqliteOpenErr(driverErr),
+          encodeSqliteOpenErr(SqliteOpenError.DriverError("missing peer")),
           field(sqlOpenErrs, "driverError", "sqlOpenErrs")
         )
       )
-      assert(sqlOpenErrs.contains("unsupportedTargetStorage"))
+      assert(
+        jsonEquals(
+          encodeSqliteOpenErr(
+            SqliteOpenError.UnsupportedTargetStorage("js", "in-memory only on js")
+          ),
+          field(sqlOpenErrs, "unsupportedTargetStorage", "sqlOpenErrs")
+        )
+      )
     }
   }
 end WireVectorsContractTest

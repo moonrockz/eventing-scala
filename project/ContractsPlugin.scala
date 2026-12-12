@@ -1,5 +1,6 @@
 import java.io.File
-import java.nio.charset.StandardCharsets
+import java.nio.ByteBuffer
+import java.nio.charset.{CharacterCodingException, CodingErrorAction, StandardCharsets}
 import java.nio.file.Files
 import java.security.MessageDigest
 import sbt.*
@@ -11,19 +12,30 @@ import scala.annotation.tailrec
   *
   * Enforces:
   *   - Strict `MAJOR.MINOR.PATCH` semantic version in `contracts/VERSION`.
-  *   - Complete, duplicate-free, UTF-8 byte-sorted (`LC_ALL=C`) `contracts/MANIFEST.sha256` with
-  *     exact SHA-256 digest matches for every file under `contracts/` except `MANIFEST.sha256`.
-  *   - Strict RFC 8259 JSON validity for every `.json` file under `contracts/`.
+  *   - Complete, duplicate-free, UTF-8 byte-sorted (`LC_ALL=C`), newline-terminated
+  *     `contracts/MANIFEST.sha256` with exact SHA-256 digest matches for every file under
+  *     `contracts/` except `MANIFEST.sha256`.
+  *   - Strict UTF-8 decoding and RFC 8259 JSON syntax (including UTF-16 surrogate pair rules) for
+  *     every `.json` file under `contracts/`.
   */
 object ContractsPlugin extends AutoPlugin:
   override def trigger: PluginTrigger = allRequirements
 
-  private val semverPattern = "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$".r
-  private val manifestLinePattern = "^([0-9a-f]{64})  (.+)$".r
+  private val semverPattern = "\\A(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\z".r
+  private val manifestLinePattern = "\\A([0-9a-f]{64})  (.+)\\z".r
 
   override lazy val globalSettings: Seq[Setting[?]] = Seq(
     commands += Command.args("validateContracts", "[--dir=<path>]")(runValidateContracts)
   )
+
+  private def readStrictUtf8(file: File, label: String): Either[String, String] =
+    val bytes = Files.readAllBytes(file.toPath)
+    val decoder = StandardCharsets.UTF_8
+      .newDecoder()
+      .onMalformedInput(CodingErrorAction.REPORT)
+      .onUnmappableCharacter(CodingErrorAction.REPORT)
+    try Right(decoder.decode(ByteBuffer.wrap(bytes)).toString)
+    catch case ex: CharacterCodingException => Left(s"invalid UTF-8 in $label: ${ex.getMessage}")
 
   private def compareUtf8Bytes(a: String, b: String): Int =
     val ab = a.getBytes(StandardCharsets.UTF_8)
@@ -65,7 +77,9 @@ object ContractsPlugin extends AutoPlugin:
       }
     walk(contractsDir).sortWith((a, b) => compareUtf8Bytes(a, b) < 0)
 
-  /** Minimal strict RFC 8259 JSON syntax validator (no external dependencies). */
+  /** Minimal strict RFC 8259 JSON syntax validator (no external dependencies), enforcing strict
+    * UTF-16 surrogate pair rules on `\uXXXX` escapes.
+    */
   private def validateJsonSyntax(text: String): Either[String, Unit] =
     val len = text.length
 
@@ -76,14 +90,21 @@ object ContractsPlugin extends AutoPlugin:
       then skipWs(i + 1)
       else i
 
-    def parseHex4(i: Int): Either[String, Int] =
+    def hexDigit(c: Char): Int =
+      if c >= '0' && c <= '9' then c - '0'
+      else if c >= 'a' && c <= 'f' then 10 + (c - 'a')
+      else if c >= 'A' && c <= 'F' then 10 + (c - 'A')
+      else -1
+
+    def parseHex4Value(i: Int): Either[String, Int] =
       if i + 4 > len then Left(s"truncated \\u escape at offset $i")
       else
-        val ok = (0 until 4).forall { k =>
-          val c = text.charAt(i + k)
-          (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
-        }
-        if ok then Right(i + 4) else Left(s"invalid \\u hex escape at offset $i")
+        val d0 = hexDigit(text.charAt(i))
+        val d1 = hexDigit(text.charAt(i + 1))
+        val d2 = hexDigit(text.charAt(i + 2))
+        val d3 = hexDigit(text.charAt(i + 3))
+        if d0 < 0 || d1 < 0 || d2 < 0 || d3 < 0 then Left(s"invalid \\u hex escape at offset $i")
+        else Right((d0 << 12) | (d1 << 8) | (d2 << 4) | d3)
 
     @tailrec
     def parseStringBody(i: Int): Either[String, Int] =
@@ -98,9 +119,26 @@ object ContractsPlugin extends AutoPlugin:
             text.charAt(i + 1) match
               case '"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't' => parseStringBody(i + 2)
               case 'u'                                            =>
-                parseHex4(i + 2) match
-                  case Right(next) => parseStringBody(next)
-                  case Left(err)   => Left(err)
+                parseHex4Value(i + 2) match
+                  case Left(err)       => Left(err)
+                  case Right(codeUnit) =>
+                    if codeUnit >= 0xd800 && codeUnit <= 0xdbff then
+                      // High surrogate must be immediately followed by a low surrogate \uDC00..\uDFFF.
+                      val nextPos = i + 6
+                      if nextPos + 6 <= len &&
+                        text.charAt(nextPos) == '\\' &&
+                        text.charAt(nextPos + 1) == 'u'
+                      then
+                        parseHex4Value(nextPos + 2) match
+                          case Right(low) if low >= 0xdc00 && low <= 0xdfff =>
+                            parseStringBody(nextPos + 6)
+                          case Right(_) =>
+                            Left(s"unpaired high surrogate \\u${codeUnit.toHexString} at offset $i")
+                          case Left(err) => Left(err)
+                      else Left(s"unpaired high surrogate \\u${codeUnit.toHexString} at offset $i")
+                    else if codeUnit >= 0xdc00 && codeUnit <= 0xdfff then
+                      Left(s"unpaired low surrogate \\u${codeUnit.toHexString} at offset $i")
+                    else parseStringBody(i + 6)
               case other => Left(s"invalid escape '\\$other' at offset $i")
         else parseStringBody(i + 1)
 
@@ -225,88 +263,75 @@ object ContractsPlugin extends AutoPlugin:
       if !versionFile.isFile then Left(s"missing ${versionFile.getAbsolutePath}")
       else if !manifestFile.isFile then Left(s"missing ${manifestFile.getAbsolutePath}")
       else
-        val version =
-          new String(Files.readAllBytes(versionFile.toPath), StandardCharsets.UTF_8).trim
-        if semverPattern.findFirstIn(version).isEmpty then
-          Left(s"contracts/VERSION must be strict MAJOR.MINOR.PATCH semver, got: '$version'")
-        else
-          val manifestText =
-            new String(Files.readAllBytes(manifestFile.toPath), StandardCharsets.UTF_8)
-          val rawLines =
+        for
+          rawVersion <- readStrictUtf8(versionFile, "contracts/VERSION")
+          version = rawVersion.stripSuffix("\n")
+          _ <-
+            if semverPattern.matches(version) then Right(())
+            else Left(s"contracts/VERSION must be strict MAJOR.MINOR.PATCH semver, got: '$version'")
+          manifestText <- readStrictUtf8(manifestFile, "contracts/MANIFEST.sha256")
+          _ <-
+            if manifestText.nonEmpty && !manifestText.endsWith("\n") then
+              Left("contracts/MANIFEST.sha256 must end with a trailing LF newline")
+            else Right(())
+          rawLines =
             if manifestText.isEmpty then Seq.empty
-            else
-              manifestText
-                .split("\n", -1)
-                .toSeq
-                .dropRight(if manifestText.endsWith("\n") then 1 else 0)
-
-          val parsedLines = rawLines.zipWithIndex.foldLeft(
+            else manifestText.dropRight(1).split("\n", -1).toSeq
+          entries <- rawLines.zipWithIndex.foldLeft(
             Right(Vector.empty[(String, String)]): Either[String, Vector[(String, String)]]
           ) { case (acc, (line, idx)) =>
-            acc.flatMap { entries =>
+            acc.flatMap { collected =>
               line match
-                case manifestLinePattern(hash, relPath) =>
-                  Right(entries :+ (hash -> relPath))
-                case _ =>
-                  Left(s"invalid MANIFEST.sha256 syntax at line ${idx + 1}: '$line'")
+                case manifestLinePattern(hash, relPath) => Right(collected :+ (hash -> relPath))
+                case _ => Left(s"invalid MANIFEST.sha256 syntax at line ${idx + 1}: '$line'")
             }
           }
-
-          parsedLines.flatMap { entries =>
-            val manifestPaths = entries.map(_._2)
-            val duplicate =
-              manifestPaths.groupBy(identity).collectFirst { case (p, xs) if xs.size > 1 => p }
-            val unsortedPair = manifestPaths.zip(manifestPaths.drop(1)).find { case (a, b) =>
-              compareUtf8Bytes(a, b) >= 0
-            }
-            val actualFiles = listContractFiles(contractsDir)
-
-            if duplicate.isDefined then
-              Left(s"duplicate entry in MANIFEST.sha256: '${duplicate.get}'")
-            else if unsortedPair.isDefined then
-              val (a, b) = unsortedPair.get
+          manifestPaths = entries.map(_._2)
+          duplicate = manifestPaths.groupBy(identity).collectFirst {
+            case (p, xs) if xs.size > 1 => p
+          }
+          unsortedPair = manifestPaths.zip(manifestPaths.drop(1)).find { case (a, b) =>
+            compareUtf8Bytes(a, b) >= 0
+          }
+          actualFiles = listContractFiles(contractsDir)
+          _ <- (duplicate, unsortedPair) match
+            case (Some(dup), _)       => Left(s"duplicate entry in MANIFEST.sha256: '$dup'")
+            case (None, Some((a, b))) =>
               Left(
                 s"MANIFEST.sha256 is not sorted in UTF-8 byte (LC_ALL=C) order: '$a' before '$b'"
               )
-            else if manifestPaths != actualFiles then
+            case (None, None) if manifestPaths != actualFiles =>
               val missing = actualFiles.filterNot(manifestPaths.contains)
               val extra = manifestPaths.filterNot(actualFiles.contains)
               Left(
                 s"MANIFEST.sha256 file set mismatch (missing: ${missing.mkString(", ")}; extra: ${extra.mkString(", ")})"
               )
-            else
-              val digestCheck = entries.foldLeft(Right(()): Either[String, Unit]) {
-                case (acc, (expectedHash, relPath)) =>
-                  acc.flatMap { _ =>
-                    val file = new File(contractsDir, relPath)
-                    val bytes = Files.readAllBytes(file.toPath)
-                    val actualHash = sha256Hex(bytes)
-                    if actualHash != expectedHash then
-                      Left(
-                        s"SHA-256 mismatch for contracts/$relPath: expected $expectedHash, got $actualHash"
-                      )
-                    else Right(())
-                  }
-              }
-              digestCheck.flatMap { _ =>
-                val jsonFiles = actualFiles.filter(_.endsWith(".json"))
-                val jsonCheck = jsonFiles.foldLeft(Right(()): Either[String, Unit]) {
-                  case (acc, relPath) =>
-                    acc.flatMap { _ =>
-                      val text = new String(
-                        Files.readAllBytes(new File(contractsDir, relPath).toPath),
-                        StandardCharsets.UTF_8
-                      )
-                      validateJsonSyntax(text).left.map(err =>
-                        s"invalid JSON in contracts/$relPath: $err"
-                      )
-                    }
-                }
-                jsonCheck.map { _ =>
-                  s"contracts v$version valid (${actualFiles.size} manifest entries, ${jsonFiles.size} JSON files verified)"
-                }
+            case _ => Right(())
+          _ <- entries.foldLeft(Right(()): Either[String, Unit]) {
+            case (acc, (expectedHash, relPath)) =>
+              acc.flatMap { _ =>
+                val file = new File(contractsDir, relPath)
+                val bytes = Files.readAllBytes(file.toPath)
+                val actualHash = sha256Hex(bytes)
+                if actualHash != expectedHash then
+                  Left(
+                    s"SHA-256 mismatch for contracts/$relPath: expected $expectedHash, got $actualHash"
+                  )
+                else Right(())
               }
           }
+          jsonFiles = actualFiles.filter(_.endsWith(".json"))
+          _ <- jsonFiles.foldLeft(Right(()): Either[String, Unit]) { case (acc, relPath) =>
+            acc.flatMap { _ =>
+              readStrictUtf8(new File(contractsDir, relPath), s"contracts/$relPath").flatMap {
+                text =>
+                  validateJsonSyntax(text).left.map(err =>
+                    s"invalid JSON in contracts/$relPath: $err"
+                  )
+              }
+            }
+          }
+        yield s"contracts v$version valid (${actualFiles.size} manifest entries, ${jsonFiles.size} JSON files verified)"
 
   private def runValidateContracts(state: State, args: Seq[String]): State =
     val log = state.log
@@ -337,25 +362,38 @@ object ContractsPlugin extends AutoPlugin:
     val sb = new StringBuilder(s.length + 16)
     sb.append('"')
     s.foreach {
-      case '\\'                                   => sb.append("\\\\")
-      case '"'                                    => sb.append("\\\"")
-      case '\n'                                   => sb.append("\\n")
-      case '\r'                                   => sb.append("\\r")
-      case '\t'                                   => sb.append("\\t")
-      case c if c < 0x20 || c == 0x7f || c > 0x7e =>
-        sb.append(f"\\u${c.toInt}%04x")
-      case c => sb.append(c)
+      case '\\'                      => sb.append("\\\\")
+      case '"'                       => sb.append("\\\"")
+      case '\n'                      => sb.append("\\n")
+      case '\r'                      => sb.append("\\r")
+      case '\t'                      => sb.append("\\t")
+      case c if c < 0x20 || c > 0x7e => sb.append(f"\\u${c.toInt}%04x")
+      case c                         => sb.append(c)
     }
     sb.append('"')
     sb.toString
 
   private def chunkedStringExpr(text: String): String =
     val chunkSize = 2000
+    @tailrec
+    def splitSafe(offset: Int, acc: Vector[String]): Vector[String] =
+      if offset >= text.length then acc
+      else
+        val rawEnd = math.min(offset + chunkSize, text.length)
+        // Never split a UTF-16 surrogate pair across two Scala string literal chunks.
+        val end =
+          if rawEnd < text.length &&
+            Character.isHighSurrogate(text.charAt(rawEnd - 1)) &&
+            Character.isLowSurrogate(text.charAt(rawEnd))
+          then rawEnd - 1
+          else rawEnd
+        splitSafe(end, acc :+ escapeScalaString(text.substring(offset, end)))
+
     if text.isEmpty then "\"\""
     else
-      val chunks = text.grouped(chunkSize).map(escapeScalaString).toSeq
-      if chunks.size == 1 then chunks.head
-      else chunks.mkString("Vector(\n    ", ",\n    ", "\n  ).mkString")
+      splitSafe(0, Vector.empty) match
+        case Vector(single) => single
+        case chunks         => chunks.mkString("Vector(\n    ", ",\n    ", "\n  ).mkString")
 
   /** Generates `ContractFixtures.scala` directly from `contracts/` for cross-target tests. */
   def generateFixtureSource(contractsDir: File, managedDir: File): Seq[File] =
@@ -369,7 +407,7 @@ object ContractsPlugin extends AutoPlugin:
     val fields = required.map { case (name, relPath) =>
       val file = new File(contractsDir, relPath)
       if !file.isFile then sys.error(s"Missing required contract file: ${file.getAbsolutePath}")
-      val text = new String(Files.readAllBytes(file.toPath), StandardCharsets.UTF_8)
+      val text = readStrictUtf8(file, s"contracts/$relPath").fold(sys.error, identity)
       s"  val $name: String = ${chunkedStringExpr(text)}"
     }
     val outFile = new File(managedDir, "moonrockz/eventing/contracts/ContractFixtures.scala")
