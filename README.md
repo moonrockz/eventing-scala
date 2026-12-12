@@ -7,10 +7,12 @@ This repository is a port of [moonrockz/eventing](https://github.com/moonrockz/e
 [PORTING.md](PORTING.md) has the pinned source, the capability map and the parity status.
 Wave A (`event-primitives`, `decider-view-reactor`, `event-codec-upcasting`), Wave B
 (`event-store-contract`, `testing-kits`, `in-memory-event-store`), Wave C
-(`jsonl-format-and-config`, `jsonl-event-store`, `jsonl-runtime-and-recovery`), and Wave D.1
-(`sqlite-connection-schema`, `sqlite-event-store`, `sqlite-inline-projections`) are implemented
-across `eventing-core`, `eventing-testkit`, `eventing-conformance`, `eventing-memory`,
-`eventing-jsonl`, and `eventing-sqlite`.
+(`jsonl-format-and-config`, `jsonl-event-store`, `jsonl-runtime-and-recovery`), Wave D.1
+(`sqlite-connection-schema`, `sqlite-event-store`, `sqlite-inline-projections`), and Wave D.2
+(`postgres-schema-and-config`, `postgres-event-store`, `postgres-async-coordination`,
+`postgres-inline-projections`, `postgres-conformance-testing`) are implemented across
+`eventing-core`, `eventing-testkit`, `eventing-conformance`, `eventing-memory`, `eventing-jsonl`,
+`eventing-sqlite`, and `eventing-postgres`.
 
 ## How this repository is built
 
@@ -36,6 +38,8 @@ issues, shared skills and review agents, mise tasks, git hooks and one CI gate (
 | `modules/memory` | `eventing-memory` | Deterministic in-memory `EventStore`, `CheckpointStore`, and `SnapshotStore` backed by Kyo `AtomicRef` with direct `Sync` and `Async` APIs. JVM, Scala.js and Scala Native |
 | `modules/jsonl` | `eventing-jsonl` | Local append-only JSONL `EventStore`, `CheckpointStore`, and `SnapshotStore` (`SingleLog` and `PerStream` layouts, streaming torn-tail crash recovery, two-tier POSIX/Node locking, and `InMemoryFileSystem`) backed by `kyo-schema-json` and `kyo-system`. JVM, Scala.js (Node.js) and Scala Native |
 | `modules/sqlite` | `eventing-sqlite` | Embedded SQLite `EventStore`, `CheckpointStore`, `SnapshotStore`, and transactional inline projection hooks (`SqliteDatabase`, `SqliteTransaction`, `SqliteInlineProjection`, `SqliteSqlGuard`) backed by `kyo-sql-sqlite` (zero JDBC). JVM, Scala.js (Node.js) and Scala Native |
+| `modules/postgres` | `eventing-postgres` | Production PostgreSQL `EventStore`, `CheckpointStore`, `SnapshotStore`, Marten-inspired `append_events` schema bootstrap, dedicated `LISTEN`/`NOTIFY` (`PgNotificationListener`), MVCC gap-aware catch-up (`GapAwareCatchUp`), advisory lock leader coordination (`PgLeaderCoordinator`), and transactional inline projections (`PgTx`, `PgInlineProjection`, `PgSqlGuard`) backed by `kyo-sql-postgres` (zero JDBC). JVM, Scala.js (Node.js) and Scala Native |
+| `modules/postgres-it` | `eventing-postgres-it` | Unaggregated real-PostgreSQL conformance, integration, and Gherkin acceptance suites executed via `mise run test:docker` (`project/PostgresDockerPlugin.scala`) against ephemeral `postgres:16-alpine` or `EVENTING_PG_URL` |
 | `openspec/` | | Requirements, change proposals and the `moonrockz-design` schema |
 | `.agents/skills/` | | Canonical agent skills (`.claude/skills/` links to them) |
 | `.config/mise/config.toml` | | Pinned tools and every task |
@@ -60,7 +64,8 @@ bd bootstrap            # Beads issues, if you use bd
 ## Tasks
 
 ```shell
-mise run check          # the Strict gate: lint, validate, build and test
+mise run check          # the Strict gate: lint, validate, build and test (Docker-free)
+mise run test:docker    # real-PostgreSQL conformance, integration, and acceptance suites
 mise run format         # format the Scala sources and the sbt build
 mise run test           # run every test suite
 mise run openspec:validate

@@ -48,11 +48,11 @@ change to the plan needs a new approval.
 | `sqlite-connection-schema` | 6 | `eventing-sqlite` | D | ported |
 | `sqlite-event-store` | 6 | `eventing-sqlite` | D | ported |
 | `sqlite-inline-projections` | 4 | `eventing-sqlite` | D | ported |
-| `postgres-schema-and-config` | 4 | `eventing-postgres` | D | in progress |
-| `postgres-event-store` | 6 | `eventing-postgres` | D | in progress |
-| `postgres-async-coordination` | 4 | `eventing-postgres` | D | in progress |
-| `postgres-inline-projections` | 4 | `eventing-postgres` | D | in progress |
-| `postgres-conformance-testing` | 4 | `eventing-postgres` | D | in progress |
+| `postgres-schema-and-config` | 4 | `eventing-postgres` | D | ported |
+| `postgres-event-store` | 6 | `eventing-postgres` | D | ported |
+| `postgres-async-coordination` | 4 | `eventing-postgres` | D | ported |
+| `postgres-inline-projections` | 4 | `eventing-postgres` | D | ported |
+| `postgres-conformance-testing` | 4 | `eventing-postgres` (`postgres-it`) | D | ported |
 | `indexeddb-schema-and-config` | 5 | `eventing-indexeddb` (Scala.js) | Decision | not started |
 | `indexeddb-event-store` | 5 | `eventing-indexeddb` (Scala.js) | Decision | not started |
 | `indexeddb-inline-projections-and-sync` | 4 | `eventing-indexeddb` (Scala.js) | Decision | not started |
@@ -82,7 +82,7 @@ Record each answer here and in the epic bead of the campaign before the change t
 | `kyo-data` in `eventing-core` | Superseded on 2026-12-11: all Kyo modules (`kyo-data`, `kyo-core`, `kyo-schema`, `kyo-schema-json`, etc.) are standard and available as needed across modules, including `eventing-core`. Add only the Kyo dependencies a module needs, and do not reimplement Kyo functionality. Pure domain types, Deciders, Views, Reactors, codecs and upcasters stay pure; `event-store-contract` stays in `eventing-core` with Kyo effects. See sections 1 and 2 of [CODING_STANDARDS.md](CODING_STANDARDS.md) | 2026-12-11 |
 | Campaign flow | Yes. The port uses the campaign flow of [SOFTWARE_FACTORY.md](SOFTWARE_FACTORY.md#campaign-flow), with the wave plan in the capability map (A to D). The epic bead of the campaign records it | 2026-12-10 |
 | Wave C (`eventing-jsonl`) targets | Target all three platforms: JVM, Scala.js (Node.js `fs`), and Scala Native, using pinned Kyo modules (`kyo-schema-json` and `kyo-system`) | 2026-12-11 |
-| Wave D adapter drivers | Use the pinned Kyo SQL libraries (`kyo-sql-sqlite` and `kyo-sql-postgres` `1.0.0-RC7`) with no JDBC, targeting JVM, Scala.js (Node.js), and Scala Native | 2026-12-11 |
+| Wave D adapter drivers | Use the pinned Kyo SQL libraries (`kyo-sql-sqlite` and `kyo-sql-postgres` `1.0.0-RC7`) with no JDBC, targeting JVM, Scala.js (Node.js), and Scala Native. Pure `eventing-postgres` tests run on all 3 targets on macOS and Linux; live-TCP `postgres-it` runs on JVM, Scala.js (Node.js), and Linux Scala Native (`epoll` CI) while macOS Native live-TCP sockets remain blocked upstream by `kyo-net_native0.5_3:1.0.0-RC7`'s stubbed `KqueueBindingsImpl`. `modules/postgres-it` is intentionally unaggregated from `root` (integration-only exception to `CODING_STANDARDS.md` §4) so default `mise run check` stays Docker-free while explicitly checking `postgresIt` formatting, compilation, and Kyo dependencies. | 2026-12-11 |
 
 ## Parity rules
 
