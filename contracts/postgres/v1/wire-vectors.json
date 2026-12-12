@@ -1,0 +1,483 @@
+{
+  "wireVersion": 1,
+  "postgres": {
+    "connectionConfig": {
+      "host": "127.0.0.1",
+      "port": 5432,
+      "user": "eventing",
+      "password": "secret",
+      "database": "eventing_test"
+    },
+    "poolConfig": {
+      "minConnections": 1,
+      "maxConnections": 16,
+      "acquireTimeoutMillis": "30000"
+    },
+    "clockModes": {
+      "system": {
+        "system": {}
+      },
+      "fixed": {
+        "fixed": {
+          "epochMillis": "1733700000123"
+        }
+      },
+      "custom": {
+        "custom": {
+          "initialMillis": "1733700000456"
+        }
+      }
+    },
+    "storeConfig": {
+      "clockMode": {
+        "fixed": {
+          "epochMillis": "1733700000123"
+        }
+      },
+      "schema": "eventing_app",
+      "tablePrefix": "mt_",
+      "notifyChannel": "eventing_events",
+      "pool": {
+        "minConnections": 1,
+        "maxConnections": 16,
+        "acquireTimeoutMillis": "30000"
+      }
+    },
+    "txSnapshot": {
+      "xmin": "9007199254740993",
+      "xmax": "18446744073709551615"
+    },
+    "eventNotification": {
+      "streamId": "account-1",
+      "streamType": "account",
+      "lastGlobalPosition": "9007199254740993",
+      "eventCount": 3
+    },
+    "gapPolicy": {
+      "stallWarningThresholdMillis": "5000",
+      "maxGapSpan": 500
+    },
+    "pendingGap": {
+      "missingFrom": "42",
+      "observedAt": "1733700000123",
+      "observedXmax": "9007199254740995"
+    },
+    "skippedGap": {
+      "from": "42",
+      "through": "45"
+    },
+    "catchUpStatuses": {
+      "caughtUp": {
+        "caughtUp": {}
+      },
+      "delivered": {
+        "delivered": {}
+      },
+      "advancedPastPermanentGap": {
+        "advancedPastPermanentGap": {
+          "skipped": {
+            "from": "42",
+            "through": "45"
+          }
+        }
+      },
+      "holdingGap": {
+        "holdingGap": {
+          "missingFrom": "42",
+          "observedXmax": "9007199254740995"
+        }
+      },
+      "waitingForActiveWriters": {
+        "waitingForActiveWriters": {
+          "missingFrom": "42",
+          "elapsedMs": "5001"
+        }
+      }
+    },
+    "params": {
+      "null": {
+        "null": {}
+      },
+      "bool": {
+        "bool": true
+      },
+      "int": {
+        "int": 42
+      },
+      "int64": {
+        "int64": "9007199254740993"
+      },
+      "doubleFinite": {
+        "double": 3.5
+      },
+      "doubleNaN": {
+        "double": "NaN"
+      },
+      "doubleInfinity": {
+        "double": "Infinity"
+      },
+      "doubleNegInfinity": {
+        "double": "-Infinity"
+      },
+      "text": {
+        "text": "hello"
+      },
+      "bytes": {
+        "bytes": {
+          "blobIndex": 0
+        }
+      },
+      "json": {
+        "json": {
+          "amount": 42,
+          "nested": [
+            true,
+            null
+          ]
+        }
+      },
+      "array": {
+        "array": [
+          {
+            "text": "a"
+          },
+          {
+            "int": 7
+          }
+        ]
+      }
+    },
+    "rawSql": "SELECT * FROM docs WHERE payload ? $1 AND label = 'ok?'",
+    "pgSql": "SELECT * FROM docs WHERE payload ?? $1 AND label = 'ok?'",
+    "pgQuery": {
+      "sql": "SELECT * FROM docs WHERE id = $1 AND payload ?? $2",
+      "params": [
+        {
+          "text": "doc-1"
+        },
+        {
+          "text": "amount"
+        }
+      ]
+    },
+    "statements": {
+      "query": {
+        "query": {
+          "sql": "SELECT * FROM docs WHERE id = $1 AND payload ?? $2",
+          "params": [
+            {
+              "text": "doc-1"
+            },
+            {
+              "text": "amount"
+            }
+          ]
+        }
+      },
+      "rawSql": {
+        "rawSql": {
+          "sql": "SELECT * FROM docs WHERE payload ? $1",
+          "params": [
+            {
+              "text": "amount"
+            }
+          ]
+        }
+      },
+      "prepared": {
+        "prepared": {
+          "sql": "SELECT * FROM docs WHERE payload ?? $1",
+          "params": [
+            {
+              "text": "amount"
+            }
+          ]
+        }
+      }
+    },
+    "dbValues": {
+      "null": {
+        "null": {}
+      },
+      "bool": {
+        "bool": true
+      },
+      "int": {
+        "int": 42
+      },
+      "int64": {
+        "int64": "9007199254740993"
+      },
+      "doubleFinite": {
+        "double": 3.5
+      },
+      "doubleNaN": {
+        "double": "NaN"
+      },
+      "doubleInfinity": {
+        "double": "Infinity"
+      },
+      "doubleNegInfinity": {
+        "double": "-Infinity"
+      },
+      "text": {
+        "text": "hello"
+      },
+      "blob": {
+        "blob": {
+          "blobIndex": 0
+        }
+      },
+      "time": {
+        "time": "2026-12-09T00:00:00Z"
+      },
+      "numeric": {
+        "numeric": "123.45"
+      },
+      "uuid": {
+        "uuid": {
+          "blobIndex": 0
+        }
+      },
+      "json": {
+        "json": "{\"k\":1}"
+      },
+      "array": {
+        "array": [
+          {
+            "text": "a"
+          },
+          {
+            "null": {}
+          }
+        ]
+      }
+    },
+    "dbRow": {
+      "columns": [
+        "id",
+        "payload"
+      ],
+      "values": [
+        {
+          "int64": "9007199254740993"
+        },
+        {
+          "blob": {
+            "blobIndex": 0
+          }
+        }
+      ]
+    },
+    "execResult": {
+      "rowsAffected": "3",
+      "lastInsertId": "0"
+    },
+    "leaseAcquisitions": {
+      "acquired": {
+        "acquired": {
+          "handleId": "1001",
+          "backendPid": 4242,
+          "lockKey": "-9007199254740993"
+        }
+      },
+      "alreadyHeld": {
+        "alreadyHeld": {}
+      }
+    },
+    "notificationPollResults": {
+      "received": {
+        "received": {
+          "streamId": "account-1",
+          "streamType": "account",
+          "lastGlobalPosition": "9007199254740993",
+          "eventCount": 3
+        }
+      },
+      "timedOut": {
+        "timedOut": {}
+      },
+      "closed": {
+        "closed": {}
+      }
+    },
+    "gapCatchUpSummary": {
+      "eventsProcessed": 7,
+      "lastPosition": "9007199254740993",
+      "status": {
+        "advancedPastPermanentGap": {
+          "skipped": {
+            "from": "42",
+            "through": "45"
+          }
+        }
+      }
+    },
+    "coordinatorErrors": {
+      "connectionError": {
+        "connectionError": {
+          "reason": "connection refused"
+        }
+      },
+      "serverErrorWithSqlState": {
+        "serverError": {
+          "sqlstate": "23505",
+          "reason": "duplicate key"
+        }
+      },
+      "serverErrorNoSqlState": {
+        "serverError": {
+          "reason": "server error"
+        }
+      },
+      "protocolError": {
+        "protocolError": {
+          "reason": "unexpected frame"
+        }
+      },
+      "leaseAlreadyReleased": {
+        "leaseAlreadyReleased": {
+          "lockKey": "-9007199254740993"
+        }
+      }
+    },
+    "listenerErrors": {
+      "connectionError": {
+        "connectionError": {
+          "reason": "connection reset"
+        }
+      },
+      "serverError": {
+        "serverError": {
+          "sqlstate": "57P01",
+          "reason": "admin shutdown"
+        }
+      },
+      "protocolError": {
+        "protocolError": {
+          "reason": "unexpected message"
+        }
+      },
+      "invalidPayload": {
+        "invalidPayload": {
+          "channel": "eventing_events",
+          "payload": "not-json",
+          "error": {
+            "invalidJson": {
+              "input": "not-json",
+              "reason": "syntax error"
+            }
+          }
+        }
+      },
+      "concurrentWait": {
+        "concurrentWait": {}
+      }
+    },
+    "configErrors": {
+      "emptyIdentifier": {
+        "emptyIdentifier": {
+          "field": {
+            "schema": {}
+          },
+          "input": ""
+        }
+      },
+      "nonPositiveDuration": {
+        "nonPositiveDuration": {
+          "millis": "0"
+        }
+      },
+      "minExceedsMaxConnections": {
+        "minExceedsMaxConnections": {
+          "minConnections": 5,
+          "maxConnections": 2
+        }
+      }
+    },
+    "connectionConfigErrors": {
+      "emptyField": {
+        "emptyField": {
+          "field": {
+            "host": {}
+          },
+          "input": ""
+        }
+      },
+      "invalidPort": {
+        "invalidPort": {
+          "port": 70000
+        }
+      }
+    },
+    "snapshotErrors": {
+      "zeroXid": {
+        "zeroXid": {}
+      },
+      "xminExceedsXmax": {
+        "xminExceedsXmax": {
+          "xmin": "10",
+          "xmax": "5"
+        }
+      }
+    },
+    "sqlStateErrors": {
+      "invalidLength": {
+        "invalidLength": {
+          "input": "235",
+          "actualLength": 3
+        }
+      },
+      "invalidCharacter": {
+        "invalidCharacter": {
+          "input": "2350!",
+          "ch": "!"
+        }
+      }
+    },
+    "bridgeErrors": {
+      "invalidHandle": {
+        "bridgeErr": {
+          "code": "invalidHandle",
+          "reason": "handle 99 not found"
+        }
+      },
+      "wrongHandleKind": {
+        "bridgeErr": {
+          "code": "wrongHandleKind",
+          "reason": "expected PgPool, found SqliteDatabase"
+        }
+      },
+      "handleClosed": {
+        "bridgeErr": {
+          "code": "handleClosed",
+          "reason": "handle 4 is closed"
+        }
+      },
+      "wireMismatch": {
+        "bridgeErr": {
+          "code": "wireMismatch",
+          "reason": "expected wire version 1"
+        }
+      },
+      "sessionClosed": {
+        "bridgeErr": {
+          "code": "sessionClosed",
+          "reason": "session 2 is closed"
+        }
+      },
+      "invalidUtf8": {
+        "bridgeErr": {
+          "code": "invalidUtf8",
+          "reason": "invalid UTF-8 sequence"
+        }
+      },
+      "internal": {
+        "bridgeErr": {
+          "code": "internal",
+          "reason": "unexpected failure"
+        }
+      }
+    }
+  }
+}

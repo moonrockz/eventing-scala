@@ -113,7 +113,10 @@ lazy val root = (project in file("."))
     indexeddbCore.jvm,
     indexeddbCore.js,
     indexeddbCore.native,
-    indexeddb
+    indexeddb,
+    contracts.jvm,
+    contracts.js,
+    contracts.native
   )
   .settings(
     name := "eventing-scala",
@@ -477,4 +480,36 @@ lazy val indexeddbBrowserHarness = (project in file("modules/indexeddb-browser-h
     scalacOptions ++= commonScalacOptions,
     kyoDependencyCheckSettings,
     Compile / scalaJSLinkerConfig ~= (_.withModuleKind(ModuleKind.ESModule))
+  )
+
+// Cross-target verification suite executing pinned offline contracts/ v0.1.0 golden vectors
+// (core/v1, wire/v1, postgres/v1) across JVM, Scala.js, and Scala Native.
+lazy val contracts = crossProject(JVMPlatform, JSPlatform, NativePlatform)
+  .crossType(CrossType.Pure)
+  .in(file("modules/contracts"))
+  .dependsOn(core, jsonl, sqlite, postgres, indexeddbCore)
+  .settings(
+    name := "eventing-contracts-verify",
+    publish / skip := true,
+    scalacOptions ++= commonScalacOptions,
+    libraryDependencies ++= Seq(
+      kyo("kyo-schema-json") % Test
+    ),
+    Test / sourceGenerators += Def.task {
+      Def.uncached {
+        ContractsPlugin.generateFixtureSource(
+          contractsDir = (ThisBuild / baseDirectory).value / "contracts",
+          managedDir = (Test / sourceManaged).value
+        )
+      }
+    }.taskValue,
+    kyoDependencyCheckSettings
+  )
+  .jvmSettings(kyoTestJvmSettings)
+  .jsSettings(kyoTestJsSettings)
+  .nativeSettings(
+    kyoTestNativeSettings,
+    nativeConfig ~= (_.withLinkingOptions(
+      _.++(nativeOpenSslLinkingOptions())
+    ))
   )

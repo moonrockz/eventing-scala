@@ -1,0 +1,461 @@
+{
+  "wireVersion": 1,
+  "unitOk": {
+    "ok": null
+  },
+  "expectedVersions": {
+    "any": {
+      "any": {}
+    },
+    "noStream": {
+      "noStream": {}
+    },
+    "streamExists": {
+      "streamExists": {}
+    },
+    "exactLarge": {
+      "exact": "9007199254740993"
+    }
+  },
+  "readDirections": {
+    "forward": {
+      "forward": {}
+    },
+    "backward": {
+      "backward": {}
+    }
+  },
+  "readStreamOptions": {
+    "fromVersion": "5",
+    "direction": {
+      "backward": {}
+    },
+    "batchSize": 50
+  },
+  "readAllOptions": {
+    "afterPosition": "9007199254740993",
+    "streamType": "account",
+    "batchSize": 25
+  },
+  "payloads": {
+    "json": {
+      "json": {
+        "amount": 42,
+        "currency": "USD"
+      }
+    },
+    "binary": {
+      "binary": {
+        "blobIndex": 0,
+        "contentType": "application/octet-stream"
+      }
+    }
+  },
+  "metadata": {
+    "correlationId": "corr-1",
+    "causationId": "cause-1",
+    "custom": [
+      [
+        "__proto__",
+        "safe"
+      ],
+      [
+        "tenant",
+        "acme"
+      ]
+    ]
+  },
+  "storedEvent": {
+    "eventId": "evt-1",
+    "streamId": "account-1",
+    "streamType": "account",
+    "streamVersion": "9007199254740993",
+    "globalPosition": "9223372036854775807",
+    "eventType": "Deposited",
+    "schemaVersion": 2,
+    "recordedAt": "1733700000123",
+    "metadata": {
+      "correlationId": "corr-1",
+      "causationId": "cause-1",
+      "custom": [
+        [
+          "__proto__",
+          "safe"
+        ],
+        [
+          "tenant",
+          "acme"
+        ]
+      ]
+    },
+    "data": {
+      "json": {
+        "amount": 42,
+        "currency": "USD"
+      }
+    }
+  },
+  "appendResult": {
+    "streamId": "account-1",
+    "nextExpectedVersion": "9007199254740993",
+    "lastGlobalPosition": "9223372036854775807",
+    "recordedEvents": [
+      {
+        "eventId": "evt-1",
+        "streamId": "account-1",
+        "streamType": "account",
+        "streamVersion": "9007199254740993",
+        "globalPosition": "9223372036854775807",
+        "eventType": "Deposited",
+        "schemaVersion": 2,
+        "recordedAt": "1733700000123",
+        "metadata": {
+          "correlationId": "corr-1",
+          "causationId": "cause-1",
+          "custom": [
+            [
+              "__proto__",
+              "safe"
+            ],
+            [
+              "tenant",
+              "acme"
+            ]
+          ]
+        },
+        "data": {
+          "json": {
+            "amount": 42,
+            "currency": "USD"
+          }
+        }
+      }
+    ]
+  },
+  "snapshot": {
+    "streamId": "account-1",
+    "streamVersion": "10",
+    "schemaVersion": 1,
+    "payload": {
+      "binary": {
+        "blobIndex": 0,
+        "contentType": "application/octet-stream"
+      }
+    },
+    "recordedAt": "1733700000999"
+  },
+  "snapshotPolicies": {
+    "never": {
+      "never": {}
+    },
+    "always": {
+      "always": {}
+    },
+    "every": {
+      "every": {
+        "interval": 100
+      }
+    }
+  },
+  "primitiveErrors": {
+    "streamIdEmpty": {
+      "empty": {
+        "input": ""
+      }
+    },
+    "streamVersionNonPositive": {
+      "nonPositive": {
+        "value": "0"
+      }
+    },
+    "timestampNegative": {
+      "negative": {
+        "epochMillis": "-1"
+      }
+    },
+    "batchSizeNonPositive": {
+      "nonPositive": {
+        "value": 0
+      }
+    }
+  },
+  "eventStoreErrors": {
+    "concurrencyConflictNoActual": {
+      "concurrencyConflict": {
+        "streamId": "account-1",
+        "expected": {
+          "noStream": {}
+        }
+      }
+    },
+    "concurrencyConflictWithActual": {
+      "concurrencyConflict": {
+        "streamId": "account-1",
+        "expected": {
+          "exact": "1"
+        },
+        "actual": "2"
+      }
+    },
+    "duplicateEventId": {
+      "duplicateEventId": {
+        "streamId": "account-1",
+        "eventId": "evt-1"
+      }
+    },
+    "codecError": {
+      "codecError": {
+        "payloadMismatch": {
+          "eventType": "Deposited",
+          "expected": {
+            "json": {}
+          },
+          "actual": {
+            "binary": {}
+          }
+        }
+      }
+    },
+    "invalidStream": {
+      "invalidStream": {
+        "streamId": "account-1",
+        "reason": "closed"
+      }
+    },
+    "storageError": {
+      "storageError": {
+        "reason": "disk full"
+      }
+    }
+  },
+  "codecErrors": {
+    "unknownEventType": {
+      "unknownEventType": {
+        "eventType": "LegacyEvent"
+      }
+    },
+    "payloadMismatch": {
+      "payloadMismatch": {
+        "eventType": "Deposited",
+        "expected": {
+          "json": {}
+        },
+        "actual": {
+          "binary": {}
+        }
+      }
+    },
+    "malformedPayload": {
+      "malformedPayload": {
+        "eventType": "Deposited",
+        "reason": "missing amount"
+      }
+    },
+    "encodeFailed": {
+      "encodeFailed": {
+        "reason": "cycle"
+      }
+    },
+    "upcastFailed": {
+      "upcastFailed": {
+        "eventType": "Deposited",
+        "reason": "unsupported v0"
+      }
+    }
+  },
+  "indexeddb": {
+    "durability": {
+      "strict": {
+        "strict": {}
+      },
+      "relaxed": {
+        "relaxed": {}
+      },
+      "default": {
+        "default": {}
+      }
+    },
+    "closeReasons": {
+      "explicit": {
+        "explicit": {}
+      },
+      "versionChange": {
+        "versionChange": {}
+      },
+      "abnormal": {
+        "abnormal": {}
+      }
+    },
+    "projectionValues": {
+      "json": {
+        "json": {
+          "balance": 100
+        }
+      },
+      "binary": {
+        "binary": {
+          "blobIndex": 0
+        }
+      }
+    },
+    "projectionOps": {
+      "put": {
+        "put": {
+          "store": "balances",
+          "key": "acct-1",
+          "value": {
+            "json": {
+              "balance": 100
+            }
+          }
+        }
+      },
+      "delete": {
+        "delete": {
+          "store": "balances",
+          "key": "acct-1"
+        }
+      }
+    },
+    "openErrors": {
+      "unavailable": {
+        "unavailable": {
+          "reason": "indexedDB missing"
+        }
+      },
+      "versionTooLow": {
+        "versionTooLow": {
+          "requested": "1",
+          "existing": "2"
+        }
+      }
+    }
+  },
+  "jsonl": {
+    "layouts": {
+      "singleLog": {
+        "singleLog": {}
+      },
+      "perStream": {
+        "perStream": {}
+      }
+    },
+    "syncPolicies": {
+      "noSync": {
+        "noSync": {}
+      },
+      "data": {
+        "data": {}
+      },
+      "full": {
+        "full": {}
+      }
+    },
+    "recoveryPolicies": {
+      "repairTornTail": {
+        "repairTornTail": {}
+      },
+      "strict": {
+        "strict": {}
+      }
+    },
+    "openErrors": {
+      "layoutMismatch": {
+        "layoutMismatch": {
+          "expected": {
+            "perStream": {}
+          },
+          "found": {
+            "singleLog": {}
+          }
+        }
+      },
+      "ioError": {
+        "ioError": {
+          "reason": "permission denied"
+        }
+      }
+    }
+  },
+  "sqlite": {
+    "journalModes": {
+      "wal": {
+        "wal": {}
+      },
+      "delete": {
+        "delete": {}
+      }
+    },
+    "values": {
+      "null": {
+        "null": {}
+      },
+      "bool": {
+        "bool": true
+      },
+      "int": {
+        "int": 42
+      },
+      "int64": {
+        "int64": "9007199254740993"
+      },
+      "doubleFinite": {
+        "double": 3.5
+      },
+      "doubleNaN": {
+        "double": "NaN"
+      },
+      "doubleInfinity": {
+        "double": "Infinity"
+      },
+      "doubleNegInfinity": {
+        "double": "-Infinity"
+      },
+      "text": {
+        "text": "hello"
+      },
+      "blob": {
+        "blob": {
+          "blobIndex": 0
+        }
+      },
+      "time": {
+        "time": "2026-12-09T00:00:00Z"
+      },
+      "numeric": {
+        "numeric": "123.45"
+      },
+      "uuid": {
+        "uuid": {
+          "blobIndex": 0
+        }
+      },
+      "json": {
+        "json": "{\"k\":1}"
+      },
+      "array": {
+        "array": [
+          {
+            "text": "a"
+          },
+          {
+            "null": {}
+          }
+        ]
+      }
+    },
+    "openErrors": {
+      "unsupportedTargetStorage": {
+        "unsupportedTargetStorage": {
+          "target": "js",
+          "reason": "in-memory only on js"
+        }
+      },
+      "driverError": {
+        "driverError": {
+          "reason": "missing peer"
+        }
+      }
+    }
+  }
+}
