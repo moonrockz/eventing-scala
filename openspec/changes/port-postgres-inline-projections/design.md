@@ -18,11 +18,12 @@
     on the connection so ordinary string parsing matches PostgreSQL unconditionally.
   - Rejects empty or comment-only SQL, leading `;`, and multi-statement `;` (single optional
     trailing `;` stripped or rejected consistently).
-  - Rejects transaction and session-control leading statements: `BEGIN`, `START`, `COMMIT`, `END`,
-    `ROLLBACK`, `ABORT`, `SAVEPOINT`, `RELEASE`, `PREPARE` (including `PREPARE TRANSACTION`),
-    `COMMIT PREPARED`, `ROLLBACK PREPARED`, `DISCARD`, `RESET`, `SET TRANSACTION`, `SET SESSION`,
-    and `SET LOCAL` (preventing hooks from altering `standard_conforming_strings`, `array_nulls`,
-    or transaction state).
+  - Rejects transaction, prepared-statement, anonymous-block, and session-control leading
+    statements: `BEGIN`, `START`, `COMMIT`, `END`, `ROLLBACK`, `ABORT`, `SAVEPOINT`, `RELEASE`,
+    `PREPARE` (including `PREPARE TRANSACTION`), `EXECUTE`, `DEALLOCATE`, `DO`, `COMMIT PREPARED`,
+    `ROLLBACK PREPARED`, `DISCARD`, `RESET`, and `SET` (`SET TRANSACTION`, `SET SESSION`,
+    `SET LOCAL`, and session GUC changes, preventing hooks from altering
+    `standard_conforming_strings`, `array_nulls`, or transaction state).
 
 ### 2. Transaction Owner (`useIndependentConnection` Lease, NOT `client.transaction`)
 - Empirical probes on `kyo-sql-postgres` `1.0.0-RC7` proved three blockers in `SqlClient.transaction`:

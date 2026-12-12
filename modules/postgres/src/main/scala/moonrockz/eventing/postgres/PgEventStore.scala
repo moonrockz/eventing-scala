@@ -2,21 +2,27 @@ package moonrockz.eventing.postgres
 
 import kyo.Abort
 import kyo.Async
+import kyo.AtomicBoolean
 import kyo.Chunk
+import kyo.Duration
 import kyo.Maybe
 import kyo.Result
+import kyo.Scope
 import kyo.SqlException
 import kyo.SqlRow
 import kyo.SqlServerException
+import kyo.Timeout
 import kyo.`<`
 import kyo.db.Connection
 import moonrockz.eventing.AppendResult
+import moonrockz.eventing.BatchSize
 import moonrockz.eventing.EventId
 import moonrockz.eventing.EventStore
 import moonrockz.eventing.EventStoreError
 import moonrockz.eventing.ExpectedVersion
 import moonrockz.eventing.GlobalPosition
 import moonrockz.eventing.Payload
+import moonrockz.eventing.ProjectionName
 import moonrockz.eventing.ProposedEvent
 import moonrockz.eventing.ReadAllOptions
 import moonrockz.eventing.ReadDirection
@@ -48,10 +54,73 @@ private[postgres] final case class PgAppendOutcome(
 final class PgEventStore private (
     val pool: PgPool,
     val config: PgStoreConfig,
-    val layout: PgSchemaLayout
+    val layout: PgSchemaLayout,
+    private val inlineProjections: Chunk[PgInlineProjection] = Chunk.empty
 ) extends EventStore:
 
   private val maxConcurrencyRetries: Int = 8
+  private val appendSavepointName: String = "eventing_append_sp"
+
+  /** Returns a new `PgEventStore` that executes `projection` inside the same PostgreSQL transaction
+    * as every newly inserted event batch, in deterministic registration order.
+    */
+  def withInlineProjection(projection: PgInlineProjection): PgEventStore =
+    new PgEventStore(
+      pool = pool,
+      config = config,
+      layout = layout,
+      inlineProjections = inlineProjections.append(projection)
+    )
+
+  /** Returns the `ProjectionName` values of all registered inline projections in execution order.
+    */
+  def inlineProjectionNames: Chunk[ProjectionName] =
+    inlineProjections.map(_.name)
+
+  /** Runs `f` inside an explicit PostgreSQL transaction backed by a leased independent connection
+    * (`BEGIN`, `SET LOCAL standard_conforming_strings = on`, `SET LOCAL array_nulls = on`).
+    *
+    * Revokes and drains `PgTx` on exit, rolls back on any `EventStoreError`, panic, interruption,
+    * or `rollbackOnly` condition (never calling `COMMIT` on an aborted transaction), and commits
+    * atomically when `f` succeeds cleanly.
+    */
+  def withTransaction[A](
+      f: PgTx => A < (Async & Abort[EventStoreError])
+  ): A < (Async & Abort[EventStoreError]) =
+    pool.withIndependentConnection { conn =>
+      for
+        txOpen <- AtomicBoolean.init(false)
+        session <- PgTxSession.init(conn, this)
+        parentTx <- PgTx.init(
+          session = session,
+          allowAppendInTx = true,
+          expectedExclusiveOwner = None
+        )
+        result <- Scope.run {
+          for
+            _ <- Scope.ensure {
+              Async.uninterruptible {
+                parentTx.revokeAndDrain.andThen(cleanupTransactionIfOpen(conn, session, txOpen))
+              }
+            }
+            _ <- beginOwnedTransaction(conn, session, txOpen)
+            value <- f(parentTx)
+            _ <- parentTx.revokeAndDrain
+            poisoned <- session.isRollbackOnly
+            _ <-
+              if poisoned then
+                cleanupTransactionIfOpen(conn, session, txOpen).andThen(
+                  Abort.fail(
+                    EventStoreError.StorageError(
+                      "PostgreSQL transaction was marked rollback-only and rolled back"
+                    )
+                  )
+                )
+              else commitOwnedTransaction(conn, session, txOpen)
+          yield value
+        }
+      yield result
+    }
 
   private[postgres] val selectEventsPrefixSql: String =
     "SELECT e.seq_id, e.event_id, e.stream_id, s.stream_type, e.stream_version, " +
@@ -84,16 +153,522 @@ final class PgEventStore private (
   ): AppendResult < (Async & Abort[EventStoreError]) =
     for
       prepared <- prepareAppend(streamId, expectedVersion, events, streamType)
-      outcome <- pool.withIndependentConnection { conn =>
-        appendOnConnWithOutcome(
-          conn = conn,
-          prepared = prepared,
-          txContext = PgTxContext.Autocommit,
-          notifyChannel = config.notifyChannel,
-          attempt = 0
-        )
+      result <-
+        if inlineProjections.isEmpty then
+          pool
+            .withIndependentConnection { conn =>
+              appendOnConnWithOutcome(
+                conn = conn,
+                prepared = prepared,
+                txContext = PgTxContext.Autocommit,
+                notifyChannel = config.notifyChannel,
+                attempt = 0,
+                txOpenOpt = None
+              )
+            }
+            .map(_.result)
+        else runStoreOwnedAppendTx(prepared)
+    yield result
+
+  private def runStoreOwnedAppendTx(
+      prepared: PreparedAppend
+  ): AppendResult < (Async & Abort[EventStoreError]) =
+    pool.withIndependentConnection { conn =>
+      for
+        txOpen <- AtomicBoolean.init(false)
+        session <- PgTxSession.init(conn, this)
+        result <- Scope.run {
+          for
+            _ <- Scope.ensure {
+              Async.uninterruptible {
+                cleanupTransactionIfOpen(conn, session, txOpen)
+              }
+            }
+            _ <- beginOwnedTransaction(conn, session, txOpen)
+            outcome <- appendOnConnWithOutcome(
+              conn = conn,
+              prepared = prepared,
+              txContext = PgTxContext.StoreOwnedTx,
+              notifyChannel = Maybe.empty,
+              attempt = 0,
+              txOpenOpt = Some(txOpen),
+              sessionOpt = Some(session)
+            )
+            _ <-
+              if outcome.insertedNewEvents && outcome.result.recordedEvents.nonEmpty then
+                for
+                  _ <- runInlineProjectionsOnSession(
+                    session = session,
+                    expectedExclusiveOwner = None,
+                    recordedEvents = outcome.result.recordedEvents
+                  )
+                  poisoned <- session.isRollbackOnly
+                  _ <-
+                    if poisoned then
+                      Abort.fail(
+                        EventStoreError.StorageError(
+                          "PostgreSQL transaction was marked rollback-only during inline projection execution"
+                        )
+                      )
+                    else
+                      config.notifyChannel match
+                        case Maybe.Present(ch) =>
+                          emitPgNotifyOnSession(
+                            session = session,
+                            poisonSessionOnAnySqlError = true,
+                            channel = ch,
+                            result = outcome.result,
+                            effectiveStreamType = outcome.effectiveStreamType
+                          )
+                        case Maybe.Absent =>
+                          ((): Unit < (Async & Abort[EventStoreError]))
+                  _ <- commitOwnedTransaction(conn, session, txOpen)
+                yield ()
+              else if outcome.transactionOpen then commitOwnedTransaction(conn, session, txOpen)
+              else ((): Unit < (Async & Abort[EventStoreError]))
+          yield outcome.result
+        }
+      yield result
+    }
+
+  /** Executes `appendInTx` inside a caller-owned `PgTxSession` under exclusive connection ownership
+    * (`ownerId`), wrapping the entire append pipeline (`append_events`, decoding, registered inline
+    * projections + drain, and deferred `pg_notify`) in a single savepoint (`eventing_append_sp`).
+    */
+  private[postgres] def appendInTxOnSession(
+      session: PgTxSession,
+      ownerId: Long,
+      prepared: PreparedAppend
+  ): AppendResult < (Async & Abort[EventStoreError]) =
+    appendInTxAttempt(session, ownerId, prepared, attempt = 0)
+
+  private def appendInTxAttempt(
+      session: PgTxSession,
+      ownerId: Long,
+      prepared: PreparedAppend,
+      attempt: Int
+  ): AppendResult < (Async & Abort[EventStoreError]) =
+    val directNotifyChannel =
+      if inlineProjections.isEmpty then config.notifyChannel else Maybe.empty
+    val allParams = prepared.arrayParams.append(
+      PgParam.fromMaybeText(directNotifyChannel.map(_.asString))
+    )
+    val conn = session.conn
+    for
+      bound <- Abort.get(PgParam.toBoundValues(allParams))
+      spActive <- AtomicBoolean.init(false)
+      result <- Scope.run {
+        for
+          _ <- Scope.ensure {
+            Async.uninterruptible {
+              rollbackAndReleaseSavepointQuietly(session, spActive)
+            }
+          }
+          _ <- openAppendSavepoint(session, spActive)
+          queryRes <- runBoundedRawSql(session)(_.extendedQuery(appendEventsCallSql, bound))
+          stepResult <- queryRes match
+            case Result.Success(rows) =>
+              for
+                outcome <- interpretAppendRows(
+                  conn,
+                  prepared,
+                  rows,
+                  PgTxContext.CallerOwnedTxSavepoint,
+                  sessionOpt = Some((session, false))
+                )
+                _ <-
+                  if outcome.insertedNewEvents && outcome.result.recordedEvents.nonEmpty &&
+                    inlineProjections.nonEmpty
+                  then
+                    for
+                      _ <- runInlineProjectionsOnSession(
+                        session = session,
+                        expectedExclusiveOwner = Some(ownerId),
+                        recordedEvents = outcome.result.recordedEvents
+                      )
+                      poisoned <- session.isRollbackOnly
+                      _ <-
+                        if poisoned then
+                          Abort.fail(
+                            EventStoreError.StorageError(
+                              "PostgreSQL transaction was marked rollback-only during inline projection execution"
+                            )
+                          )
+                        else
+                          config.notifyChannel match
+                            case Maybe.Present(ch) =>
+                              emitPgNotifyOnSession(
+                                session = session,
+                                poisonSessionOnAnySqlError = false,
+                                channel = ch,
+                                result = outcome.result,
+                                effectiveStreamType = outcome.effectiveStreamType
+                              )
+                            case Maybe.Absent =>
+                              ((): Unit < (Async & Abort[EventStoreError]))
+                    yield ()
+                  else ((): Unit < (Async & Abort[EventStoreError]))
+                _ <- releaseAppendSavepoint(session, spActive)
+              yield outcome.result
+            case Result.Failure(sqlErr) =>
+              handleAppendInTxSqlError(session, ownerId, prepared, attempt, spActive, sqlErr)
+            case Result.Panic(err) =>
+              Abort.panic(err)
+        yield stepResult
       }
-    yield outcome.result
+    yield result
+
+  private def handleAppendInTxSqlError(
+      session: PgTxSession,
+      ownerId: Long,
+      prepared: PreparedAppend,
+      attempt: Int,
+      spActive: AtomicBoolean,
+      sqlErr: SqlException
+  ): AppendResult < (Async & Abort[EventStoreError]) =
+    sqlErr match
+      case server: SqlServerException =>
+        val info = PgErrors.fromSqlServerException(server)
+        PgErrors.classifyServerError(info) match
+          case PgErrorClass.UniqueViolation if PgErrors.isStoreAppendConstraint(info, layout) =>
+            for
+              _ <- rollbackAndReleaseSavepointConfirmed(session, spActive)
+              inspected <- inspectStreamConflict(
+                session.conn,
+                prepared,
+                sessionOpt = Some((session, true))
+              )
+              _ <-
+                if inspected.isArchived then
+                  Abort.fail(EventStoreError.InvalidStream(prepared.streamId, "stream is archived"))
+                else ((): Unit < (Async & Abort[EventStoreError]))
+              resolved <- PgErrors.resolveUniqueViolation(
+                streamId = prepared.streamId,
+                expected = prepared.expectedVersion,
+                incomingEventIds = prepared.incomingEventIds,
+                snapshot = inspected.snapshot
+              ) match
+                case UniqueViolationResolution.RetryAppend =>
+                  if attempt + 1 >= maxConcurrencyRetries then
+                    Abort.fail(
+                      EventStoreError.StorageError(
+                        s"PostgreSQL append exceeded $maxConcurrencyRetries concurrency retries for stream '${prepared.streamId.value}'"
+                      )
+                    )
+                  else appendInTxAttempt(session, ownerId, prepared, attempt + 1)
+                case UniqueViolationResolution.IdempotentRetry =>
+                  val typeMismatch = prepared.streamType match
+                    case Maybe.Present(req) => inspected.streamType != Maybe.Present(req)
+                    case Maybe.Absent       => false
+                  if typeMismatch then
+                    val existingDesc = inspected.streamType.fold("none")(_.value)
+                    val requestedDesc = prepared.streamType.fold("none")(_.value)
+                    Abort.fail(
+                      EventStoreError.InvalidStream(
+                        prepared.streamId,
+                        s"stream type mismatch: existing '$existingDesc', requested '$requestedDesc'"
+                      )
+                    )
+                  else
+                    readCommittedIdempotentResult(
+                      session.conn,
+                      prepared.streamId,
+                      prepared.expectedVersion,
+                      prepared.events.length,
+                      sessionOpt = Some((session, true))
+                    )
+                case UniqueViolationResolution.Fail(domainErr) =>
+                  Abort.fail(domainErr)
+            yield resolved
+          case PgErrorClass.UniqueViolation =>
+            Abort.fail(PgErrors.toStorageError(sqlErr))
+          case PgErrorClass.TransientConcurrency =>
+            session.markRollbackOnly.andThen(Abort.fail(PgErrors.toStorageError(sqlErr)))
+          case PgErrorClass.AbortedTransaction =>
+            session.markRollbackOnly.andThen(Abort.fail(PgErrors.toStorageError(sqlErr)))
+          case PgErrorClass.Other(_, _) =>
+            Abort.fail(PgErrors.toStorageError(sqlErr))
+      case _ =>
+        session.markWireTainted.andThen(Abort.fail(PgErrors.toStorageError(sqlErr)))
+
+  private def runInlineProjectionsOnSession(
+      session: PgTxSession,
+      expectedExclusiveOwner: Option[Long],
+      recordedEvents: Chunk[StoredEvent[Payload]]
+  ): Unit < (Async & Abort[EventStoreError]) =
+    val total = inlineProjections.length
+    def loop(idx: Int): Unit < (Async & Abort[EventStoreError]) =
+      if idx >= total then ()
+      else
+        val projection = inlineProjections(idx)
+        Scope
+          .run {
+            for
+              childTx <- PgTx.init(
+                session = session,
+                allowAppendInTx = false,
+                expectedExclusiveOwner = expectedExclusiveOwner
+              )
+              _ <- Scope.ensure(childTx.revokeAndDrain)
+              _ <- projection.apply(childTx, recordedEvents)
+            yield ()
+          }
+          .andThen(loop(idx + 1))
+    loop(0)
+
+  private def emitPgNotifyOnSession(
+      session: PgTxSession,
+      poisonSessionOnAnySqlError: Boolean,
+      channel: PgChannelName,
+      result: AppendResult,
+      effectiveStreamType: Maybe[StreamType]
+  ): Unit < (Async & Abort[EventStoreError]) =
+    result.lastGlobalPosition match
+      case Maybe.Present(lastPos) if result.recordedEvents.nonEmpty =>
+        BatchSize.parse(result.recordedEvents.length) match
+          case Left(err) =>
+            Abort.fail(EventStoreError.StorageError(s"invalid notification batch size: $err"))
+          case Right(count) =>
+            val payload = EventNotification(
+              streamId = result.streamId,
+              streamType = effectiveStreamType,
+              lastGlobalPosition = lastPos,
+              eventCount = count
+            ).toJsonString
+            PgParam.toBoundValues(
+              Chunk(PgParam.Text(channel.asString), PgParam.Text(payload))
+            ) match
+              case Left(err)    => Abort.fail(err)
+              case Right(bound) =>
+                session
+                  .runWireOp(poisonSessionOnAnySqlError) { conn =>
+                    conn.extendedQuery("SELECT pg_notify($1, $2)", bound).unit
+                  }
+      case _ => ()
+
+  private def runBoundedRawSql[A](
+      session: PgTxSession
+  )(
+      op: Connection => A < (Async & Abort[SqlException])
+  ): Result[SqlException, A] < (Async & Abort[EventStoreError]) =
+    val timeout = session.queryTimeout
+    session.sqlGate.withPermit {
+      for
+        tainted <- session.isWireTainted
+        poisoned <- session.isRollbackOnly
+        out <-
+          if tainted || poisoned then
+            Abort.fail(
+              EventStoreError.StorageError(
+                "PostgreSQL transaction is marked rollback-only and cannot execute further SQL"
+              )
+            )
+          else
+            Scope.run {
+              for
+                finished <- AtomicBoolean.init(false)
+                _ <- Scope.ensure {
+                  Async.uninterruptible {
+                    finished.get.flatMap { ok =>
+                      if ok then ((): Unit < kyo.Sync) else session.markWireTainted
+                    }
+                  }
+                }
+                bounded = (
+                  if timeout == Duration.Infinity then op(session.conn)
+                  else Async.timeout(timeout)(op(session.conn))
+                ): A < (Async & Abort[SqlException] & Abort[Timeout])
+                res <- Abort.run[Timeout](Abort.run[SqlException](bounded))
+                value <- res match
+                  case Result.Success(inner @ Result.Success(_)) =>
+                    Async.uninterruptible(finished.set(true).andThen(inner))
+                  case Result.Success(inner @ Result.Failure(sqlErr)) =>
+                    val markEffect: Unit < kyo.Sync =
+                      sqlErr match
+                        case _: SqlServerException => ()
+                        case _                     => session.markWireTainted
+                    Async.uninterruptible(finished.set(true).andThen(markEffect).andThen(inner))
+                  case Result.Success(inner @ Result.Panic(_)) =>
+                    Async.uninterruptible(
+                      finished.set(true).andThen(session.markWireTainted).andThen(inner)
+                    )
+                  case Result.Failure(_) =>
+                    Async
+                      .uninterruptible(finished.set(true).andThen(session.markWireTainted))
+                      .andThen(
+                        Abort.fail(
+                          EventStoreError.StorageError(
+                            s"PostgreSQL append statement timed out after ${timeout.toMillis}ms"
+                          )
+                        )
+                      )
+                  case Result.Panic(err) =>
+                    Async
+                      .uninterruptible(finished.set(true).andThen(session.markWireTainted))
+                      .andThen(Abort.panic(err))
+              yield value
+            }
+      yield out
+    }
+
+  private def beginOwnedTransaction(
+      conn: Connection,
+      session: PgTxSession,
+      txOpen: AtomicBoolean
+  ): Unit < (Async & Abort[EventStoreError]) =
+    for
+      _ <- Async.uninterruptible {
+        Abort.run[SqlException](conn.beginTransaction(kyo.Absent, readOnly = false)).flatMap {
+          case Result.Success(_)      => txOpen.set(true)
+          case Result.Failure(sqlErr) => Abort.fail(PgErrors.toStorageError(sqlErr))
+          case Result.Panic(err)      => Abort.panic(err)
+        }
+      }
+      _ <- session.runWireOp(poisonSessionOnAnySqlError = true)(
+        _.simpleExecute("SET LOCAL standard_conforming_strings = on").unit
+      )
+      _ <- session.runWireOp(poisonSessionOnAnySqlError = true)(
+        _.simpleExecute("SET LOCAL array_nulls = on").unit
+      )
+    yield ()
+
+  private def commitOwnedTransaction(
+      conn: Connection,
+      session: PgTxSession,
+      txOpen: AtomicBoolean
+  ): Unit < (Async & Abort[EventStoreError]) =
+    Async.uninterruptible {
+      Abort.run[SqlException](conn.commitTransaction).flatMap {
+        case Result.Success(_)      => txOpen.set(false)
+        case Result.Failure(sqlErr) =>
+          session.markWireTainted
+            .andThen(cleanupTransactionIfOpen(conn, session, txOpen))
+            .andThen(Abort.fail(PgErrors.toStorageError(sqlErr)))
+        case Result.Panic(err) =>
+          session.markWireTainted
+            .andThen(cleanupTransactionIfOpen(conn, session, txOpen))
+            .andThen(Abort.panic(err))
+      }
+    }
+
+  private def cleanupTransactionIfOpen(
+      conn: Connection,
+      session: PgTxSession,
+      txOpen: AtomicBoolean
+  ): Unit < Async =
+    Async.uninterruptible {
+      txOpen.get.flatMap { isOpen =>
+        if !isOpen then ((): Unit < Async)
+        else
+          txOpen
+            .set(false)
+            .andThen(
+              session.isWireTainted.flatMap { tainted =>
+                if tainted then Abort.run[SqlException](conn.close).unit
+                else
+                  Abort.run[SqlException](conn.rollbackTransaction).flatMap {
+                    case Result.Success(_) => ((): Unit < Async)
+                    case _                 => Abort.run[SqlException](conn.close).unit
+                  }
+              }
+            )
+      }
+    }
+
+  private def openAppendSavepoint(
+      session: PgTxSession,
+      spActive: AtomicBoolean
+  ): Unit < (Async & Abort[EventStoreError]) =
+    session.sqlGate.withPermit {
+      Async.uninterruptible {
+        Abort.run[SqlException](session.conn.savepoint(appendSavepointName)).flatMap {
+          case Result.Success(_)      => spActive.set(true)
+          case Result.Failure(sqlErr) =>
+            session.markRollbackOnly.andThen(Abort.fail(PgErrors.toStorageError(sqlErr)))
+          case Result.Panic(err) =>
+            session.markWireTainted.andThen(Abort.panic(err))
+        }
+      }
+    }
+
+  private def releaseAppendSavepoint(
+      session: PgTxSession,
+      spActive: AtomicBoolean
+  ): Unit < (Async & Abort[EventStoreError]) =
+    session.sqlGate.withPermit {
+      Async.uninterruptible {
+        Abort.run[SqlException](session.conn.releaseSavepoint(appendSavepointName)).flatMap {
+          case Result.Success(_)      => spActive.set(false)
+          case Result.Failure(sqlErr) =>
+            session.markRollbackOnly.andThen(Abort.fail(PgErrors.toStorageError(sqlErr)))
+          case Result.Panic(err) =>
+            session.markWireTainted.andThen(Abort.panic(err))
+        }
+      }
+    }
+
+  private def rollbackAndReleaseSavepointConfirmed(
+      session: PgTxSession,
+      spActive: AtomicBoolean
+  ): Unit < (Async & Abort[EventStoreError]) =
+    session.sqlGate.withPermit {
+      Async.uninterruptible {
+        spActive.get.flatMap { active =>
+          if !active then ((): Unit < (Async & Abort[EventStoreError]))
+          else
+            Abort
+              .run[SqlException](
+                session.conn
+                  .rollbackToSavepoint(appendSavepointName)
+                  .andThen(session.conn.releaseSavepoint(appendSavepointName))
+              )
+              .flatMap {
+                case Result.Success(_)      => spActive.set(false)
+                case Result.Failure(sqlErr) =>
+                  spActive
+                    .set(false)
+                    .andThen(session.markRollbackOnly)
+                    .andThen(Abort.fail(PgErrors.toStorageError(sqlErr)))
+                case Result.Panic(err) =>
+                  spActive
+                    .set(false)
+                    .andThen(session.markWireTainted)
+                    .andThen(Abort.panic(err))
+              }
+        }
+      }
+    }
+
+  private def rollbackAndReleaseSavepointQuietly(
+      session: PgTxSession,
+      spActive: AtomicBoolean
+  ): Unit < Async =
+    Async.uninterruptible {
+      spActive.get.flatMap { active =>
+        if !active then ((): Unit < Async)
+        else
+          spActive
+            .set(false)
+            .andThen(
+              session.isWireTainted.flatMap { tainted =>
+                if tainted then ((): Unit < Async)
+                else
+                  session.sqlGate.withPermit {
+                    Abort
+                      .run[SqlException](
+                        session.conn
+                          .rollbackToSavepoint(appendSavepointName)
+                          .andThen(session.conn.releaseSavepoint(appendSavepointName))
+                      )
+                      .flatMap {
+                        case Result.Success(_) => ((): Unit < Async)
+                        case _                 => session.markWireTainted
+                      }
+                  }
+              }
+            )
+      }
+    }
 
   override def readStream(
       streamId: StreamId,
@@ -346,7 +921,9 @@ final class PgEventStore private (
       prepared: PreparedAppend,
       txContext: PgTxContext,
       notifyChannel: Maybe[PgChannelName],
-      attempt: Int
+      attempt: Int,
+      txOpenOpt: Option[AtomicBoolean] = None,
+      sessionOpt: Option[PgTxSession] = None
   ): PgAppendOutcome < (Async & Abort[EventStoreError]) =
     val allParams = prepared.arrayParams.append(
       PgParam.fromMaybeText(notifyChannel.map(_.asString))
@@ -354,18 +931,37 @@ final class PgEventStore private (
     for
       bound <- Abort.get(PgParam.toBoundValues(allParams))
       _ <- executeBeforeAttempt(conn, txContext)
-      queryRes <- Abort.run[SqlException](conn.extendedQuery(appendEventsCallSql, bound))
+      queryRes <- sessionOpt match
+        case Some(session) =>
+          runBoundedRawSql(session)(_.extendedQuery(appendEventsCallSql, bound))
+        case None =>
+          Abort.run[SqlException](conn.extendedQuery(appendEventsCallSql, bound))
       outcome <- queryRes match
         case Result.Success(rows) =>
           // Release savepoint immediately once append_events finishes cleanly so domain errors
           // raised by interpretAppendRows (Conflict, Archived, DuplicateEventId) never leak it.
           executeOnSuccess(conn, txContext).andThen(
-            interpretAppendRows(conn, prepared, rows, txContext)
+            interpretAppendRows(
+              conn,
+              prepared,
+              rows,
+              txContext,
+              sessionOpt = sessionOpt.map(s => (s, txContext == PgTxContext.StoreOwnedTx))
+            )
           )
         case Result.Failure(sqlErr) =>
-          handleAppendSqlError(conn, prepared, txContext, notifyChannel, attempt, sqlErr)
+          handleAppendSqlError(
+            conn,
+            prepared,
+            txContext,
+            notifyChannel,
+            attempt,
+            sqlErr,
+            txOpenOpt,
+            sessionOpt
+          )
         case Result.Panic(err) =>
-          recoverQuietly(conn, txContext).andThen(Abort.panic(err))
+          recoverQuietly(conn, txContext, txOpenOpt).andThen(Abort.panic(err))
     yield outcome
 
   private def handleAppendSqlError(
@@ -374,7 +970,9 @@ final class PgEventStore private (
       txContext: PgTxContext,
       notifyChannel: Maybe[PgChannelName],
       attempt: Int,
-      sqlErr: SqlException
+      sqlErr: SqlException,
+      txOpenOpt: Option[AtomicBoolean],
+      sessionOpt: Option[PgTxSession]
   ): PgAppendOutcome < (Async & Abort[EventStoreError]) =
     sqlErr match
       case server: SqlServerException =>
@@ -382,8 +980,12 @@ final class PgEventStore private (
         PgErrors.classifyServerError(info) match
           case PgErrorClass.UniqueViolation if PgErrors.isStoreAppendConstraint(info, layout) =>
             for
-              _ <- executeOnErrorRecovery(conn, txContext)
-              inspected <- inspectStreamConflict(conn, prepared)
+              _ <- executeOnErrorRecovery(conn, txContext, txOpenOpt)
+              inspected <- inspectStreamConflict(
+                conn,
+                prepared,
+                sessionOpt = sessionOpt.map(s => (s, false))
+              )
               _ <-
                 if inspected.isArchived then
                   Abort.fail(EventStoreError.InvalidStream(prepared.streamId, "stream is archived"))
@@ -402,13 +1004,15 @@ final class PgEventStore private (
                       )
                     )
                   else
-                    executeOnRetryPrepare(conn, txContext).andThen(
+                    executeOnRetryPrepare(conn, txContext, txOpenOpt, sessionOpt).andThen(
                       appendOnConnWithOutcome(
                         conn,
                         prepared,
                         txContext,
                         notifyChannel,
-                        attempt + 1
+                        attempt + 1,
+                        txOpenOpt,
+                        sessionOpt
                       )
                     )
                 case UniqueViolationResolution.IdempotentRetry =>
@@ -429,7 +1033,8 @@ final class PgEventStore private (
                       conn,
                       prepared.streamId,
                       prepared.expectedVersion,
-                      prepared.events.length
+                      prepared.events.length,
+                      sessionOpt = sessionOpt.map(s => (s, false))
                     ).map { result =>
                       val effType =
                         if result.recordedEvents.isEmpty then inspected.streamType
@@ -447,21 +1052,34 @@ final class PgEventStore private (
           case PgErrorClass.TransientConcurrency
               if txContext != PgTxContext.CallerOwnedTxSavepoint &&
                 attempt + 1 < maxConcurrencyRetries =>
-            executeOnErrorRecovery(conn, txContext)
-              .andThen(executeOnRetryPrepare(conn, txContext))
+            executeOnErrorRecovery(conn, txContext, txOpenOpt)
+              .andThen(executeOnRetryPrepare(conn, txContext, txOpenOpt, sessionOpt))
               .andThen(
-                appendOnConnWithOutcome(conn, prepared, txContext, notifyChannel, attempt + 1)
+                appendOnConnWithOutcome(
+                  conn,
+                  prepared,
+                  txContext,
+                  notifyChannel,
+                  attempt + 1,
+                  txOpenOpt,
+                  sessionOpt
+                )
               )
           case _ =>
-            recoverQuietly(conn, txContext).andThen(Abort.fail(PgErrors.toStorageError(sqlErr)))
+            recoverQuietly(conn, txContext, txOpenOpt).andThen(
+              Abort.fail(PgErrors.toStorageError(sqlErr))
+            )
       case _ =>
-        recoverQuietly(conn, txContext).andThen(Abort.fail(PgErrors.toStorageError(sqlErr)))
+        recoverQuietly(conn, txContext, txOpenOpt).andThen(
+          Abort.fail(PgErrors.toStorageError(sqlErr))
+        )
 
   private def interpretAppendRows(
       conn: Connection,
       prepared: PreparedAppend,
       rows: Chunk[SqlRow],
-      txContext: PgTxContext
+      txContext: PgTxContext,
+      sessionOpt: Option[(PgTxSession, Boolean)]
   ): PgAppendOutcome < (Async & Abort[EventStoreError]) =
     if rows.isEmpty then
       Abort.fail(EventStoreError.StorageError("append_events returned no status rows"))
@@ -523,7 +1141,8 @@ final class PgEventStore private (
               conn,
               prepared.streamId,
               prepared.expectedVersion,
-              prepared.events.length
+              prepared.events.length,
+              sessionOpt = sessionOpt
             ).map { res =>
               val eff =
                 if res.recordedEvents.isEmpty then effectiveStreamType
@@ -628,11 +1247,28 @@ final class PgEventStore private (
         yield next
     loop(0, Nil)
 
+  private def runExtendedQueryOn(
+      conn: Connection,
+      sessionOpt: Option[(PgTxSession, Boolean)],
+      sql: String,
+      bound: Chunk[kyo.Sql.BoundValue[?]]
+  ): Chunk[SqlRow] < (Async & Abort[EventStoreError]) =
+    sessionOpt match
+      case Some((session, poisonOnAnySqlError)) =>
+        session.runWireOp(poisonOnAnySqlError)(_.extendedQuery(sql, bound))
+      case None =>
+        Abort.run[SqlException](conn.extendedQuery(sql, bound)).map {
+          case Result.Success(r)      => r
+          case Result.Failure(sqlErr) => Abort.fail(PgErrors.toStorageError(sqlErr))
+          case Result.Panic(err)      => Abort.panic(err)
+        }
+
   private[postgres] def readCommittedIdempotentResult(
       conn: Connection,
       streamId: StreamId,
       expectedVersion: ExpectedVersion,
-      count: Int
+      count: Int,
+      sessionOpt: Option[(PgTxSession, Boolean)] = None
   ): AppendResult < (Async & Abort[EventStoreError]) =
     idempotentStartVersion(expectedVersion) match
       case Maybe.Absent =>
@@ -652,11 +1288,7 @@ final class PgEventStore private (
         )
         for
           bound <- Abort.get(PgParam.toBoundValues(params))
-          rows <- Abort.run[SqlException](conn.extendedQuery(sql, bound)).map {
-            case Result.Success(r)      => r
-            case Result.Failure(sqlErr) => Abort.fail(PgErrors.toStorageError(sqlErr))
-            case Result.Panic(err)      => Abort.panic(err)
-          }
+          rows <- runExtendedQueryOn(conn, sessionOpt, sql, bound)
           stored <- decodeEventRows(rows)
           res <-
             if stored.length != count || stored.isEmpty then
@@ -683,17 +1315,14 @@ final class PgEventStore private (
 
   private def inspectStreamConflict(
       conn: Connection,
-      prepared: PreparedAppend
+      prepared: PreparedAppend,
+      sessionOpt: Option[(PgTxSession, Boolean)]
   ): InspectedConflict < (Async & Abort[EventStoreError]) =
     val streamSql =
       "SELECT version, is_archived, stream_type FROM " + layout.streamsTable + " WHERE stream_id = $1"
     for
       verBound <- Abort.get(PgParam.toBoundValues(Chunk(PgParam.Text(prepared.streamId.value))))
-      verRows <- Abort.run[SqlException](conn.extendedQuery(streamSql, verBound)).map {
-        case Result.Success(r)      => r
-        case Result.Failure(sqlErr) => Abort.fail(PgErrors.toStorageError(sqlErr))
-        case Result.Panic(err)      => Abort.panic(err)
-      }
+      verRows <- runExtendedQueryOn(conn, sessionOpt, streamSql, verBound)
       streamMeta <-
         if verRows.isEmpty then
           ((Maybe.empty, false, Maybe.empty): (Maybe[StreamVersion], Boolean, Maybe[StreamType]) <
@@ -720,11 +1349,7 @@ final class PgEventStore private (
           )
           for
             bound <- Abort.get(PgParam.toBoundValues(pParams))
-            rows <- Abort.run[SqlException](conn.extendedQuery(prefixSql, bound)).map {
-              case Result.Success(r)      => r
-              case Result.Failure(sqlErr) => Abort.fail(PgErrors.toStorageError(sqlErr))
-              case Result.Panic(err)      => Abort.panic(err)
-            }
+            rows <- runExtendedQueryOn(conn, sessionOpt, prefixSql, bound)
             ids <- decodeEventIdColumn(rows)
           yield ids
         case _ =>
@@ -741,11 +1366,7 @@ final class PgEventStore private (
               PgArrayLiteral.encodeTextArray(prepared.incomingEventIds.map(_.value))
             )
             bound <- Abort.get(PgParam.toBoundValues(Chunk(PgParam.Text(idsLit))))
-            rows <- Abort.run[SqlException](conn.extendedQuery(dupSql, bound)).map {
-              case Result.Success(r)      => r
-              case Result.Failure(sqlErr) => Abort.fail(PgErrors.toStorageError(sqlErr))
-              case Result.Panic(err)      => Abort.panic(err)
-            }
+            rows <- runExtendedQueryOn(conn, sessionOpt, dupSql, bound)
             found <-
               if rows.isEmpty then (Maybe.empty: Maybe[EventId] < (Async & Abort[EventStoreError]))
               else
@@ -906,41 +1527,99 @@ final class PgEventStore private (
 
   private def executeOnErrorRecovery(
       conn: Connection,
-      txContext: PgTxContext
+      txContext: PgTxContext,
+      txOpenOpt: Option[AtomicBoolean]
   ): Unit < (Async & Abort[EventStoreError]) =
     txContext match
       case PgTxContext.Autocommit   => ()
       case PgTxContext.StoreOwnedTx =>
-        runConnUnit(conn.rollbackTransaction)
+        Async
+          .uninterruptible {
+            txOpenOpt
+              .fold((): Unit < kyo.Sync)(_.set(false))
+              .andThen(Abort.run[SqlException](conn.rollbackTransaction))
+              .flatMap {
+                case res @ Result.Success(_) =>
+                  (res: Result[SqlException, Unit] < Async)
+                case res =>
+                  Abort.run[SqlException](conn.close).andThen(res)
+              }
+          }
+          .flatMap {
+            case Result.Success(_)      => ()
+            case Result.Failure(sqlErr) => Abort.fail(PgErrors.toStorageError(sqlErr))
+            case Result.Panic(err)      => Abort.panic(err)
+          }
       case PgTxContext.CallerOwnedTxSavepoint =>
-        runConnUnit(conn.rollbackToSavepoint("eventing_append_sp"))
-          .andThen(runConnUnit(conn.releaseSavepoint("eventing_append_sp")))
+        runConnUnit(conn.rollbackToSavepoint(appendSavepointName))
+          .andThen(runConnUnit(conn.releaseSavepoint(appendSavepointName)))
 
   private def executeOnRetryPrepare(
       conn: Connection,
-      txContext: PgTxContext
+      txContext: PgTxContext,
+      txOpenOpt: Option[AtomicBoolean],
+      sessionOpt: Option[PgTxSession]
   ): Unit < (Async & Abort[EventStoreError]) =
     txContext match
       case PgTxContext.Autocommit | PgTxContext.CallerOwnedTxSavepoint => ()
       case PgTxContext.StoreOwnedTx                                    =>
-        runConnUnit(conn.beginTransaction(kyo.Absent, readOnly = false))
-          .andThen(runConnUnit(conn.simpleExecute("SET LOCAL array_nulls = on").unit))
-          .andThen(
-            runConnUnit(conn.simpleExecute("SET LOCAL standard_conforming_strings = on").unit)
-          )
+        sessionOpt match
+          case Some(session) =>
+            txOpenOpt match
+              case Some(txOpen) => beginOwnedTransaction(conn, session, txOpen)
+              case None         =>
+                for
+                  _ <- runConnUnit(conn.beginTransaction(kyo.Absent, readOnly = false))
+                  _ <- session.runWireOp(poisonSessionOnAnySqlError = true)(
+                    _.simpleExecute("SET LOCAL standard_conforming_strings = on").unit
+                  )
+                  _ <- session.runWireOp(poisonSessionOnAnySqlError = true)(
+                    _.simpleExecute("SET LOCAL array_nulls = on").unit
+                  )
+                yield ()
+          case None =>
+            for
+              _ <- Async.uninterruptible {
+                Abort
+                  .run[SqlException](conn.beginTransaction(kyo.Absent, readOnly = false))
+                  .flatMap {
+                    case Result.Success(_) =>
+                      txOpenOpt.fold((): Unit < kyo.Sync)(_.set(true))
+                    case Result.Failure(sqlErr) =>
+                      Abort.fail(PgErrors.toStorageError(sqlErr))
+                    case Result.Panic(err) =>
+                      Abort.panic(err)
+                  }
+              }
+              _ <- runConnUnit(
+                conn.simpleExecute("SET LOCAL standard_conforming_strings = on").unit
+              )
+              _ <- runConnUnit(conn.simpleExecute("SET LOCAL array_nulls = on").unit)
+            yield ()
 
-  private def recoverQuietly(conn: Connection, txContext: PgTxContext): Unit < Async =
+  private def recoverQuietly(
+      conn: Connection,
+      txContext: PgTxContext,
+      txOpenOpt: Option[AtomicBoolean]
+  ): Unit < Async =
     Async.uninterruptible {
       txContext match
         case PgTxContext.Autocommit   => ()
         case PgTxContext.StoreOwnedTx =>
-          Abort.run[SqlException](conn.rollbackTransaction).unit
+          txOpenOpt
+            .fold((): Unit < kyo.Sync)(_.set(false))
+            .andThen(
+              Abort.run[SqlException](conn.rollbackTransaction).flatMap {
+                case Result.Success(_) => ((): Unit < Async)
+                case _                 => Abort.run[SqlException](conn.close).unit
+              }
+            )
         case PgTxContext.CallerOwnedTxSavepoint =>
           Abort
             .run[SqlException](
               conn
-                .rollbackToSavepoint("eventing_append_sp")
-                .andThen(conn.releaseSavepoint("eventing_append_sp"))
+                .rollbackToSavepoint(appendSavepointName)
+                .andThen(conn.releaseSavepoint(appendSavepointName))
             )
             .unit
     }
