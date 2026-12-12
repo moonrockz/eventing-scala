@@ -100,12 +100,31 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - run: mise run check:docs
 
+  staging:
+    name: Verify Maven staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: ./.github/actions/setup-gpg
+        with:
+          mode: ephemeral
+      - name: Stage and verify all 25 signed artifacts
+        run: >-
+          env -u PGP_PASSPHRASE sbt
+          "cleanSonaStaging; publishSigned; releaseStageVerify --allow-scaffold=true --verify-gpg=true"
+      - uses: ./.github/actions/cleanup-gpg
+        if: always()
+
   ci-ok:
     name: ci-ok
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: always()
-    needs: [lint, test, test-docker, test-indexeddb-browser, docs]
+    needs: [lint, test, test-docker, test-indexeddb-browser, docs, staging]
     steps:
       - name: Require every job to succeed
         env:

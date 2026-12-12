@@ -1,0 +1,130 @@
+name: Setup isolated GPG keyring
+description: >-
+  Stop any warm sbt 2 server, create a private temporary GNUPGHOME, either
+  generate an ephemeral key or import PGP_SECRET via loopback --passphrase-fd,
+  preset all secret keygrips in gpg-agent, and export GNUPGHOME (never secrets).
+
+inputs:
+  mode:
+    description: Key setup mode ('ephemeral' or 'import').
+    required: true
+  pgp-secret:
+    description: Base64-encoded or ASCII-armored PGP private key (required when mode=import).
+    required: false
+    default: ''
+  pgp-passphrase:
+    description: Passphrase for the imported PGP private key (optional when mode=import).
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Prepare isolated GNUPGHOME and preset keygrips
+      shell: bash
+      env:
+        GPG_MODE: ${{ inputs.mode }}
+        PGP_SECRET_INPUT: ${{ inputs.pgp-secret }}
+        PGP_PASSPHRASE_INPUT: ${{ inputs.pgp-passphrase }}
+      # Exception to CODING_STANDARDS.md section 5 alongside .github/actions/setup/action.yml:
+      # CI runner keyring plumbing must run after `sbt shutdown` and export GNUPGHOME via GITHUB_ENV
+      # before launching a fresh sbt 2 server.
+      run: |
+        set -euo pipefail
+        umask 077
+
+        # Stop any warm sbt 2 server so the next sbt launch inherits GNUPGHOME and Sonatype env vars.
+        if command -v sbt >/dev/null 2>&1; then
+          sbt shutdown >/dev/null 2>&1 || true
+        fi
+
+        gnupg_dir="$RUNNER_TEMP/eventing-gnupg"
+        rm -rf "$gnupg_dir"
+        mkdir -p "$gnupg_dir"
+        chmod 700 "$gnupg_dir"
+
+        key_file=""
+        batch_file=""
+        cleanup_temp() {
+          if [ -n "$key_file" ] && [ -f "$key_file" ]; then
+            rm -f "$key_file"
+          fi
+          if [ -n "$batch_file" ] && [ -f "$batch_file" ]; then
+            rm -f "$batch_file"
+          fi
+        }
+        trap cleanup_temp EXIT
+
+        printf 'batch\nyes\npinentry-mode loopback\n' > "$gnupg_dir/gpg.conf"
+        printf 'allow-loopback-pinentry\nallow-preset-passphrase\ndefault-cache-ttl 3600\nmax-cache-ttl 3600\n' \
+          > "$gnupg_dir/gpg-agent.conf"
+
+        libexec_dir="$(GNUPGHOME="$gnupg_dir" gpgconf --list-dirs libexecdir)"
+        preset_bin="$libexec_dir/gpg-preset-passphrase"
+        if [ ! -x "$preset_bin" ] && [ -x "/usr/lib/gnupg/gpg-preset-passphrase" ]; then
+          preset_bin="/usr/lib/gnupg/gpg-preset-passphrase"
+        fi
+        if [ ! -x "$preset_bin" ]; then
+          echo "gpg-preset-passphrase not found at $preset_bin" >&2
+          exit 1
+        fi
+
+        if [ "$GPG_MODE" = "ephemeral" ]; then
+          pass="$(openssl rand -hex 24)"
+          batch_file="$gnupg_dir/gen-key.batch"
+          cat > "$batch_file" <<EOF
+        Key-Type: RSA
+        Key-Length: 2048
+        Name-Real: Eventing Scala CI Ephemeral
+        Name-Email: ci-ephemeral@moonrockz.invalid
+        Passphrase: $pass
+        Expire-Date: 1d
+        %commit
+        EOF
+          GNUPGHOME="$gnupg_dir" gpg --batch --gen-key "$batch_file"
+          rm -f "$batch_file"
+          grips="$(GNUPGHOME="$gnupg_dir" gpg --list-secret-keys --with-keygrip --with-colons \
+            | awk -F: '/^grp:/{print $10}')"
+          if [ -z "$grips" ]; then
+            echo "Failed to find generated ephemeral secret keygrip" >&2
+            exit 1
+          fi
+          for grip in $grips; do
+            printf '%s' "$pass" | GNUPGHOME="$gnupg_dir" "$preset_bin" --preset "$grip"
+          done
+        elif [ "$GPG_MODE" = "import" ]; then
+          if [ -z "$PGP_SECRET_INPUT" ]; then
+            echo "PGP_SECRET is required when mode=import" >&2
+            exit 1
+          fi
+          key_file="$gnupg_dir/import-secret.key"
+          if printf '%s' "$PGP_SECRET_INPUT" | grep -q "BEGIN PGP PRIVATE KEY BLOCK"; then
+            printf '%s\n' "$PGP_SECRET_INPUT" > "$key_file"
+          else
+            printf '%s' "$PGP_SECRET_INPUT" | tr -d '\r\n ' | base64 --decode > "$key_file"
+          fi
+          chmod 600 "$key_file"
+          if [ -n "$PGP_PASSPHRASE_INPUT" ]; then
+            printf '%s' "$PGP_PASSPHRASE_INPUT" | GNUPGHOME="$gnupg_dir" gpg --batch \
+              --pinentry-mode loopback --passphrase-fd 0 --import "$key_file"
+          else
+            GNUPGHOME="$gnupg_dir" gpg --batch --import "$key_file"
+          fi
+          rm -f "$key_file"
+          grips="$(GNUPGHOME="$gnupg_dir" gpg --list-secret-keys --with-keygrip --with-colons \
+            | awk -F: '/^grp:/{print $10}')"
+          if [ -z "$grips" ]; then
+            echo "No secret keygrips found after importing PGP_SECRET" >&2
+            exit 1
+          fi
+          if [ -n "$PGP_PASSPHRASE_INPUT" ]; then
+            for grip in $grips; do
+              printf '%s' "$PGP_PASSPHRASE_INPUT" | GNUPGHOME="$gnupg_dir" "$preset_bin" --preset "$grip"
+            done
+          fi
+        else
+          echo "Unsupported setup-gpg mode '$GPG_MODE' (expected 'ephemeral' or 'import')" >&2
+          exit 1
+        fi
+
+        echo "GNUPGHOME=$gnupg_dir" >> "$GITHUB_ENV"
