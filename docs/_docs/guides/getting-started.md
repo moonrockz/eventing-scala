@@ -14,9 +14,9 @@ Add `eventing-core` and only the storage adapters or test kits that your module 
 val eventingVersion = "0.1.0-SNAPSHOT"
 
 libraryDependencies ++= Seq(
-  "io.github.moonrockz.eventing" %% "eventing-core"    % eventingVersion,
-  "io.github.moonrockz.eventing" %% "eventing-memory"  % eventingVersion,
-  "io.github.moonrockz.eventing" %% "eventing-testkit" % eventingVersion % Test
+  "io.github.moonrockz" %% "eventing-core"    % eventingVersion,
+  "io.github.moonrockz" %% "eventing-memory"  % eventingVersion,
+  "io.github.moonrockz" %% "eventing-testkit" % eventingVersion % Test
 )
 ```
 
