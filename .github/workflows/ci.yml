@@ -89,12 +89,23 @@ jobs:
         run: mise exec -- npx playwright install --with-deps chromium
       - run: mise run test:indexeddb:browser
 
+  docs:
+    name: Build and check docs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - run: mise run check:docs
+
   ci-ok:
     name: ci-ok
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: always()
-    needs: [lint, test, test-docker, test-indexeddb-browser]
+    needs: [lint, test, test-docker, test-indexeddb-browser, docs]
     steps:
       - name: Require every job to succeed
         env:
