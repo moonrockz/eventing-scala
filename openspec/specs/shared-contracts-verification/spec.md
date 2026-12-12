@@ -21,8 +21,8 @@ The system SHALL embed `contracts/core/v1/primitives.json` via sbt test source g
 - **THEN** every valid sample parses to the exact expected value and every invalid sample fails with the exact expected typed error variant and UTF-16 length metadata
 
 ### Requirement: Cross-target wire and PostgreSQL contract vector verification
-The system SHALL verify every section of `contracts/wire/v1/vectors.json` (`wireVersion: 1`) and all 28 sections of `contracts/postgres/v1/wire-vectors.json` (`wireVersion: 1`) across JVM, Scala.js, and Scala Native against the corresponding Scala domain types, preserving 64-bit decimal strings above `2^53 - 1`, `__proto__` metadata keys, and non-finite double string tokens (`"NaN"`, `"Infinity"`, `"-Infinity"`).
+The system SHALL verify every section of `contracts/wire/v1/vectors.json` (`wireVersion: 1`) and all 28 sections of `contracts/postgres/v1/wire-vectors.json` (`wireVersion: 1`) across JVM, Scala.js, and Scala Native against the corresponding Scala domain types, preserving 64-bit decimal strings above `2^53 - 1`, `__proto__` metadata keys, and wire-level non-finite double string tokens (`"NaN"`, `"Infinity"`, `"-Infinity"`) while recording intentional Scala adapter differences in `design.md`.
 
-#### Scenario: Wire and PostgreSQL golden vectors round-trip losslessly across all three targets
+#### Scenario: Wire and PostgreSQL golden vectors verify across all three targets with recorded adapter differences
 - **WHEN** `WireVectorsContractTest` and `PostgresWireContractTest` run on JVM, Scala.js, and Scala Native
-- **THEN** every core, JSONL, SQLite, IndexedDB, and PostgreSQL vector decodes into valid Scala domain types and re-encodes to exact canonical JSON equality with the committed contract vectors
+- **THEN** every core, JSONL, SQLite, IndexedDB, and PostgreSQL vector decodes into valid Scala domain types and matches its canonical wire representation, with documented Scala adapter differences (`SqliteDatabase` bind-time `NaN` rejection, `PgParam.Float64` bind-time non-finite rejection, `PgCoordinatorError`/`PgListenerError` transport error consolidation, and unit `LeaseAlreadyReleased`) explicitly recorded

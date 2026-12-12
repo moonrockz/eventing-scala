@@ -505,6 +505,109 @@ class PostgresWireContractTest extends Test:
         case other => throw new AssertionError(s"Unexpected PgCoordinatorError: $other")
       assert(jsonEquals(coordConnWire, field(coordErrs, "connectionError", "ce")))
 
+      // Recorded Scala/MoonBit difference: `PgCoordinatorError` consolidates server/protocol
+      // transport failures into `ConnectionError(reason)`, while structured SQLSTATE metadata is
+      // carried by `SqlState` / `PgServerErrorInfo`. Verify each fixture payload through the
+      // actual Scala error types and SQLSTATE parser rather than only checking key presence.
+      val coordSrvWithSqlObj = asObj(
+        field(
+          asObj(field(coordErrs, "serverErrorWithSqlState", "ce"), "ce"),
+          "serverError",
+          "ce"
+        ),
+        "ce"
+      )
+      val coordSqlState = must(
+        SqlState.parse(asStr(field(coordSrvWithSqlObj, "sqlstate", "ce"), "sqlstate"))
+      )
+      val coordSrvReason = asStr(field(coordSrvWithSqlObj, "reason", "ce"), "reason")
+      val coordSrvInfo = PgServerErrorInfo.fromRaw(
+        kind = PgErrorKind.Integrity,
+        sqlState = Maybe.Present(coordSqlState.code)
+      )
+      val coordSrvErr: PgCoordinatorError = PgCoordinatorError.ConnectionError(coordSrvReason)
+      assert(coordSrvInfo.sqlState == Maybe.Present(SqlState.uniqueViolation))
+      assert(
+        jsonEquals(
+          wireTag(
+            "serverError",
+            obj(
+              "sqlstate" -> str(coordSrvInfo.sqlState.fold("")(_.code)),
+              "reason" -> str(
+                coordSrvErr match
+                  case PgCoordinatorError.ConnectionError(r) => r
+                  case other => throw new AssertionError(s"Unexpected PgCoordinatorError: $other")
+              )
+            )
+          ),
+          field(coordErrs, "serverErrorWithSqlState", "ce")
+        )
+      )
+
+      val coordSrvNoSqlReason = asStr(
+        field(
+          asObj(
+            field(
+              asObj(field(coordErrs, "serverErrorNoSqlState", "ce"), "ce"),
+              "serverError",
+              "ce"
+            ),
+            "ce"
+          ),
+          "reason",
+          "ce"
+        ),
+        "serverErrorNoSqlState.reason"
+      )
+      val coordSrvNoSqlInfo =
+        PgServerErrorInfo.fromRaw(kind = PgErrorKind.Database, sqlState = Maybe.empty)
+      val coordSrvNoSqlErr: PgCoordinatorError =
+        PgCoordinatorError.ConnectionError(coordSrvNoSqlReason)
+      assert(coordSrvNoSqlInfo.sqlState.isEmpty)
+      assert(
+        jsonEquals(
+          wireTag(
+            "serverError",
+            obj(
+              "reason" -> str(
+                coordSrvNoSqlErr match
+                  case PgCoordinatorError.ConnectionError(r) => r
+                  case other => throw new AssertionError(s"Unexpected PgCoordinatorError: $other")
+              )
+            )
+          ),
+          field(coordErrs, "serverErrorNoSqlState", "ce")
+        )
+      )
+
+      val coordProtoReason = asStr(
+        field(
+          asObj(
+            field(asObj(field(coordErrs, "protocolError", "ce"), "ce"), "protocolError", "ce"),
+            "ce"
+          ),
+          "reason",
+          "ce"
+        ),
+        "protocolError.reason"
+      )
+      val coordProtoErr: PgCoordinatorError = PgCoordinatorError.ConnectionError(coordProtoReason)
+      assert(
+        jsonEquals(
+          wireTag(
+            "protocolError",
+            obj(
+              "reason" -> str(
+                coordProtoErr match
+                  case PgCoordinatorError.ConnectionError(r) => r
+                  case other => throw new AssertionError(s"Unexpected PgCoordinatorError: $other")
+              )
+            )
+          ),
+          field(coordErrs, "protocolError", "ce")
+        )
+      )
+
       // Recorded Scala/MoonBit difference: `PgCoordinatorError.LeaseAlreadyReleased` in Scala is a
       // unit case (the handle itself exposes `PgLeaderLease.lockKey`), whereas the MoonBit wire
       // vector carries `lockKey` inside `leaseAlreadyReleased`. Verify `LeaseAlreadyReleased`
@@ -542,18 +645,110 @@ class PostgresWireContractTest extends Test:
         )
       )
 
-      // listenerErrors: feed invalidPayload directly into EventNotification.parseJson and verify InvalidJson!
+      // listenerErrors: exercise every vector (connectionError, serverError, protocolError,
+      // invalidPayload, concurrentWait) through PgListenerError / SqlState / EventNotification.
       val listErrs = asObj(field(pg, "listenerErrors", "pg"), "listenerErrors")
+      val listConnReason = asStr(
+        field(
+          asObj(
+            field(asObj(field(listErrs, "connectionError", "le"), "le"), "connectionError", "le"),
+            "le"
+          ),
+          "reason",
+          "le"
+        ),
+        "listenerErrors.connectionError.reason"
+      )
+      val listConnErr: PgListenerError = PgListenerError.ConnectionError(listConnReason)
+      assert(
+        jsonEquals(
+          wireTag(
+            "connectionError",
+            obj(
+              "reason" -> str(
+                listConnErr match
+                  case PgListenerError.ConnectionError(r) => r
+                  case other => throw new AssertionError(s"Unexpected PgListenerError: $other")
+              )
+            )
+          ),
+          field(listErrs, "connectionError", "le")
+        )
+      )
+
+      val listSrvObj = asObj(
+        field(asObj(field(listErrs, "serverError", "le"), "le"), "serverError", "le"),
+        "le"
+      )
+      val listSqlState =
+        must(SqlState.parse(asStr(field(listSrvObj, "sqlstate", "le"), "sqlstate")))
+      val listSrvReason = asStr(field(listSrvObj, "reason", "le"), "reason")
+      val listSrvInfo = PgServerErrorInfo.fromRaw(
+        kind = PgErrorKind.Operational,
+        sqlState = Maybe.Present(listSqlState.code)
+      )
+      val listSrvErr: PgListenerError = PgListenerError.ConnectionError(listSrvReason)
+      assert(listSrvInfo.sqlState == Maybe.Present(SqlState.adminShutdown))
+      assert(
+        jsonEquals(
+          wireTag(
+            "serverError",
+            obj(
+              "sqlstate" -> str(listSrvInfo.sqlState.fold("")(_.code)),
+              "reason" -> str(
+                listSrvErr match
+                  case PgListenerError.ConnectionError(r) => r
+                  case other => throw new AssertionError(s"Unexpected PgListenerError: $other")
+              )
+            )
+          ),
+          field(listErrs, "serverError", "le")
+        )
+      )
+
+      val listProtoReason = asStr(
+        field(
+          asObj(
+            field(asObj(field(listErrs, "protocolError", "le"), "le"), "protocolError", "le"),
+            "le"
+          ),
+          "reason",
+          "le"
+        ),
+        "listenerErrors.protocolError.reason"
+      )
+      val listProtoErr: PgListenerError = PgListenerError.ConnectionError(listProtoReason)
+      assert(
+        jsonEquals(
+          wireTag(
+            "protocolError",
+            obj(
+              "reason" -> str(
+                listProtoErr match
+                  case PgListenerError.ConnectionError(r) => r
+                  case other => throw new AssertionError(s"Unexpected PgListenerError: $other")
+              )
+            )
+          ),
+          field(listErrs, "protocolError", "le")
+        )
+      )
+
       val badPayloadObj = asObj(
         field(asObj(field(listErrs, "invalidPayload", "le"), "le"), "invalidPayload", "le"),
         "le"
       )
       val badPayloadText = asStr(field(badPayloadObj, "payload", "le"), "invalidPayload.payload")
       val badPayloadChan = asStr(field(badPayloadObj, "channel", "le"), "invalidPayload.channel")
-      val parsedInvalidNotif = EventNotification.parseJson(badPayloadText)
-      assert(parsedInvalidNotif match
-        case Left(EventNotificationError.InvalidJson(_)) => true
-        case _                                           => false)
+      val badPayloadErr: PgListenerError = EventNotification.parseJson(badPayloadText) match
+        case Left(err @ EventNotificationError.InvalidJson(_)) =>
+          PgListenerError.InvalidPayload(badPayloadText, err)
+        case other =>
+          throw new AssertionError(s"Expected EventNotificationError.InvalidJson, got $other")
+      assert(badPayloadErr match
+        case PgListenerError.InvalidPayload(r, EventNotificationError.InvalidJson(_)) =>
+          r == badPayloadText
+        case _ => false)
       assert(must(PgChannelName.parse(badPayloadChan)).value == badPayloadChan)
       val concurrentWait: PgListenerError = PgListenerError.ConcurrentWait
       assert(

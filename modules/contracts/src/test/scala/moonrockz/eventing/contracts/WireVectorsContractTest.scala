@@ -668,65 +668,74 @@ class WireVectorsContractTest extends Test:
       assert(jsonEquals(encodeJm(FileJournalMode.Delete), field(jm, "delete", "jm")))
 
       val sqlVals = asObj(field(sqlite, "values", "sqlite"), "values")
-      assert(jsonEquals(unitVariant("null"), field(sqlVals, "null", "sqlVals")))
+      val encodeSqliteVal: SqliteValue => Structure.Value = {
+        case SqliteValue.Null       => unitVariant("null")
+        case SqliteValue.Integer(v) => wireTag("int64", longStr(v))
+        case SqliteValue.Real(d)    => wireTag("double", doubleWire(d))
+        case SqliteValue.Text(s)    => wireTag("text", str(s))
+        case SqliteValue.Blob(_)    => wireTag("blob", obj("blobIndex" -> intVal(0)))
+      }
+      assert(jsonEquals(encodeSqliteVal(SqliteValue.Null), field(sqlVals, "null", "sqlVals")))
       assert(jsonEquals(wireTag("bool", boolVal(true)), field(sqlVals, "bool", "sqlVals")))
       assert(jsonEquals(wireTag("int", intVal(42)), field(sqlVals, "int", "sqlVals")))
       assert(
         jsonEquals(
-          wireTag("int64", longStr(SqliteValue.Integer(9007199254740993L).value)),
+          encodeSqliteVal(SqliteValue.Integer(9007199254740993L)),
           field(sqlVals, "int64", "sqlVals")
         )
       )
-      assert(
-        jsonEquals(
-          wireTag("double", doubleWire(SqliteValue.Real(3.5).value)),
-          field(sqlVals, "doubleFinite", "sqlVals")
+      // Decode every SQLite REAL vector (finite, NaN, +Infinity, -Infinity) into SqliteValue.Real
+      // and round-trip through encodeSqliteVal.
+      // Recorded Scala/MoonBit difference: SqliteValue.Real(Double.NaN) represents the wire AST
+      // token, while SqliteDatabase bind intentionally rejects NaN with EventStoreError.StorageError
+      // (see openspec/specs/sqlite-inline-projections/spec.md and modules/sqlite tests).
+      val realFinite = SqliteValue.Real(
+        asDoubleToken(
+          field(asObj(field(sqlVals, "doubleFinite", "v"), "d"), "double", "d"),
+          "doubleFinite"
         )
+      )
+      val realNaN = SqliteValue.Real(
+        asDoubleToken(
+          field(asObj(field(sqlVals, "doubleNaN", "v"), "d"), "double", "d"),
+          "doubleNaN"
+        )
+      )
+      val realPosInf = SqliteValue.Real(
+        asDoubleToken(
+          field(asObj(field(sqlVals, "doubleInfinity", "v"), "d"), "double", "d"),
+          "doubleInfinity"
+        )
+      )
+      val realNegInf = SqliteValue.Real(
+        asDoubleToken(
+          field(asObj(field(sqlVals, "doubleNegInfinity", "v"), "d"), "double", "d"),
+          "doubleNegInfinity"
+        )
+      )
+      assert(realFinite == SqliteValue.Real(3.5))
+      assert(realNaN match
+        case SqliteValue.Real(d) => d.isNaN;
+        case _                   => false)
+      assert(realPosInf == SqliteValue.Real(Double.PositiveInfinity))
+      assert(realNegInf == SqliteValue.Real(Double.NegativeInfinity))
+      assert(jsonEquals(encodeSqliteVal(realFinite), field(sqlVals, "doubleFinite", "sqlVals")))
+      assert(jsonEquals(encodeSqliteVal(realNaN), field(sqlVals, "doubleNaN", "sqlVals")))
+      assert(jsonEquals(encodeSqliteVal(realPosInf), field(sqlVals, "doubleInfinity", "sqlVals")))
+      assert(
+        jsonEquals(encodeSqliteVal(realNegInf), field(sqlVals, "doubleNegInfinity", "sqlVals"))
       )
       assert(
         jsonEquals(
-          wireTag("double", doubleWire(Double.NaN)),
-          field(sqlVals, "doubleNaN", "sqlVals")
-        )
-      )
-      assert(
-        jsonEquals(
-          wireTag("double", doubleWire(Double.PositiveInfinity)),
-          field(sqlVals, "doubleInfinity", "sqlVals")
-        )
-      )
-      assert(
-        jsonEquals(
-          wireTag("double", doubleWire(Double.NegativeInfinity)),
-          field(sqlVals, "doubleNegInfinity", "sqlVals")
-        )
-      )
-      assert(
-        jsonEquals(
-          wireTag("text", str(SqliteValue.Text("hello").value)),
+          encodeSqliteVal(SqliteValue.Text("hello")),
           field(sqlVals, "text", "sqlVals")
         )
       )
       assert(
         jsonEquals(
-          wireTag("blob", obj("blobIndex" -> intVal(0))),
+          encodeSqliteVal(SqliteValue.Blob(Chunk(1.toByte))),
           field(sqlVals, "blob", "sqlVals")
         )
-      )
-      assert(
-        asDoubleToken(field(asObj(field(sqlVals, "doubleNaN", "v"), "d"), "double", "d"), "d").isNaN
-      )
-      assert(
-        asDoubleToken(
-          field(asObj(field(sqlVals, "doubleInfinity", "v"), "d"), "double", "d"),
-          "d"
-        ) == Double.PositiveInfinity
-      )
-      assert(
-        asDoubleToken(
-          field(asObj(field(sqlVals, "doubleNegInfinity", "v"), "d"), "double", "d"),
-          "d"
-        ) == Double.NegativeInfinity
       )
       assert(
         sqlVals.contains("time") && sqlVals.contains("numeric") && sqlVals.contains("uuid") &&
