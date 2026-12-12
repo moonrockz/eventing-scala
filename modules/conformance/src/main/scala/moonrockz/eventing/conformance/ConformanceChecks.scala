@@ -762,8 +762,8 @@ object ConformanceChecks:
           "second batch timestamps must equal t1"
         )
         ca.check(
-          fullForward.headOption.map(_.data).contains(richJson),
-          "rich JSON payload must round-trip losslessly"
+          fullForward.headOption.exists(e => semanticPayloadEquals(e.data, richJson)),
+          s"rich JSON payload must round-trip losslessly: got ${fullForward.headOption.map(_.data)}"
         )
         ca.check(
           fullForward.headOption.map(_.metadata).contains(meta),
@@ -1360,8 +1360,14 @@ object ConformanceChecks:
         _ <- snapshots.save(snap2Json)
         loaded1 <- snapshots.load(sid1)
         loaded2Json <- snapshots.load(sid2)
-        _ = ca.check(loaded1 == Maybe.Present(snap1), "sid1 snapshot must round-trip")
-        _ = ca.check(loaded2Json == Maybe.Present(snap2Json), "sid2 snapshot must stay isolated")
+        _ = ca.check(
+          loaded1.fold(false)(s => semanticSnapshotEquals(s, snap1)),
+          s"sid1 snapshot must round-trip: got $loaded1"
+        )
+        _ = ca.check(
+          loaded2Json.fold(false)(s => semanticSnapshotEquals(s, snap2Json)),
+          s"sid2 snapshot must stay isolated: got $loaded2Json"
+        )
         _ <- snapshots.save(snap2Bin)
         loaded2Bin <- snapshots.load(sid2)
         _ = ca.check(
@@ -1503,4 +1509,47 @@ object ConformanceChecks:
       _ <- checkCheckpointAndCatchUp(harness)
       _ <- checkSnapshotAndReloadEquivalence(harness)
     yield ()
+  private def semanticPayloadEquals(a: Payload, b: Payload): Boolean =
+    (a, b) match
+      case (Payload.Json(ja), Payload.Json(jb))             => semanticJsonEquals(ja, jb)
+      case (Payload.Binary(ba, ca), Payload.Binary(bb, cb)) => ba == bb && ca == cb
+      case _                                                => false
+
+  private def semanticSnapshotEquals(a: Snapshot, b: Snapshot): Boolean =
+    a.streamId == b.streamId &&
+      a.streamVersion == b.streamVersion &&
+      a.schemaVersion == b.schemaVersion &&
+      a.recordedAt == b.recordedAt &&
+      semanticPayloadEquals(a.payload, b.payload)
+
+  /** Compares two `Structure.Value` JSON trees according to RFC 8259 semantics: `Record` object
+    * members compare independent of key insertion order (so `JSONB` backends such as PostgreSQL
+    * that canonicalize object key order round-trip losslessly), while `Sequence` order and exact
+    * primitive/numeric variants (`Integer`, `Decimal`, `BigNum`, `Str`, `Bool`, `Null`) compare
+    * strictly.
+    */
+  private def semanticJsonEquals(a: Structure.Value, b: Structure.Value): Boolean =
+    @scala.annotation.tailrec
+    def loop(pairs: List[(Structure.Value, Structure.Value)]): Boolean =
+      pairs match
+        case Nil                  => true
+        case (left, right) :: rem =>
+          (left, right) match
+            case (Structure.Value.Record(fa), Structure.Value.Record(fb)) =>
+              if fa.length != fb.length then false
+              else
+                val sortedA = fa.sortBy(_._1)
+                val sortedB = fb.sortBy(_._1)
+                if sortedA.map(_._1) != sortedB.map(_._1) then false
+                else
+                  val childPairs =
+                    sortedA.zip(sortedB).map { case ((_, va), (_, vb)) => (va, vb) }.toList
+                  loop(childPairs ::: rem)
+            case (Structure.Value.Sequence(sa), Structure.Value.Sequence(sb)) =>
+              if sa.length != sb.length then false
+              else loop(sa.zip(sb).toList ::: rem)
+            case (x, y) =>
+              if x == y then loop(rem) else false
+    loop(List((a, b)))
+
 end ConformanceChecks
