@@ -11,7 +11,7 @@ OpenSSL 3 link settings from `build.sbt`.
 
 1. **Validated Configuration Primitives (`PgConfig.scala`)**:
    - `PgIdentifierField` (`Schema`, `Prefix`, `Channel`), `PgConfigError`, `PgConnectionField`
-     (`Host`, `User`, `Database`), `PgConnectionConfigError`.
+     (`Host`, `User`, `Database`, `CaCertPath`, `SearchPathEntry`), `PgConnectionConfigError`.
    - Opaque / private-constructor domain types with smart constructors returning `Either`:
      - `DurationMillis` (`millis >= 1L`, bounded below Kyo's finite `Duration` overflow ceiling so
        finite timeouts never collapse to `Duration.Infinity`, as `Long.MaxValue.millis` does in Kyo)
@@ -31,7 +31,8 @@ OpenSSL 3 link settings from `build.sbt`.
      - `PgConnectionConfig` (`host`, `port` `1..65535` default `5432`, `user`, `password` opaque
        default `""`, `database`, optional `tlsMode: Maybe[SqlConfig.TlsMode]`, optional
        `caCertPath: Maybe[String]`, optional `connectTimeout: Maybe[DurationMillis]`, optional
-       `searchPath: Maybe[String]`; `toString` redacts password as `***`)
+       `queryTimeout: Maybe[DurationMillis]`, `searchPath: Chunk[String]`; `toString` redacts
+       password as `***`)
      - `PgStoreConfig` (`clock: EventClock`, `schema`, `tablePrefix`, `notifyChannel: Maybe[PgChannelName]`,
        `pool: PoolConfig`, immutable `with*` builders)
 2. **Schema DDL and Bootstrap (`PgSchemaLayout.scala`, `PgSchemaBootstrap.scala`)**:
@@ -62,9 +63,8 @@ OpenSSL 3 link settings from `build.sbt`.
      3. Acquire layout-level lock `SELECT pg_advisory_xact_lock($1::bigint)` with
         `layout.bootstrapLockKey`.
      4. Execute `CREATE SCHEMA IF NOT EXISTS`, tables, constraints, and index DDL.
-     5. Inspect existing `pg_proc` signature (`pg_get_function_identity_arguments` and
-        `pg_get_function_result`) for `append_events`; if an incompatible legacy signature exists,
-        run `dropAppendEventsFunctionSql` BEFORE `createAppendEventsFunctionSql` (preventing
+     5. Inspect existing `pg_proc` signature (`pg_get_function_result`) for `append_events`; if an
+        incompatible legacy signature exists, run `dropAppendEventsFunctionSql` BEFORE `createAppendEventsFunctionSql` (preventing
         `42P13` -> `25P02` aborted transactions). Also wrap `createAppendEventsFunctionSql` in a
         savepoint fallback so an unexpected `42P13` rolls back to the savepoint, drops the legacy
         routine, and retries cleanly.
@@ -86,8 +86,9 @@ OpenSSL 3 link settings from `build.sbt`.
      uses `kyo.db.Connection.extendedQuery` / `extendedExecute` (via `Sql.Fragment` bind parts,
      never bare unbound `query(sql)`) sending `PgSql.nativeSql` directly to PostgreSQL `Parse` so
      `$1`/`$2` binds and native `?`/`?|`/`?&` operators work cleanly.
-   - `PgParam` ADT (`Null`, `Bool`, `Int`, `Long`, `Double`, `Text`, `Bytes`, `Json`, `Array`) and
-     immutable `PgQuery` builder (`sql`, `param`, `append`, `toPgSql`).
+   - `PgParam` ADT (`Null`, `Bool`, `Int32`, `Int64`, `Float64`, `Text`, `Bytes`, `Json`; nullable
+     arrays bind via `PgArrayLiteral` + `PgParam.Text` with explicit PostgreSQL casts) and
+     immutable `PgQuery` builder (`sql`, `param`, `paramCast`, `append`, `toPgSql`).
    - `PgArrayLiteral`: pure PostgreSQL text-array literal encoder (`encodeTextArray`,
      `encodeOptionalTextArray`, `encodeIntArray`, `encodeOptionalJsonbArray`,
      `encodeOptionalByteaArray`) producing valid `NULL`-preserving PostgreSQL array literals (with

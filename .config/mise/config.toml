@@ -121,15 +121,15 @@ run = "sbt testFull"
 
 [tasks."test:jvm"]
 description = "Run every test suite on the JVM"
-run = 'sbt "coreJVM/testFull; testkitJVM/testFull; conformanceJVM/testFull; memoryJVM/testFull; jsonlJVM/testFull; sqliteJVM/testFull"'
+run = 'sbt "coreJVM/testFull; testkitJVM/testFull; conformanceJVM/testFull; memoryJVM/testFull; jsonlJVM/testFull; sqliteJVM/testFull; postgresJVM/testFull"'
 
 [tasks."test:js"]
 description = "Run every test suite on Scala.js (needs Node.js)"
-run = 'sbt "coreJS/testFull; testkitJS/testFull; conformanceJS/testFull; memoryJS/testFull; jsonlJS/testFull; sqliteJS/testFull"'
+run = 'sbt "coreJS/testFull; testkitJS/testFull; conformanceJS/testFull; memoryJS/testFull; jsonlJS/testFull; sqliteJS/testFull; postgresJS/testFull"'
 
 [tasks."test:native"]
 description = "Run every test suite on Scala Native (needs clang)"
-run = 'sbt "coreNative/testFull; testkitNative/testFull; conformanceNative/testFull; memoryNative/testFull; jsonlNative/testFull; sqliteNative/testFull"'
+run = 'sbt "coreNative/testFull; testkitNative/testFull; conformanceNative/testFull; memoryNative/testFull; jsonlNative/testFull; sqliteNative/testFull; postgresNative/testFull"'
 
 [tasks.check]
 description = "The Strict gate: lint, validate, build and test"
