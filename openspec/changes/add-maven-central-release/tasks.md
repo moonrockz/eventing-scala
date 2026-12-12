@@ -4,8 +4,8 @@
 
 Bead: eventing-scala-cx0.1
 
-- [ ] 1.1 Switch `ThisBuild / organization` to `"io.github.moonrockz"`, add `version.sbt` (`"0.0.0"`), add `sbt-pgp` (`2.4.0`) to `project/plugins.sbt`, complete Maven Central POM metadata (`organizationName`, `description`, `scmInfo`, `developers`, `publishMavenStyle`, `Test / publishArtifact := false`, `pomIncludeRepository`, `publishTo := localStaging.value`, `sonaUploadRequestTimeout`, `pgpPassphrase`, `useGpgPinentry := false`), isolate per-module `Compile / doc` `-siteroot` from `./docs`, and update `docs/_docs/guides/getting-started.md` to `io.github.moonrockz`; verify `sbt "coreJVM/packageDoc; publishLocal"` succeeds with zero cross-module guide link warnings.
-- [ ] 1.2 Implement `project/ReleasePlugin.scala` core staging verification (`cleanSonaStaging`, `releaseStageVerify`, and pure `releaseSelfTest` covering all 25 published coordinates, private module exclusion, POM XML validation, JMH absence, and missing-file diagnostics); verify `sbt "releaseSelfTest"` passes and a local ephemeral-GPG signed `publishSigned` + `releaseStageVerify` passes across all 25 artifacts.
+- [ ] 1.1 Switch `ThisBuild / organization` to `"io.github.moonrockz"`, add `version.sbt` (`"0.0.0"`), add `sbt-pgp` (`2.4.0`) to `project/plugins.sbt`, complete Maven Central POM metadata (`organizationName`, `description`, `scmInfo`, `developers`, `publishMavenStyle`, `Test / publishArtifact := false`, `pomIncludeRepository`, `publishTo := localStaging.value`, `Global / sonaUploadRequestTimeout := 15.minutes` + `Global / excludeLintKeys += sonaUploadRequestTimeout`, `Global / pgpPassphrase := None`, `Global / useGpgPinentry := false`), isolate per-module `Compile / doc` `-siteroot` from `./docs`, and update `docs/_docs/guides/getting-started.md` to `io.github.moonrockz`; verify `sbt "coreJVM/packageDoc; publishLocal"` succeeds with zero `lintUnused` and zero cross-module guide link warnings.
+- [ ] 1.2 Implement `project/ReleasePlugin.scala` core staging verification (`cleanSonaStaging` deleting both `target/sona-staging` and `target/sona-bundle`, `releaseStageVerify` with `--allow-scaffold=true` vs default `0.0.0` rejection, structural XXE-safe POM XML validation checking both zero direct JMH deps and JMH exclusions on every `io.getkyo` dep, and pure `releaseSelfTest`); verify `sbt "releaseSelfTest"` passes and a local ephemeral-GPG preset-passphrase signed `publishSigned` + `releaseStageVerify --allow-scaffold=true --verify-gpg=true` (after `sbt shutdown`, with `PGP_PASSPHRASE` unset) passes across all 25 artifacts.
 
 ## 2. Changelog, release preparation, validation, notes, GitHub release, and status automation
 
@@ -18,7 +18,7 @@ Bead: eventing-scala-cx0.2
 
 Bead: eventing-scala-cx0.3
 
-- [ ] 3.1 Add `.github/workflows/release.yml` (`workflow_dispatch`, `dry_run=true` default, full test/docker/browser/docs/ephemeral-staging validation, and `dry_run=false` org-secret signing + `sonaRelease` + `release:github` + `docs.yml` dispatch) and add a `staging` job to `.github/workflows/ci.yml` wired into `ci-ok`; verify `mise run lint:yaml` passes with `--strict`.
+- [ ] 3.1 Add `.github/actions/setup-gpg/action.yml` (`mode: ephemeral | import`, running `sbt shutdown`, `--passphrase-fd 0` import, and `gpg-preset-passphrase` with zero passphrase in `GITHUB_ENV` or `argv`), `.github/workflows/release.yml` (`workflow_dispatch`, `dry_run=true` default, `refs/heads/main` guard, mirrored `libssl-dev` and Playwright Chromium setup, ephemeral staging verification, and `dry_run=false` org-secret signing + `sonaRelease` + `release:github` + `docs.yml` dispatch), and a `staging` job in `.github/workflows/ci.yml` wired into `ci-ok`; verify `mise run lint:yaml` passes with `--strict`.
 - [ ] 3.2 Run full `Strict` verification (`mise run check`, `mise run check:docs`, and ephemeral-GPG `publishSigned` + `release:stage-verify`) and confirm zero errors and clean `sbt shutdown`.
 
 ## Workflow follow-up

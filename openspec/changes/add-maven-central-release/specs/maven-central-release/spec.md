@@ -18,14 +18,14 @@ The build SHALL publish all nine public modules (`eventing-core`, `eventing-test
 - **THEN** Scaladoc generates API documentation for that module without ingesting the workspace-root `docs/` site directory or emitting cross-module guide link warnings
 
 ### Requirement: Headless PGP signing and local Central Portal staging verification
-The build SHALL configure PGP signing and Maven Central Portal local staging (`target/sona-staging`), and SHALL expose a Scala verification task (`releaseStageVerify` / `mise run release:stage-verify`) that checks every staged artifact for `.jar`, `-sources.jar`, `-javadoc.jar`, `.pom`, `.asc`, `.md5`, and `.sha1` files, validates required POM metadata and JMH absence, and verifies every `.asc` signature with `gpg` when signature verification is enabled.
+The build SHALL configure PGP signing without passing passphrases on command lines, SHALL stage to `target/sona-staging`, and SHALL expose `releaseStageVerify` (`mise run release:stage-verify`) checking all 25 coordinates, 16 files per artifact, POM metadata, structural JMH absence and Kyo JMH exclusions, and optional `gpg` signature checks, rejecting `0.0.0` unless `--allow-scaffold=true`.
 
 #### Scenario: Complete signed staging passes verification
 - **WHEN** `publishSigned` stages all 25 artifacts with a valid GPG key and `mise run release:stage-verify` executes
-- **THEN** verification succeeds with zero errors, confirming all 25 coordinates, all 16 files per artifact, required POM elements, zero JMH entries, and valid GPG signatures
+- **THEN** verification succeeds with zero errors, confirming all 25 coordinates, all 16 files per artifact, required POM elements, zero direct JMH entries, JMH exclusions on every Kyo dependency, and valid GPG signatures
 
-#### Scenario: Missing signature, private module leak, or JMH dependency fails verification
-- **WHEN** staged output misses any required artifact file, includes a private module, lacks required POM metadata, or contains an `org.openjdk.jmh` dependency
+#### Scenario: Missing signature, scaffold version without opt-in, private module leak, or JMH violation fails verification
+- **WHEN** staged output is version `0.0.0` without `--allow-scaffold=true`, misses any required artifact file, includes a private module, lacks required POM metadata, contains a direct `org.openjdk.jmh` dependency, or contains an `io.getkyo` dependency lacking an `org.openjdk.jmh` exclusion
 - **THEN** `releaseStageVerify` fails with a diagnostic naming the offending coordinate and violation
 
 ### Requirement: Semantic version management and changelog release preparation
@@ -47,8 +47,8 @@ The repository SHALL provide `.github/workflows/release.yml` triggered only by `
 - **THEN** all validation, test, docs, and ephemeral-key signed staging verification jobs run on the pinned `main` commit, and no upload to Maven Central, git tag, or GitHub Release occurs
 
 #### Scenario: Live release publishes to Maven Central and creates GitHub Release
-- **WHEN** `.github/workflows/release.yml` is dispatched with `dry_run=false` after all validation jobs pass
-- **THEN** the publish job verifies `SONATYPE_USERNAME`, `SONATYPE_PASSWORD`, `PGP_SECRET`, and `PGP_PASSPHRASE` before signing, stages and verifies all 25 artifacts with the org GPG key, runs `sonaRelease` to Maven Central Portal, creates GitHub Release `vX.Y.Z` at the validated commit SHA with rendered notes, and dispatches `docs.yml`
+- **WHEN** `.github/workflows/release.yml` is dispatched on `refs/heads/main` with `dry_run=false` after all validation jobs pass
+- **THEN** the publish job verifies `github.ref == 'refs/heads/main'` and all four secrets (`SONATYPE_USERNAME`, `SONATYPE_PASSWORD`, `PGP_SECRET`, `PGP_PASSPHRASE`), shuts down any warm sbt server before importing and presetting the org GPG key, stages and verifies all 25 artifacts with `PGP_PASSPHRASE` unset, runs `sonaRelease`, creates GitHub Release `vX.Y.Z` at the validated commit SHA, and dispatches `docs.yml`
 
 ### Requirement: Release governance documentation and agent skill
 The repository SHALL document the release workflow and tasks in `.agents/skills/release-manager/SKILL.md` (linked from `.claude/skills/release-manager`), `AGENTS.md`, `SOFTWARE_FACTORY.md`, and `README.md`, stating that `0.0.0` is never released and publishing occurs only through `.github/workflows/release.yml` after owner authorization.
