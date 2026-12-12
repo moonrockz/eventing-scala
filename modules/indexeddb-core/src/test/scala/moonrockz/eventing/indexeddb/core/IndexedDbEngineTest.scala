@@ -368,6 +368,21 @@ class IndexedDbEngineTest extends Test:
         )
         allShared <- engConc.eventStore.readStream(mustStreamId("shared"))
         cpSaved <- engConc.checkpointStore.load(mustProjName("cp-1"))
+        // 4. Binary slice isolation for events and snapshots
+        backing = Chunk[Byte](97.toByte, 0x00.toByte, 0x7f.toByte, 0xff.toByte, 98.toByte)
+        slice = backing.drop(1).take(3)
+        binPayload = Payload.Binary(slice, mustContentType("application/octet-stream"))
+        binStream = mustStreamId("bin-iso")
+        binAppended <- engConc.eventStore.append(
+          binStream,
+          ExpectedVersion.NoStream,
+          Chunk(ProposedEvent(mustEventId("bin-1"), mustEventType("BinEv"), payload = binPayload))
+        )
+        binRead <- engConc.eventStore.readStream(binStream)
+        _ <- engConc.snapshotStore.save(
+          Snapshot(binStream, mustStreamVer(1L), SchemaVersion.first, binPayload, fixedTs)
+        )
+        snapRead <- engConc.snapshotStore.load(binStream)
       yield
         assert(rKyo.recordedEvents(0).recordedAt.epochMillis == 55_555L)
         assert(emptyOk.recordedEvents.isEmpty)
@@ -381,6 +396,9 @@ class IndexedDbEngineTest extends Test:
         // Strict commit-order timestamps: ts(i) == globalPosition(i)
         assert(allShared.map(_.recordedAt.epochMillis) == Chunk.from(1L to 20L))
         assert(cpSaved == Maybe.Present(mustGlobalPos(10L)))
+        assert(binAppended.recordedEvents(0).data == binPayload)
+        assert(binRead(0).data == binPayload)
+        assert(snapRead.exists(_.payload == binPayload))
     }
 
     "rejects every operation after Explicit, VersionChange, and Abnormal close including readAll(Long.MaxValue)" in {

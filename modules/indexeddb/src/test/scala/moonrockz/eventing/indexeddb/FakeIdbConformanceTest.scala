@@ -13,6 +13,7 @@ import kyo.Result
 import kyo.Scope
 import kyo.Structure
 import kyo.Sync
+import kyo.`<`
 import kyo.test.*
 import moonrockz.eventing.*
 import moonrockz.eventing.conformance.ConformanceFixture
@@ -279,10 +280,113 @@ class FakeIdbConformanceTest extends EventStoreConformanceSuite:
         assert(appended.recordedEvents(0).globalPosition == mustGlobalPos(2L))
     }
 
-    "supports Explicit/VersionChange close rejection (including readAll Long.MaxValue) and interrupted-append retry recovery" in {
+    "supports panicking clocks only on admission, Explicit/VersionChange/Abnormal post-close rejection across all operations, and interrupted-append retry recovery" in {
+      def assertAllOpsFailClosed(
+          store: IndexedDbStore,
+          expectedReason: IndexedDbCloseReason,
+          ts: Timestamp
+      ): Unit < Async =
+        for
+          closed <- store.isClosed
+          reason <- store.closeReason
+          _ <- store.close
+          reasonAfterRepeat <- store.closeReason
+          r1 <- Abort.run[EventStoreError](
+            store.eventStore.append(
+              mustStreamId("s-closed"),
+              ExpectedVersion.NoStream,
+              Chunk(
+                ProposedEvent(
+                  mustEventId("c-ev"),
+                  mustEventType("Ev"),
+                  payload = Payload.Json(Structure.Value.Null)
+                )
+              )
+            )
+          )
+          r2 <- Abort.run[EventStoreError](store.eventStore.readStream(mustStreamId("s-closed")))
+          r3 <- Abort.run[EventStoreError](
+            store.eventStore.readAll(
+              ReadAllOptions(afterPosition = Maybe.Present(mustGlobalPos(Long.MaxValue)))
+            )
+          )
+          r4 <- Abort.run[EventStoreError](store.eventStore.streamVersion(mustStreamId("s-closed")))
+          r5 <- Abort.run[EventStoreError](store.checkpointStore.load(mustProjName("cp")))
+          r6 <- Abort.run[EventStoreError](
+            store.checkpointStore.save(mustProjName("cp"), mustGlobalPos(1L))
+          )
+          r7 <- Abort.run[EventStoreError](store.snapshotStore.load(mustStreamId("s-closed")))
+          r8 <- Abort.run[EventStoreError](
+            store.snapshotStore.save(
+              Snapshot(
+                mustStreamId("s-closed"),
+                mustStreamVer(1L),
+                SchemaVersion.first,
+                Payload.Json(Structure.Value.Null),
+                ts
+              )
+            )
+          )
+        yield
+          assert(closed)
+          assert(reason == Maybe.Present(expectedReason))
+          assert(reasonAfterRepeat == Maybe.Present(expectedReason))
+          Chunk(r1, r2, r3, r4, r5, r6, r7, r8).foreach { r =>
+            assert(r match
+              case Result.Failure(EventStoreError.StorageError(_)) => true
+              case _                                               => false)
+          }
+          ()
+
       for
         env <- FakeIdbTestSupport.freshEnv
         clock <- FakeClock.init(Timestamp.zero)
+        ts0 <- clock.now
+        // 1. Panicking clock through IndexedDbStore.eventStore.append: skipped on empty/conflict,
+        //    fails cleanly with StorageError on admitted append and rolls back atomically.
+        panickingClock = EventClock(Sync.defer(throw new IllegalStateException("js-clock-boom")))
+        cfgPanic = IndexedDbConfig
+          .parse(database = mustDbName("panic-js-db"), clock = panickingClock)
+          .fold(e => throw new AssertionError(e.toString), identity)
+        panicChecks <- Scope.run {
+          for
+            ps <- IndexedDbStore.scoped(cfgPanic, env)
+            emptyOk <- ps.eventStore.append(
+              mustStreamId("p"),
+              ExpectedVersion.NoStream,
+              Chunk.empty
+            )
+            conflictOk <- Abort.run[EventStoreError](
+              ps.eventStore.append(
+                mustStreamId("p"),
+                ExpectedVersion.StreamExists,
+                Chunk(
+                  ProposedEvent(
+                    mustEventId("p-1"),
+                    mustEventType("Ev"),
+                    payload = Payload.Json(Structure.Value.Null)
+                  )
+                )
+              )
+            )
+            admittedFail <- Abort.run[EventStoreError](
+              ps.eventStore.append(
+                mustStreamId("p"),
+                ExpectedVersion.NoStream,
+                Chunk(
+                  ProposedEvent(
+                    mustEventId("p-1"),
+                    mustEventType("Ev"),
+                    payload = Payload.Json(Structure.Value.Null)
+                  )
+                )
+              )
+            )
+            afterPanic <- ps.eventStore.readAll()
+          yield (emptyOk, conflictOk, admittedFail, afterPanic)
+        }
+        (emptyOk, conflictOk, admittedFail, afterPanic) = panicChecks
+        // 2. Interrupted append followed by positional retry recovers deterministically
         cfg1 = IndexedDbConfig
           .parse(
             database = mustDbName("life-db"),
@@ -297,7 +401,6 @@ class FakeIdbConformanceTest extends EventStoreConformanceSuite:
             schemaVersion = mustSchemaVer(2L)
           )
           .fold(e => throw new AssertionError(e.toString), identity)
-        // Interrupted append followed by positional retry recovers deterministically
         store1 <- IndexedDbStore.open(cfg1, env)
         batch = Chunk(
           ProposedEvent(
@@ -316,31 +419,19 @@ class FakeIdbConformanceTest extends EventStoreConformanceSuite:
           batch
         )
         allInt <- store1.eventStore.readStream(mustStreamId("s-int"))
-        // External versionchange closes store1 with VersionChange and rejects readAll(Long.MaxValue)
+        // 3. External versionchange closes store1 -> all 8 ops fail closed, first reason preserved
         store2 <- IndexedDbStore.open(cfg2, env)
-        closed1 <- store1.isClosed
-        reason1 <- store1.closeReason
-        readAllMaxClosed <- Abort.run[EventStoreError](
-          store1.eventStore.readAll(
-            ReadAllOptions(afterPosition = Maybe.Present(mustGlobalPos(Long.MaxValue)))
-          )
-        )
+        _ <- assertAllOpsFailClosed(store1, IndexedDbCloseReason.VersionChange, ts0)
+        // 4. Explicit close on store2 -> all 8 ops fail closed, first reason preserved
         _ <- store2.close
-        closed2 <- store2.isClosed
-        reason2 <- store2.closeReason
-        // Forced Abnormal close via db.onclose
-        rawDbRef = new java.util.concurrent.atomic.AtomicReference[Option[sjs.Dynamic]](None)
+        _ <- assertAllOpsFailClosed(store2, IndexedDbCloseReason.Explicit, ts0)
+        // 5. Forced Abnormal close via deterministic synchronous req capture (zero timers)
+        rawReqRef = new java.util.concurrent.atomic.AtomicReference[Option[sjs.Dynamic]](None)
         captureEnv = IdbEnvironment.fromDynamic(
           sjs.Dynamic.literal(
             open = (name: sjs.Any, ver: sjs.Any) =>
               val req = env.indexedDB.open(name, ver)
-              val _ = sjs.Dynamic.global.setTimeout(
-                () =>
-                  try
-                    val res = req.selectDynamic("result")
-                    if !sjs.isUndefined(res) && res != null then rawDbRef.set(Some(res))
-                  catch case _: Throwable => (), 5
-              )
+              rawReqRef.set(Some(req))
               req
             ,
             databases = () => env.indexedDB.databases()
@@ -351,43 +442,27 @@ class FakeIdbConformanceTest extends EventStoreConformanceSuite:
           .parse(database = mustDbName("abn-db"), clock = clock.clock)
           .fold(e => throw new AssertionError(e.toString), identity)
         storeAbn <- IndexedDbStore.open(cfgAbn, captureEnv)
-        _ <- Async.fromFuture {
-          val p = scala.concurrent.Promise[Unit]()
-          val _ = sjs.Dynamic.global.setTimeout(() => p.trySuccess(()), 20)
-          p.future
-        }
         _ <- Sync.defer {
-          rawDbRef.get().foreach { db =>
-            val handler = db.selectDynamic("onclose")
-            if sjs.typeOf(handler) == "function" then
-              val _ = handler.asInstanceOf[sjs.Function1[sjs.Any, Unit]](sjs.Dynamic.literal())
+          rawReqRef.get().foreach { req =>
+            val db = req.selectDynamic("result")
+            if !BrowserIdbBackend.isNullOrUndefined(db) then
+              val handler = db.selectDynamic("onclose")
+              if sjs.typeOf(handler) == "function" then
+                val _ = handler.asInstanceOf[sjs.Function1[sjs.Any, Unit]](sjs.Dynamic.literal())
           }
         }
-        abnClosed <- storeAbn.isClosed
-        abnReason <- storeAbn.closeReason
-        abnReadMax <- Abort.run[EventStoreError](
-          storeAbn.eventStore.readAll(
-            ReadAllOptions(afterPosition = Maybe.Present(mustGlobalPos(Long.MaxValue)))
-          )
-        )
-        _ <- storeAbn.close
-        abnReasonAfterExplicit <- storeAbn.closeReason
+        _ <- assertAllOpsFailClosed(storeAbn, IndexedDbCloseReason.Abnormal, ts0)
       yield
+        assert(emptyOk.recordedEvents.isEmpty)
+        assert(conflictOk match
+          case Result.Failure(EventStoreError.ConcurrencyConflict(_, _, _)) => true
+          case _                                                            => false)
+        assert(admittedFail match
+          case Result.Failure(EventStoreError.StorageError(msg)) => msg.contains("js-clock-boom")
+          case _                                                 => false)
+        assert(afterPanic.isEmpty)
         assert(recovered.recordedEvents.length == 1)
         assert(allInt.length == 1)
-        assert(closed1)
-        assert(reason1 == Maybe.Present(IndexedDbCloseReason.VersionChange))
-        assert(readAllMaxClosed match
-          case Result.Failure(EventStoreError.StorageError(_)) => true
-          case _                                               => false)
-        assert(closed2)
-        assert(reason2 == Maybe.Present(IndexedDbCloseReason.Explicit))
-        assert(abnClosed)
-        assert(abnReason == Maybe.Present(IndexedDbCloseReason.Abnormal))
-        assert(abnReadMax match
-          case Result.Failure(EventStoreError.StorageError(_)) => true
-          case _                                               => false)
-        assert(abnReasonAfterExplicit == Maybe.Present(IndexedDbCloseReason.Abnormal))
     }
   }
 end FakeIdbConformanceTest

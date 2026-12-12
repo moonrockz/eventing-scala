@@ -228,10 +228,10 @@ final class IndexedDbEngine[B <: IdbBackend] private (
               )
             ),
             resps =>
-              resps(0) match
-                case IdbTxResponse.Record(Maybe.Absent) =>
+              resps.headOption match
+                case Some(IdbTxResponse.Record(Maybe.Absent)) =>
                   IdbTxStep.Complete(Maybe.empty[GlobalPosition])
-                case IdbTxResponse.Record(Maybe.Present(IdbRecord.Checkpoint(rec))) =>
+                case Some(IdbTxResponse.Record(Maybe.Present(IdbRecord.Checkpoint(rec)))) =>
                   rec.toGlobalPosition match
                     case Right(gp) => IdbTxStep.Complete(Maybe.Present(gp))
                     case Left(err) =>
@@ -290,10 +290,10 @@ final class IndexedDbEngine[B <: IdbBackend] private (
               )
             ),
             resps =>
-              resps(0) match
-                case IdbTxResponse.Record(Maybe.Absent) =>
+              resps.headOption match
+                case Some(IdbTxResponse.Record(Maybe.Absent)) =>
                   IdbTxStep.Complete(Maybe.empty[Snapshot])
-                case IdbTxResponse.Record(Maybe.Present(IdbRecord.Snapshot(rec))) =>
+                case Some(IdbTxResponse.Record(Maybe.Present(IdbRecord.Snapshot(rec)))) =>
                   rec.toSnapshot(streamId) match
                     case Right(s)  => IdbTxStep.Complete(Maybe.Present(s))
                     case Left(err) =>
@@ -397,11 +397,13 @@ final class IndexedDbEngine[B <: IdbBackend] private (
                 case ExpectedVersion.NoStream                             => Some(1L)
                 case ExpectedVersion.Exact(v) if v.toLong < Long.MaxValue =>
                   Some(v.toLong + 1L)
-                case _ => None
+                case ExpectedVersion.Exact(_) | ExpectedVersion.Any |
+                    ExpectedVersion.StreamExists =>
+                  None
           (retryStartOpt, actualVersion) match
             case (Some(start), Maybe.Present(av))
                 if start <= av.toLong && events.length.toLong <= av.toLong - start + 1L =>
-              val end = start + events.length.toLong - 1L
+              val end = start + (events.length.toLong - 1L)
               (IdbKeys.encodeInt64Key(start), IdbKeys.encodeInt64Key(end)) match
                 case (Right(startBytes), Right(endBytes)) =>
                   IdbKeyRange.bound(
@@ -526,46 +528,60 @@ final class IndexedDbEngine[B <: IdbBackend] private (
       events: Chunk[ProposedEvent],
       idResps: Chunk[IdbTxResponse]
   ): IdbTxStep[IndexedDbEngine.AppendOutcome] =
-    @tailrec
-    def findDuplicate(idx: Int): Option[EventId] =
-      if idx >= idResps.length then None
-      else
-        idResps(idx) match
-          case IdbTxResponse.Record(Maybe.Present(_)) => Some(events(idx).eventId)
-          case _                                      => findDuplicate(idx + 1)
-
-    findDuplicate(0) match
-      case Some(dupId) =>
-        IdbTxStep.Abort(EventStoreError.DuplicateEventId(streamId, dupId))
-      case None =>
-        val baseSv = actualVersion.fold(0L)(_.toLong)
-        val count = events.length.toLong
-        if Long.MaxValue - baseSv < count then
-          IdbTxStep.Abort(
-            EventStoreError.StorageError(
-              s"stream_version overflow on stream '${streamId.value}' (base=$baseSv, batch=$count)"
-            )
-          )
-        else if Long.MaxValue - maxGlobalPosition < count then
-          IdbTxStep.Abort(
-            EventStoreError.StorageError(
-              s"global_position overflow (base=$maxGlobalPosition, batch=$count)"
-            )
-          )
+    if idResps.length != events.length then
+      IdbTxStep.Abort(
+        EventStoreError.StorageError(
+          s"unexpected event_id lookup response count: expected ${events.length}, got ${idResps.length}"
+        )
+      )
+    else
+      @tailrec
+      def inspectIdResponses(idx: Int): Either[EventStoreError, Unit] =
+        if idx >= events.length then Right(())
         else
-          // Admitted fresh non-empty append: sample clock ONCE inside transaction.
-          IdbTxStep.SampleClock(
-            config.clock,
-            recordedAt =>
-              encodeAndWriteEvents(
-                streamId = streamId,
-                baseSv = baseSv,
-                baseGp = maxGlobalPosition,
-                resolvedType = resolvedType,
-                recordedAt = recordedAt,
-                events = events
+          idResps(idx) match
+            case IdbTxResponse.Record(opt) =>
+              if opt.isDefined then
+                Left(EventStoreError.DuplicateEventId(streamId, events(idx).eventId))
+              else inspectIdResponses(idx + 1)
+            case IdbTxResponse.Records(_) | IdbTxResponse.Written =>
+              Left(
+                EventStoreError.StorageError(
+                  s"unexpected non-record response during event_id uniqueness check at index $idx"
+                )
               )
-          )
+
+      inspectIdResponses(0) match
+        case Left(err) => IdbTxStep.Abort(err)
+        case Right(()) =>
+          val baseSv = actualVersion.fold(0L)(_.toLong)
+          val count = events.length.toLong
+          if Long.MaxValue - baseSv < count then
+            IdbTxStep.Abort(
+              EventStoreError.StorageError(
+                s"stream_version overflow on stream '${streamId.value}' (base=$baseSv, batch=$count)"
+              )
+            )
+          else if Long.MaxValue - maxGlobalPosition < count then
+            IdbTxStep.Abort(
+              EventStoreError.StorageError(
+                s"global_position overflow (base=$maxGlobalPosition, batch=$count)"
+              )
+            )
+          else
+            // Admitted fresh non-empty append: sample clock ONCE inside transaction.
+            IdbTxStep.SampleClock(
+              config.clock,
+              recordedAt =>
+                encodeAndWriteEvents(
+                  streamId = streamId,
+                  baseSv = baseSv,
+                  baseGp = maxGlobalPosition,
+                  resolvedType = resolvedType,
+                  recordedAt = recordedAt,
+                  events = events
+                )
+            )
 
   private def encodeAndWriteEvents(
       streamId: StreamId,
