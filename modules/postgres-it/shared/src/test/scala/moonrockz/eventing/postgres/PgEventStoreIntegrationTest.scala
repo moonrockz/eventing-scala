@@ -739,5 +739,68 @@ class PgEventStoreIntegrationTest extends Test:
         }
       }
     }
+
+    "enforces configured queryTimeout when withTransaction COMMIT blocks on a deferred unique check and keeps pool healthy" in {
+      PgTestSupport.expectOk {
+        PgTestSupport.withIsolatedPg(tag = "committo") { env =>
+          val deferredTable = s"${env.schema.asString}.deferred_keys"
+          val shortCfg = PgTestSupport.connectionConfig(
+            queryTimeout = Maybe.Present(PgTestSupport.must(DurationMillis.parse(250L)))
+          )
+          Scope.run {
+            for
+              _ <- env.pool.execute(
+                PgQuery.sql(
+                  s"CREATE TABLE $deferredTable (k INT NOT NULL UNIQUE DEFERRABLE INITIALLY DEFERRED)"
+                )
+              )
+              shortPool <- PgPool.scoped(
+                shortCfg,
+                PgTestSupport.must(PoolConfig.parse(minConnections = 1, maxConnections = 1))
+              )
+              shortStore = PgEventStore(shortPool, env.storeConfig)
+              inserted <- Promise.init[Unit, Any]
+              releaseHolder <- Promise.init[Unit, Any]
+              holder <- Fiber.initUnscoped {
+                Abort.run[EventStoreError] {
+                  env.eventStore.withTransaction { tx =>
+                    for
+                      _ <- tx.execute(
+                        PgQuery.sql(s"INSERT INTO $deferredTable (k) VALUES (1)")
+                      )
+                      _ <- inserted.completeUnitDiscard
+                      _ <- releaseHolder.get
+                    yield ()
+                  }
+                }
+              }
+              _ <- Scope.ensure(releaseHolder.completeUnitDiscard.andThen(holder.getResult.unit))
+              _ <- inserted.get
+              // INSERT succeeds immediately (constraint is INITIALLY DEFERRED); COMMIT blocks
+              // waiting on holder's uncommitted row until shortCfg.queryTimeout fires!
+              timedOutRes <- Abort.run[EventStoreError] {
+                shortStore.withTransaction { tx =>
+                  tx.execute(PgQuery.sql(s"INSERT INTO $deferredTable (k) VALUES (1)")).unit
+                }
+              }
+              _ <- releaseHolder.completeUnitDiscard
+              holderRes <- holder.get
+              // Size-1 pool evicts the timed-out connection and commits a fresh transaction cleanly.
+              afterRes <- shortStore.withTransaction { tx =>
+                tx.execute(PgQuery.sql(s"INSERT INTO $deferredTable (k) VALUES (2)")).unit
+              }
+              rows <- shortPool.query(PgQuery.sql(s"SELECT k FROM $deferredTable ORDER BY k"))
+            yield
+              assert(holderRes.isSuccess)
+              assert(timedOutRes match
+                case Result.Failure(EventStoreError.StorageError(msg)) =>
+                  msg.contains("COMMIT timed out")
+                case _ => false)
+              assert(afterRes == ())
+              assert(rows.length == 2)
+          }
+        }
+      }
+    }
   }
 end PgEventStoreIntegrationTest

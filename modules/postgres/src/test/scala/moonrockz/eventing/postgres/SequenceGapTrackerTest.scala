@@ -78,7 +78,7 @@ class SequenceGapTrackerTest extends Test:
       assert(step1.nextCheckpoint.isEmpty)
       assert(
         step1.status == CatchUpStatus.HoldingGap(
-          PendingGap(GlobalPosition.first, unwrap(Timestamp.parse(1_000L)), x734)
+          PendingGap(GlobalPosition.first, unwrap(Timestamp.parse(1_000L)), Maybe.Present(x734))
         )
       )
 
@@ -89,7 +89,7 @@ class SequenceGapTrackerTest extends Test:
       assert(step2.nextCheckpoint.isEmpty)
       step2.status match
         case CatchUpStatus.WaitingForActiveWriters(pending, elapsed) =>
-          assert(pending.fenceXid == x734)
+          assert(pending.fenceXid == Maybe.Present(x734))
           assert(elapsed == 19_000L)
         case other => assert(false, s"expected WaitingForActiveWriters, got $other")
 
@@ -175,7 +175,11 @@ class SequenceGapTrackerTest extends Test:
       assert(prefixStep.nextCheckpoint == Maybe.Present(cp2))
       assert(
         prefixStep.status == CatchUpStatus.HoldingGap(
-          PendingGap(unwrap(GlobalPosition.parse(3L)), unwrap(Timestamp.parse(2_000L)), x11)
+          PendingGap(
+            unwrap(GlobalPosition.parse(3L)),
+            unwrap(Timestamp.parse(2_000L)),
+            Maybe.Present(x11)
+          )
         )
       )
 
@@ -194,6 +198,103 @@ class SequenceGapTrackerTest extends Test:
       )
       assert(nearMaxStep.nextCheckpoint == Maybe.Present(maxCp))
       assert(nearMaxStep.status == CatchUpStatus.CaughtUp)
+    }
+
+    "never substitutes snapshot.xmax when fenceXid is absent on initial or internal gaps" in {
+      val x733 = unwrap(PgXid8.parse("733"))
+      val x734 = unwrap(PgXid8.parse("734"))
+      val x999 = unwrap(PgXid8.parse("999"))
+      val snapOpen = unwrap(PgTxSnapshot.parse(x733, x733))
+      val snapLater = unwrap(PgTxSnapshot.parse(x999, x999))
+      val policy = GapPolicy(stallWarningThreshold = unwrap(DurationMillis.parse(5_000L)))
+
+      // 1. Initial-gap path with fenceXid = Maybe.empty must stay unfenced and never skip.
+      val t0 = SequenceGapTracker(policy = policy)
+      val batchOnly2 = Chunk(mkEvent(2L))
+      val s1 = t0.advance(batchOnly2, snapOpen, Maybe.empty, unwrap(Timestamp.parse(1_000L)))
+      assert(s1.deliverable.isEmpty)
+      assert(s1.nextCheckpoint.isEmpty)
+      assert(
+        s1.status == CatchUpStatus.HoldingGap(
+          PendingGap(GlobalPosition.first, unwrap(Timestamp.parse(1_000L)), Maybe.empty)
+        )
+      )
+
+      // Identical snapshot (733, 733) AND even far-future snapshot (999, 999) MUST NOT skip without a fence.
+      val s2 = s1.tracker.advance(
+        batchOnly2,
+        snapOpen,
+        Maybe.empty,
+        unwrap(Timestamp.parse(20_000L))
+      )
+      assert(s2.deliverable.isEmpty)
+      assert(s2.nextCheckpoint.isEmpty)
+      s2.status match
+        case CatchUpStatus.WaitingForActiveWriters(pending, elapsed) =>
+          assert(pending.fenceXid.isEmpty)
+          assert(elapsed == 19_000L)
+        case other => assert(false, s"expected WaitingForActiveWriters, got $other")
+
+      val s3 = s2.tracker.advance(
+        batchOnly2,
+        snapLater,
+        Maybe.empty,
+        unwrap(Timestamp.parse(30_000L))
+      )
+      assert(s3.deliverable.isEmpty)
+      assert(s3.nextCheckpoint.isEmpty)
+      assert(s3.status.isInstanceOf[CatchUpStatus.WaitingForActiveWriters])
+
+      // Attaching a fresh fenceXid on a later poll records the fence and still holds on that poll;
+      // only a strictly subsequent snapshot with xmin >= fenceXid proves the gap permanent.
+      val s4 = s3.tracker.advance(
+        batchOnly2,
+        snapOpen,
+        Maybe.Present(x734),
+        unwrap(Timestamp.parse(31_000L))
+      )
+      assert(s4.deliverable.isEmpty)
+      assert(s4.nextCheckpoint.isEmpty)
+      s4.status match
+        case CatchUpStatus.WaitingForActiveWriters(pending, _) =>
+          assert(pending.fenceXid == Maybe.Present(x734))
+        case other => assert(false, s"expected WaitingForActiveWriters, got $other")
+
+      val s5 = s4.tracker.advance(
+        batchOnly2,
+        unwrap(PgTxSnapshot.parse(x734, x734)),
+        Maybe.empty,
+        unwrap(Timestamp.parse(32_000L))
+      )
+      assert(s5.deliverable.map(_.globalPosition.toLong) == Chunk(2L))
+      assert(s5.nextCheckpoint == Maybe.Present(unwrap(GlobalPosition.parse(2L))))
+      assert(s5.status.isInstanceOf[CatchUpStatus.AdvancedPastPermanentGap])
+
+      // 2. Internal-gap path (contiguous prefix [1] followed by gap before [3]) with fenceXid = Maybe.empty
+      // delivers [1], records unfenced gap at 2, and never skips on subsequent unfenced polls.
+      val internal1 = t0.advance(
+        Chunk(mkEvent(1L), mkEvent(3L)),
+        snapOpen,
+        Maybe.empty,
+        unwrap(Timestamp.parse(1_000L))
+      )
+      assert(internal1.deliverable.map(_.globalPosition.toLong) == Chunk(1L))
+      assert(internal1.nextCheckpoint == Maybe.Present(GlobalPosition.first))
+      assert(
+        internal1.status == CatchUpStatus.HoldingGap(
+          PendingGap(unwrap(GlobalPosition.parse(2L)), unwrap(Timestamp.parse(1_000L)), Maybe.empty)
+        )
+      )
+
+      val internal2 = internal1.tracker.advance(
+        Chunk(mkEvent(3L)),
+        snapLater,
+        Maybe.empty,
+        unwrap(Timestamp.parse(50_000L))
+      )
+      assert(internal2.deliverable.isEmpty)
+      assert(internal2.nextCheckpoint == Maybe.Present(GlobalPosition.first))
+      assert(internal2.status.isInstanceOf[CatchUpStatus.WaitingForActiveWriters])
     }
   }
 end SequenceGapTrackerTest

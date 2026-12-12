@@ -104,16 +104,19 @@ end PgTxSnapshot
 
 /** An unresolved `BIGSERIAL` sequence gap currently holding the projection checkpoint.
   *
-  * `fenceXid` is a fresh reader `pg_current_xact_id()` reserved strictly AFTER the gap was
-  * observed. Because every writer executes `PERFORM pg_current_xact_id()` before allocating a
-  * `BIGSERIAL` (`CACHE 1`) sequence value, any writer holding a missing sequence number has
-  * `writerXid < fenceXid`. Once a later snapshot satisfies `pg_snapshot_xmin >= fenceXid`, the gap
-  * is proven permanent even when writer XID order was reversed relative to sequence order.
+  * `fenceXid` is `Maybe.Present(xid)` once a fresh reader `pg_current_xact_id()` has been reserved
+  * strictly AFTER the gap was observed, or `Maybe.Absent` if the gap was recorded without a fresh
+  * reader fence (in which case the tracker holds indefinitely and refuses to prove completion until
+  * a fresh fence is supplied and a later snapshot satisfies `pg_snapshot_xmin >= fenceXid`).
+  * Because every writer executes `PERFORM pg_current_xact_id()` before allocating a `BIGSERIAL`
+  * (`CACHE 1`) sequence value, any writer holding a missing sequence number has `writerXid <
+  * fenceXid`, proving the gap permanent even when writer XID order was reversed relative to
+  * sequence order.
   */
 final case class PendingGap(
     missingFrom: GlobalPosition,
     observedAt: Timestamp,
-    fenceXid: PgXid8
+    fenceXid: Maybe[PgXid8]
 ) derives CanEqual
 
 /** Summary of a permanent `BIGSERIAL` gap skipped only after PostgreSQL MVCC snapshot completion
@@ -221,8 +224,8 @@ final case class SequenceGapTracker private (
                     tracker = updatedBase
                   )
                 case Maybe.Present(gapStart) =>
-                  val fence = fenceXid.getOrElse(snapshot.xmax)
-                  val gap = PendingGap(missingFrom = gapStart, observedAt = now, fenceXid = fence)
+                  val gap =
+                    PendingGap(missingFrom = gapStart, observedAt = now, fenceXid = fenceXid)
                   GapStepResult(
                     deliverable = prefix,
                     nextCheckpoint = Maybe.Present(nextCp),
@@ -233,48 +236,57 @@ final case class SequenceGapTracker private (
             // First unread event jumps ahead of `expected`: a gap exists at `expected .. firstPos - 1`.
             pendingGap match
               case Maybe.Present(existing) if existing.missingFrom == expected =>
-                if snapshot.provesCompleted(existing.fenceXid) then
-                  // Proven permanent gap: advance past `expected .. firstPos - 1` and deliver the
-                  // contiguous run starting at `firstPos`.
-                  val (delivered, nextCp, _) = collectContiguous(unread, firstPos)
-                  val toPos = GlobalPosition
-                    .parse(firstPos.toLong - 1L)
-                    .fold(_ => expected, identity)
-                  val skippedCount = firstPos.toLong - expected.toLong
-                  val skipped = SkippedGap(
-                    fromPosition = expected,
-                    toPosition = toPos,
-                    skippedCount = skippedCount,
-                    provenByXmin = snapshot.xmin
-                  )
-                  val nextTracker = copy(
-                    lastCheckpoint = Maybe.Present(nextCp),
-                    pendingGap = Maybe.empty
-                  )
-                  GapStepResult(
-                    deliverable = delivered,
-                    nextCheckpoint = Maybe.Present(nextCp),
-                    status = CatchUpStatus.AdvancedPastPermanentGap(skipped),
-                    tracker = nextTracker
-                  )
-                else
-                  // Writer with XID < fenceXid may still be active; hold checkpoint and clamp
-                  // backwards elapsed time to 0.
-                  val rawElapsed = now.epochMillis - existing.observedAt.epochMillis
-                  val elapsed = if rawElapsed < 0L then 0L else rawElapsed
-                  val status =
-                    if elapsed >= policy.stallWarningThreshold.millis then
-                      CatchUpStatus.WaitingForActiveWriters(existing, elapsed)
-                    else CatchUpStatus.HoldingGap(existing)
-                  GapStepResult(
-                    deliverable = Chunk.empty,
-                    nextCheckpoint = lastCheckpoint,
-                    status = status,
-                    tracker = this
-                  )
+                existing.fenceXid match
+                  case Maybe.Present(fence) if snapshot.provesCompleted(fence) =>
+                    // Proven permanent gap: advance past `expected .. firstPos - 1` and deliver the
+                    // contiguous run starting at `firstPos`.
+                    val (delivered, nextCp, _) = collectContiguous(unread, firstPos)
+                    val toPos = GlobalPosition
+                      .parse(firstPos.toLong - 1L)
+                      .fold(_ => expected, identity)
+                    val skippedCount = firstPos.toLong - expected.toLong
+                    val skipped = SkippedGap(
+                      fromPosition = expected,
+                      toPosition = toPos,
+                      skippedCount = skippedCount,
+                      provenByXmin = snapshot.xmin
+                    )
+                    val nextTracker = copy(
+                      lastCheckpoint = Maybe.Present(nextCp),
+                      pendingGap = Maybe.empty
+                    )
+                    GapStepResult(
+                      deliverable = delivered,
+                      nextCheckpoint = Maybe.Present(nextCp),
+                      status = CatchUpStatus.AdvancedPastPermanentGap(skipped),
+                      tracker = nextTracker
+                    )
+                  case existingFence =>
+                    // Either no fresh reader fence has been supplied yet (never substitute
+                    // `snapshot.xmax`, which can skip a reversed-XID uncommitted writer) or a
+                    // writer with XID < fenceXid may still be active. Attach a newly supplied
+                    // fence if previously absent and hold checkpoint until a later snapshot proves
+                    // completion, clamping backwards elapsed time to 0.
+                    val updatedPending = existingFence match
+                      case Maybe.Absent     => existing.copy(fenceXid = fenceXid)
+                      case Maybe.Present(_) => existing
+                    val updatedTracker =
+                      if updatedPending == existing then this
+                      else copy(pendingGap = Maybe.Present(updatedPending))
+                    val rawElapsed = now.epochMillis - updatedPending.observedAt.epochMillis
+                    val elapsed = if rawElapsed < 0L then 0L else rawElapsed
+                    val status =
+                      if elapsed >= policy.stallWarningThreshold.millis then
+                        CatchUpStatus.WaitingForActiveWriters(updatedPending, elapsed)
+                      else CatchUpStatus.HoldingGap(updatedPending)
+                    GapStepResult(
+                      deliverable = Chunk.empty,
+                      nextCheckpoint = lastCheckpoint,
+                      status = status,
+                      tracker = updatedTracker
+                    )
               case _ =>
-                val fence = fenceXid.getOrElse(snapshot.xmax)
-                val gap = PendingGap(missingFrom = expected, observedAt = now, fenceXid = fence)
+                val gap = PendingGap(missingFrom = expected, observedAt = now, fenceXid = fenceXid)
                 GapStepResult(
                   deliverable = Chunk.empty,
                   nextCheckpoint = lastCheckpoint,

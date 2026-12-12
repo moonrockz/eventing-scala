@@ -131,8 +131,10 @@ final class GapAwareCatchUp[E] private (
           val firstPos = unread(0).globalPosition
           if firstPos != expected then
             tracker.pendingGap match
-              case Maybe.Present(existing) if existing.missingFrom == expected => false
-              case _                                                           => true
+              case Maybe.Present(existing)
+                  if existing.missingFrom == expected && existing.fenceXid.isDefined =>
+                false
+              case _ => true
           else hasInternalGap(unread)
 
   private def hasInternalGap(events: Chunk[StoredEvent[Payload]]): Boolean =

@@ -95,5 +95,37 @@ class SequenceGapTrackerLaws extends PropertyTest[Any]:
           assert(s2.deliverable.isEmpty)
       }
     }
+
+    "never skips an unfenced gap (fenceXid = Maybe.empty) regardless of snapshot bounds or elapsed time" - {
+      forAll(
+        genIntRange(1, 50),
+        genIntRange(1, 10),
+        genIntRange(1, 10_000),
+        genIntRange(0, 1_000_000)
+      ) { (startSeq, gapLen, xidAdvance, elapsedMs) =>
+        val cp = if startSeq == 1 then Maybe.empty
+        else Maybe.Present(unwrap(GlobalPosition.parse((startSeq - 1).toLong)))
+        val observedSeq = startSeq.toLong + gapLen.toLong
+        val x1 = unwrap(PgXid8.parse("100"))
+        val x2 = unwrap(PgXid8.parse((100L + xidAdvance.toLong).toString))
+        val snap1 = unwrap(PgTxSnapshot.parse(x1, x1))
+        val snap2 = unwrap(PgTxSnapshot.parse(x2, x2))
+        val batch = Chunk(mkEvent(observedSeq))
+        val t0 = SequenceGapTracker(
+          policy = GapPolicy(stallWarningThreshold = unwrap(DurationMillis.parse(500L))),
+          lastCheckpoint = cp
+        )
+        val s1 = t0.advance(batch, snap1, Maybe.empty, unwrap(Timestamp.parse(1_000L)))
+        val s2 = s1.tracker.advance(
+          batch,
+          snap2,
+          Maybe.empty,
+          unwrap(Timestamp.parse(1_000L + elapsedMs.toLong))
+        )
+        assert(s1.nextCheckpoint == cp)
+        assert(s2.nextCheckpoint == cp)
+        assert(s2.deliverable.isEmpty)
+      }
+    }
   }
 end SequenceGapTrackerLaws

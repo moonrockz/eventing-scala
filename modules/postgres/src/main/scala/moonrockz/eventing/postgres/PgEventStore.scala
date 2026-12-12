@@ -516,13 +516,70 @@ final class PgEventStore private (
       session: PgTxSession,
       txOpen: AtomicBoolean
   ): Unit < (Async & Abort[EventStoreError]) =
+    val timeout = session.queryTimeout
     for
-      _ <- Async.uninterruptible {
-        Abort.run[SqlException](conn.beginTransaction(kyo.Absent, readOnly = false)).flatMap {
-          case Result.Success(_)      => txOpen.set(true)
-          case Result.Failure(sqlErr) => Abort.fail(PgErrors.toStorageError(sqlErr))
-          case Result.Panic(err)      => Abort.panic(err)
-        }
+      _ <- Scope.run {
+        for
+          finished <- AtomicBoolean.init(false)
+          _ <- Scope.ensure {
+            Async.uninterruptible {
+              finished.get.flatMap { ok =>
+                if ok then ((): Unit < Async)
+                else session.markWireTainted.andThen(Abort.run[SqlException](conn.close).unit)
+              }
+            }
+          }
+          beginEff = (
+            if timeout == Duration.Infinity then conn.beginTransaction(kyo.Absent, readOnly = false)
+            else Async.timeout(timeout)(conn.beginTransaction(kyo.Absent, readOnly = false))
+          ): Unit < (Async & Abort[SqlException] & Abort[Timeout])
+          res <- Abort.run[Timeout](Abort.run[SqlException](beginEff))
+          _ <- res match
+            case Result.Success(Result.Success(_)) =>
+              Async.uninterruptible(finished.set(true).andThen(txOpen.set(true)))
+            case Result.Success(Result.Failure(sqlErr)) =>
+              Async
+                .uninterruptible(
+                  finished
+                    .set(true)
+                    .andThen(session.markWireTainted)
+                    .andThen(Abort.run[SqlException](conn.close).unit)
+                )
+                .andThen(Abort.fail(PgErrors.toStorageError(sqlErr)))
+            case Result.Success(Result.Panic(err)) =>
+              Async
+                .uninterruptible(
+                  finished
+                    .set(true)
+                    .andThen(session.markWireTainted)
+                    .andThen(Abort.run[SqlException](conn.close).unit)
+                )
+                .andThen(Abort.panic(err))
+            case Result.Failure(_) =>
+              Async
+                .uninterruptible(
+                  finished
+                    .set(true)
+                    .andThen(session.markWireTainted)
+                    .andThen(Abort.run[SqlException](conn.close).unit)
+                )
+                .andThen(
+                  Abort.fail(
+                    EventStoreError.StorageError(
+                      s"PostgreSQL transaction BEGIN timed out after ${timeout.toMillis}ms"
+                    )
+                  )
+                )
+            case Result.Panic(err) =>
+              Async
+                .uninterruptible(
+                  finished
+                    .set(true)
+                    .andThen(session.markWireTainted)
+                    .andThen(Abort.run[SqlException](conn.close).unit)
+                )
+                .andThen(Abort.panic(err))
+        yield ()
       }
       _ <- session.runWireOp(poisonSessionOnAnySqlError = true)(
         _.simpleExecute("SET LOCAL standard_conforming_strings = on").unit
@@ -537,18 +594,71 @@ final class PgEventStore private (
       session: PgTxSession,
       txOpen: AtomicBoolean
   ): Unit < (Async & Abort[EventStoreError]) =
-    Async.uninterruptible {
-      Abort.run[SqlException](conn.commitTransaction).flatMap {
-        case Result.Success(_)      => txOpen.set(false)
-        case Result.Failure(sqlErr) =>
-          session.markWireTainted
-            .andThen(cleanupTransactionIfOpen(conn, session, txOpen))
-            .andThen(Abort.fail(PgErrors.toStorageError(sqlErr)))
-        case Result.Panic(err) =>
-          session.markWireTainted
-            .andThen(cleanupTransactionIfOpen(conn, session, txOpen))
-            .andThen(Abort.panic(err))
-      }
+    val timeout = session.queryTimeout
+    Scope.run {
+      for
+        finished <- AtomicBoolean.init(false)
+        _ <- Scope.ensure {
+          Async.uninterruptible {
+            finished.get.flatMap { ok =>
+              if ok then ((): Unit < Async)
+              else
+                session.markWireTainted
+                  .andThen(cleanupTransactionIfOpen(conn, session, txOpen))
+            }
+          }
+        }
+        commitEff = (
+          if timeout == Duration.Infinity then conn.commitTransaction
+          else Async.timeout(timeout)(conn.commitTransaction)
+        ): Unit < (Async & Abort[SqlException] & Abort[Timeout])
+        res <- Abort.run[Timeout](Abort.run[SqlException](commitEff))
+        _ <- res match
+          case Result.Success(Result.Success(_)) =>
+            Async.uninterruptible(finished.set(true).andThen(txOpen.set(false)))
+          case Result.Success(Result.Failure(sqlErr)) =>
+            Async
+              .uninterruptible(
+                finished
+                  .set(true)
+                  .andThen(session.markWireTainted)
+                  .andThen(cleanupTransactionIfOpen(conn, session, txOpen))
+              )
+              .andThen(Abort.fail(PgErrors.toStorageError(sqlErr)))
+          case Result.Success(Result.Panic(err)) =>
+            Async
+              .uninterruptible(
+                finished
+                  .set(true)
+                  .andThen(session.markWireTainted)
+                  .andThen(cleanupTransactionIfOpen(conn, session, txOpen))
+              )
+              .andThen(Abort.panic(err))
+          case Result.Failure(_) =>
+            Async
+              .uninterruptible(
+                finished
+                  .set(true)
+                  .andThen(session.markWireTainted)
+                  .andThen(cleanupTransactionIfOpen(conn, session, txOpen))
+              )
+              .andThen(
+                Abort.fail(
+                  EventStoreError.StorageError(
+                    s"PostgreSQL transaction COMMIT timed out after ${timeout.toMillis}ms"
+                  )
+                )
+              )
+          case Result.Panic(err) =>
+            Async
+              .uninterruptible(
+                finished
+                  .set(true)
+                  .andThen(session.markWireTainted)
+                  .andThen(cleanupTransactionIfOpen(conn, session, txOpen))
+              )
+              .andThen(Abort.panic(err))
+      yield ()
     }
 
   private def cleanupTransactionIfOpen(
@@ -566,9 +676,12 @@ final class PgEventStore private (
               session.isWireTainted.flatMap { tainted =>
                 if tainted then Abort.run[SqlException](conn.close).unit
                 else
-                  Abort.run[SqlException](conn.rollbackTransaction).flatMap {
-                    case Result.Success(_) => ((): Unit < Async)
-                    case _                 => Abort.run[SqlException](conn.close).unit
+                  val rollbackEff: Unit < (Async & Abort[SqlException] & Abort[Timeout]) =
+                    if session.queryTimeout == Duration.Infinity then conn.rollbackTransaction
+                    else Async.timeout(session.queryTimeout)(conn.rollbackTransaction)
+                  Abort.run[Timeout](Abort.run[SqlException](rollbackEff)).flatMap {
+                    case Result.Success(Result.Success(_)) => ((): Unit < Async)
+                    case _ => Abort.run[SqlException](conn.close).unit
                   }
               }
             )
