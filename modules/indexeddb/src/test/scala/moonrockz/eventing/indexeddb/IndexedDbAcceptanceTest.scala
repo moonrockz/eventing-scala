@@ -174,7 +174,7 @@ class IndexedDbAcceptanceTest extends Test:
         )
     }
 
-    "Scenario 2: Open guards reject future schema_format_version, malformed metadata, and drifted schemas without modifying data" in {
+    "Scenario 2: Open guards reject future schema_format_version, malformed metadata, drifted schemas, and all 8 open errors without modifying data" in {
       for
         env <- FakeIdbTestSupport.freshEnv
         clock <- FakeClock.init(Timestamp.zero)
@@ -185,7 +185,7 @@ class IndexedDbAcceptanceTest extends Test:
             schemaVersion = mustSchemaVer(1L)
           )
           .fold(e => throw new AssertionError(e.toString), identity)
-        // Seed valid DB with one sentinel event, then bump schema_format_version to 2
+        // 1. Seed valid DB with one sentinel event
         _ <- Scope.run {
           for
             s <- IndexedDbStore.scoped(cfg1, env)
@@ -196,6 +196,17 @@ class IndexedDbAcceptanceTest extends Test:
             )
           yield ()
         }
+        // 2. MissingProjectionStore on existing v1 DB
+        cfgMissingProj = IndexedDbConfig
+          .parse(
+            database = mustDbName("acc-guards"),
+            clock = clock.clock,
+            schemaVersion = mustSchemaVer(1L),
+            projectionStores = Chunk(ProjectionStoreSpec(mustStoreName("absent_proj")))
+          )
+          .fold(e => throw new AssertionError(e.toString), identity)
+        missingProjErr <- Abort.run[IndexedDbOpenError](IndexedDbStore.open(cfgMissingProj, env))
+        // 3. Future schema_format_version = 2 -> UnsupportedSchemaVersion (no version bump, no store created)
         _ <- Async.fromFuture {
           val p = scala.concurrent.Promise[Unit]()
           val req = env.indexedDB.open("acc-guards", 1.0)
@@ -219,10 +230,23 @@ class IndexedDbAcceptanceTest extends Test:
           )
           .fold(e => throw new AssertionError(e.toString), identity)
         futureErr <- Abort.run[IndexedDbOpenError](IndexedDbStore.open(cfg2, env))
-        unavailErr <- Abort.run[IndexedDbOpenError](
-          IndexedDbStore.open(cfg1, IdbEnvironment.unavailable)
-        )
-        // Restore schema_format_version = 1 and confirm sentinel event survived untouched
+        // 4. Malformed metadata (non-integer schema_format_version) -> StorageError
+        _ <- Async.fromFuture {
+          val p = scala.concurrent.Promise[Unit]()
+          val req = env.indexedDB.open("acc-guards", 1.0)
+          req.onsuccess = (_: sjs.Any) =>
+            val db = req.selectDynamic("result")
+            val tx = db.transaction(sjs.Array("eventing_meta"), "readwrite")
+            val _ = tx
+              .objectStore("eventing_meta")
+              .put(sjs.Dynamic.literal(schema_format_version = "corrupt"), "schema")
+            tx.oncomplete = (_: sjs.Any) =>
+              val _ = db.close()
+              val _ = p.trySuccess(())
+          p.future
+        }
+        malformedErr <- Abort.run[IndexedDbOpenError](IndexedDbStore.open(cfg1, env))
+        // Restore schema_format_version = 1
         _ <- Async.fromFuture {
           val p = scala.concurrent.Promise[Unit]()
           val req = env.indexedDB.open("acc-guards", 1.0)
@@ -237,6 +261,24 @@ class IndexedDbAcceptanceTest extends Test:
               val _ = p.trySuccess(())
           p.future
         }
+        // 5. Blocked when another connection holds v1 without closing on versionchange
+        rawBlocker <- Async.fromFuture {
+          val p = scala.concurrent.Promise[sjs.Dynamic]()
+          val req = env.indexedDB.open("acc-guards", 1.0)
+          req.onsuccess = (_: sjs.Any) =>
+            val _ = p.trySuccess(req.selectDynamic("result"))
+          p.future
+        }
+        cfgBlocked = IndexedDbConfig
+          .parse(
+            database = mustDbName("acc-guards"),
+            clock = clock.clock,
+            schemaVersion = mustSchemaVer(2L)
+          )
+          .fold(e => throw new AssertionError(e.toString), identity)
+        blockedErr <- Abort.run[IndexedDbOpenError](IndexedDbStore.open(cfgBlocked, env))
+        _ <- Sync.defer(rawBlocker.close())
+        // 6. Verify version stayed 1, never_created was not created, and sentinel survived intact
         rawAfter <- FakeIdbTestSupport.openRawDb(env, "acc-guards")
         (rawDb, verAfter, storesAfter) = rawAfter
         _ <- Sync.defer(rawDb.close())
@@ -246,15 +288,122 @@ class IndexedDbAcceptanceTest extends Test:
             evs <- s.eventStore.readStream(mustStreamId("sentinel"))
           yield evs
         }
+        // 7. Upgrade to v2 then open at v1 -> VersionTooLow
+        _ <- Scope.run(IndexedDbStore.scoped(cfg2, env).unit)
+        verTooLowErr <- Abort.run[IndexedDbOpenError](IndexedDbStore.open(cfg1, env))
+        // 8. Foreign non-eventing DB -> MissingEventingStores leaving foreign data intact
+        _ <- Async.fromFuture {
+          val p = scala.concurrent.Promise[Unit]()
+          val req = env.indexedDB.open("foreign-app-db", 1.0)
+          req.onupgradeneeded = (_: sjs.Any) =>
+            val db = req.selectDynamic("result")
+            val _ = db.createObjectStore("users")
+          req.onsuccess = (_: sjs.Any) =>
+            val db = req.selectDynamic("result")
+            val _ = db.close()
+            val _ = p.trySuccess(())
+          p.future
+        }
+        foreignCfg = IndexedDbConfig
+          .parse(database = mustDbName("foreign-app-db"), clock = clock.clock)
+          .fold(e => throw new AssertionError(e.toString), identity)
+        missingEventingErr <- Abort.run[IndexedDbOpenError](IndexedDbStore.open(foreignCfg, env))
+        // 9. Drifted internal schema (non-unique by_event_id) -> StorageError
+        _ <- Async.fromFuture {
+          val p = scala.concurrent.Promise[Unit]()
+          val req = env.indexedDB.open("drifted-db", 1.0)
+          req.onupgradeneeded = (_: sjs.Any) =>
+            val db = req.selectDynamic("result")
+            val tx = req.selectDynamic("transaction")
+            val _ = db.createObjectStore("eventing_meta")
+            val evs =
+              db.createObjectStore(
+                "eventing_events",
+                sjs.Dynamic.literal(keyPath = "global_pos_key")
+              )
+            val _ = evs.createIndex(
+              "by_stream_version",
+              sjs.Array("stream_id", "stream_version_key"),
+              sjs.Dynamic.literal(unique = true)
+            )
+            val _ = evs.createIndex("by_event_id", "event_id", sjs.Dynamic.literal(unique = false))
+            val _ = evs.createIndex(
+              "by_stream_type_pos",
+              sjs.Array("stream_type", "global_pos_key"),
+              sjs.Dynamic.literal(unique = false)
+            )
+            val _ = db.createObjectStore("eventing_checkpoints")
+            val _ = db.createObjectStore("eventing_snapshots")
+            val _ = tx
+              .objectStore("eventing_meta")
+              .put(sjs.Dynamic.literal(schema_format_version = 1), "schema")
+          req.onsuccess = (_: sjs.Any) =>
+            val db = req.selectDynamic("result")
+            val _ = db.close()
+            val _ = p.trySuccess(())
+          p.future
+        }
+        driftedCfg = IndexedDbConfig
+          .parse(database = mustDbName("drifted-db"), clock = clock.clock)
+          .fold(e => throw new AssertionError(e.toString), identity)
+        driftedErr <- Abort.run[IndexedDbOpenError](IndexedDbStore.open(driftedCfg, env))
+        // 10. UpgradeAborted via synthetic AbortError from IDBFactory.open
+        abortEnv = IdbEnvironment.fromDynamic(
+          sjs.Dynamic.literal(
+            open = (_: sjs.Any, _: sjs.Any) =>
+              val req = sjs.Dynamic.literal()
+              val _ = sjs.Dynamic.global.setTimeout(
+                () =>
+                  req.updateDynamic("error")(
+                    sjs.Dynamic.literal(name = "AbortError", message = "synthetic upgrade abort")
+                  )
+                  val onerr = req.selectDynamic("onerror")
+                  if sjs.typeOf(onerr) == "function" then
+                    val _ = onerr(sjs.Dynamic.literal())
+                ,
+                0
+              )
+              req
+          ),
+          env.idbKeyRange
+        )
+        upgradeAbortedErr <- Abort.run[IndexedDbOpenError](IndexedDbStore.open(cfg1, abortEnv))
+        // 11. Unavailable runtime
+        unavailErr <- Abort.run[IndexedDbOpenError](
+          IndexedDbStore.open(cfg1, IdbEnvironment.unavailable)
+        )
       yield
+        assert(
+          missingProjErr == Result.fail(
+            IndexedDbOpenError.MissingProjectionStore(mustStoreName("absent_proj"))
+          )
+        )
         assert(futureErr == Result.fail(IndexedDbOpenError.UnsupportedSchemaVersion(2, 1)))
-        assert(unavailErr match
-          case Result.Failure(IndexedDbOpenError.Unavailable(_)) => true
-          case _                                                 => false)
+        assert(malformedErr match
+          case Result.Failure(IndexedDbOpenError.StorageError(_)) => true
+          case _                                                  => false)
+        assert(blockedErr match
+          case Result.Failure(IndexedDbOpenError.Blocked(_)) => true
+          case _                                             => false)
         assert(verAfter == 1L)
         assert(!storesAfter.contains("never_created"))
         assert(sentinelAfter.length == 1)
         assert(sentinelAfter(0).eventId == mustEventId("sent-1"))
+        assert(verTooLowErr match
+          case Result.Failure(IndexedDbOpenError.VersionTooLow(_, _)) => true
+          case _                                                      => false)
+        assert(missingEventingErr match
+          case Result.Failure(IndexedDbOpenError.MissingEventingStores(_)) => true
+          case _                                                           => false)
+        assert(driftedErr match
+          case Result.Failure(IndexedDbOpenError.StorageError(_)) => true
+          case _                                                  => false)
+        assert(upgradeAbortedErr match
+          case Result.Failure(IndexedDbOpenError.UpgradeAborted(_)) => true
+          case _                                                    => false)
+        assert(unavailErr match
+          case Result.Failure(IndexedDbOpenError.Unavailable(_)) => true
+          case _                                                 => false)
     }
 
     "Scenario 3: Sequential Put/Delete inline projections commit atomically and rollback on errors or undeclared ops" in {
@@ -268,7 +417,8 @@ class IndexedDbAcceptanceTest extends Test:
           .parse(
             database = mustDbName("acc-proj"),
             clock = clock.clock,
-            projectionStores = Chunk(ProjectionStoreSpec(balStore), ProjectionStoreSpec(sumStore))
+            projectionStores = Chunk(ProjectionStoreSpec(balStore), ProjectionStoreSpec(sumStore)),
+            broadcastChannel = Maybe.Present(mustChannel("acc-proj-ch"))
           )
           .fold(e => throw new AssertionError(e.toString), identity)
         projA = IndexedDbInlineProjection(
@@ -321,9 +471,12 @@ class IndexedDbAcceptanceTest extends Test:
                 )
               )
         )
+        localRollNotifs <- AtomicRef.init(Chunk.empty[CommitNotification])
+        remoteRollNotifs <- AtomicRef.init(Chunk.empty[CommitNotification])
         res <- Scope.run {
           for
             base <- IndexedDbStore.scoped(cfg, env)
+            observer <- IndexedDbStore.scoped(cfg, env)
             // Seed temp-flag via a one-off projection
             _ <- base
               .withInlineProjection(
@@ -342,6 +495,11 @@ class IndexedDbAcceptanceTest extends Test:
               )
               .eventStore
               .append(mustStreamId("seed"), ExpectedVersion.NoStream, Chunk(ev("seed-1", 0L)))
+            _ <- delayMs(20)
+            // Subscribe AFTER seed so only committed acct-42 (1 notification) may arrive;
+            // all 4 rolled-back appends below must produce ZERO local and ZERO broadcast notifications.
+            _ <- base.subscribe(n => localRollNotifs.updateAndGet(_.append(n)).unit)
+            _ <- observer.subscribe(n => remoteRollNotifs.updateAndGet(_.append(n)).unit)
             store = base.withInlineProjection(projA).withInlineProjection(projB)
             // Commit 500 -> succeeds, projB sees 500 and deleted temp-flag
             _ <- store.eventStore.append(
@@ -413,13 +571,16 @@ class IndexedDbAcceptanceTest extends Test:
                   Chunk(ev("u-d", 10L))
                 )
             )
+            _ <- delayMs(30)
             bal <- store.readProjection(balStore, "acct-42")
             sum <- store.readProjection(sumStore, "acct-42")
             tempFlag <- store.readProjection(balStore, "temp-flag")
             ver <- store.eventStore.streamVersion(mustStreamId("acct-42"))
-          yield (capErr, uRead, uPut, uDel, bal, sum, tempFlag, ver)
+            lNotifs <- localRollNotifs.get
+            rNotifs <- remoteRollNotifs.get
+          yield (capErr, uRead, uPut, uDel, bal, sum, tempFlag, ver, lNotifs, rNotifs)
         }
-        (capErr, uRead, uPut, uDel, bal, sum, tempFlag, ver) = res
+        (capErr, uRead, uPut, uDel, bal, sum, tempFlag, ver, lNotifs, rNotifs) = res
       yield
         assert(
           capErr == Result.fail(
@@ -450,6 +611,8 @@ class IndexedDbAcceptanceTest extends Test:
         )
         assert(tempFlag.isEmpty)
         assert(ver == Maybe.Present(mustStreamVer(2L)))
+        assert(lNotifs.length == 1)
+        assert(rNotifs.length == 1)
     }
 
     "Scenario 4: Retry, conflict, and empty batches invoke zero inline projection callbacks and zero notifications" in {
@@ -541,8 +704,10 @@ class IndexedDbAcceptanceTest extends Test:
           )
           .fold(e => throw new AssertionError(e.toString), identity)
         localLog <- AtomicRef.init(Chunk.empty[String])
+        remoteLog <- AtomicRef.init(Chunk.empty[String])
         remoteNotifs <- AtomicRef.init(Chunk.empty[CommitNotification])
         subBRef <- AtomicRef.init(Maybe.empty[IdbSubscription])
+        remoteBRef <- AtomicRef.init(Maybe.empty[IdbSubscription])
         out <- Scope.run {
           for
             storeA <- IndexedDbStore.scoped(cfg, env)
@@ -566,7 +731,25 @@ class IndexedDbAcceptanceTest extends Test:
             subC <- storeA.subscribe(n =>
               localLog.updateAndGet(_.append(s"C:${n.lastPosition.toLong}")).unit
             )
-            subRemote <- storeB.subscribe(n => remoteNotifs.updateAndGet(_.append(n)).unit)
+            // On storeB (remote BroadcastChannel onmessage): remoteA unsubscribes remoteB and
+            // throws; remoteC must STILL run and receive the notification cleanly!
+            subRemoteA <- storeB.subscribe { _ =>
+              for
+                _ <- remoteLog.updateAndGet(_.append("rA"))
+                optRB <- remoteBRef.get
+                _ <- optRB match
+                  case Maybe.Present(srb) => srb.unsubscribe
+                  case Maybe.Absent       => Sync.defer(())
+                _ <- Sync.defer(throw new IllegalStateException("remoteA throws"))
+              yield ()
+            }
+            subRemoteB <- storeB.subscribe(_ => remoteLog.updateAndGet(_.append("rB")).unit)
+            _ <- remoteBRef.set(Maybe.Present(subRemoteB))
+            subRemoteC <- storeB.subscribe { n =>
+              remoteLog
+                .updateAndGet(_.append(s"rC:${n.lastPosition.toLong}"))
+                .andThen(remoteNotifs.updateAndGet(_.append(n)).unit)
+            }
             // Post hostile/untrusted messages on the raw BroadcastChannel: non-string, malformed
             // JSON, reversed range, and foreign database must ALL be silently dropped!
             _ <- Sync.defer {
@@ -596,8 +779,9 @@ class IndexedDbAcceptanceTest extends Test:
             // Unsubscribe remote and local, then commit again -> zero new deliveries
             _ <- subA.unsubscribe
             _ <- subC.unsubscribe
-            _ <- subRemote.unsubscribe
-            _ <- subRemote.unsubscribe // idempotent
+            _ <- subRemoteA.unsubscribe
+            _ <- subRemoteC.unsubscribe
+            _ <- subRemoteC.unsubscribe // idempotent
             _ <- storeA.eventStore.append(
               mustStreamId("ledger-1"),
               ExpectedVersion.Exact(mustStreamVer(1L)),
@@ -605,19 +789,63 @@ class IndexedDbAcceptanceTest extends Test:
             )
             _ <- delayMs(30)
             lLog <- localLog.get
+            rLog <- remoteLog.get
             rNotifs <- remoteNotifs.get
-          yield (availA, availB, lLog, rNotifs)
+          yield (availA, availB, lLog, rLog, rNotifs)
         }
-        (availA, availB, lLog, rNotifs) = out
+        (availA, availB, lLog, rLog, rNotifs) = out
+        // Verify graceful degradation when BroadcastChannel is unconfigured (Maybe.Absent)
+        // AND when globalThis.BroadcastChannel is unavailable (local subscribe still works)
+        cfgNoCh = IndexedDbConfig
+          .parse(database = mustDbName("app-ledger-noch"), clock = clock.clock)
+          .fold(e => throw new AssertionError(e.toString), identity)
+        noChNotifs <- AtomicRef.init(Chunk.empty[CommitNotification])
+        noChAvail <- Scope.run {
+          for
+            s <- IndexedDbStore.scoped(cfgNoCh, env)
+            avail <- s.isBroadcastAvailable
+            _ <- s.subscribe(n => noChNotifs.updateAndGet(_.append(n)).unit)
+            _ <- s.eventStore.append(
+              mustStreamId("local-only"),
+              ExpectedVersion.NoStream,
+              Chunk(ev("lo-1", 1L))
+            )
+          yield avail
+        }
+        noChGot <- noChNotifs.get
+        missingGlobalNotifs <- AtomicRef.init(Chunk.empty[CommitNotification])
+        noBroadcastEnv = IdbEnvironment.fromDynamic(
+          env.indexedDB,
+          env.idbKeyRange,
+          sjs.undefined.asInstanceOf[sjs.Dynamic]
+        )
+        missingGlobalAvail <- Scope.run {
+          for
+            s <- IndexedDbStore.scoped(cfg, noBroadcastEnv)
+            av <- s.isBroadcastAvailable
+            _ <- s.subscribe(n => missingGlobalNotifs.updateAndGet(_.append(n)).unit)
+            _ <- s.eventStore.append(
+              mustStreamId("local-degraded"),
+              ExpectedVersion.NoStream,
+              Chunk(ev("ld-1", 1L))
+            )
+          yield av
+        }
+        missingGlobalGot <- missingGlobalNotifs.get
       yield
         assert(availA)
         assert(availB)
         assert(lLog == Chunk("A", "C:1"))
+        assert(rLog == Chunk("rA", "rC:1"))
         assert(rNotifs.length == 1)
         assert(rNotifs(0).database == mustDbName("app-ledger"))
         assert(rNotifs(0).streamId == mustStreamId("ledger-1"))
         assert(rNotifs(0).streamType == Maybe.Present(mustStreamType("ledger")))
         assert(rNotifs(0).firstPosition == mustGlobalPos(1L))
+        assert(!noChAvail)
+        assert(noChGot.length == 1)
+        assert(!missingGlobalAvail)
+        assert(missingGlobalGot.length == 1)
         assert(rNotifs(0).lastPosition == mustGlobalPos(1L))
         assert(rNotifs(0).streamVersion == mustStreamVer(1L))
     }

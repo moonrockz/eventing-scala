@@ -92,26 +92,6 @@ object IndexedDbBrowserPlugin extends AutoPlugin:
     val exit = Process(cmd, Some(repoRoot), env*).!(logger)
     (exit, outBuf.toString.trim, errBuf.toString.trim)
 
-  private def locateLinkedBundle(repoRoot: File): File =
-    val targetRoot = new File(repoRoot, "target")
-    def findMainJs(dir: File): Option[File] =
-      if !dir.isDirectory then None
-      else
-        val children = Option(dir.listFiles()).getOrElse(Array.empty[File])
-        children
-          .find(f =>
-            f.isFile && f.getName == "main.js" && f.getAbsolutePath
-              .contains("eventing-indexeddb-browser-harness")
-          )
-          .orElse {
-            children.filter(_.isDirectory).iterator.flatMap(findMainJs).nextOption()
-          }
-    findMainJs(targetRoot).getOrElse(
-      sys.error(
-        "ERROR: Could not locate linked main.js for eventing-indexeddb-browser-harness under target/"
-      )
-    )
-
   private def jsonBoolField(json: String, field: String): Option[Boolean] =
     val r = (s""""$field"\\s*:\\s*(true|false)""").r
     r.findFirstMatchIn(json).map(_.group(1) == "true")
@@ -144,11 +124,21 @@ object IndexedDbBrowserPlugin extends AutoPlugin:
     // Step 1: Always link the Scala.js ES module harness first so compilation/linking errors fail
     // in BOTH optional and required browser modes.
     log.info("Linking indexeddbBrowserHarness Scala.js ES module...")
-    val (fastLinkState, _) = extracted.runTask(
+    val (linkedState, reportAttr) = extracted.runTask(
       LocalProject("indexeddbBrowserHarness") / Compile / ScalaJSPlugin.autoImport.fastLinkJS,
       state
     )
-    val bundleFile = locateLinkedBundle(repoRoot)
+    val (fastLinkState, outputDir) = extracted.runTask(
+      LocalProject("indexeddbBrowserHarness") / Compile / ScalaJSPlugin.autoImport.fastLinkJSOutput,
+      linkedState
+    )
+    val moduleFileName =
+      reportAttr.data.publicModules.headOption.map(_.jsFileName).getOrElse("main.js")
+    val bundleFile = new File(outputDir, moduleFileName)
+    if !bundleFile.isFile then
+      val msg = s"ERROR: Linked browser harness bundle not found at ${bundleFile.getAbsolutePath}"
+      log.error(msg)
+      sys.error(msg)
     val bundleBytes = Files.readAllBytes(bundleFile.toPath)
     log.info(
       s"Linked browser harness bundle: ${bundleFile.getAbsolutePath} (${bundleBytes.length} bytes)"
@@ -297,10 +287,39 @@ object IndexedDbBrowserPlugin extends AutoPlugin:
       jsonBoolField(reportLine, "obsoleteAbsent").contains(true),
       s"Phase 2: expected obsolete key absent: $reportLine"
     )
-    // Phase 3
+    // Phase 3 (cross-tab BroadcastChannel CommitNotification fields)
+    val expectedDb = jsonStringField(reportLine, "dbName").getOrElse("")
+    requireCheck(
+      expectedDb.nonEmpty,
+      s"Phase 3: missing dbName in report: $reportLine"
+    )
     requireCheck(
       jsonIntField(reportLine, "count").contains(1L),
       s"Phase 3: expected 1 cross-tab BroadcastChannel notification: $reportLine"
+    )
+    requireCheck(
+      jsonStringField(reportLine, "database").contains(expectedDb),
+      s"Phase 3: expected notification database '$expectedDb': $reportLine"
+    )
+    requireCheck(
+      jsonStringField(reportLine, "streamId").contains("acct-42"),
+      s"Phase 3: expected notification streamId 'acct-42': $reportLine"
+    )
+    requireCheck(
+      jsonStringField(reportLine, "streamType").contains("account"),
+      s"Phase 3: expected notification streamType 'account': $reportLine"
+    )
+    requireCheck(
+      jsonIntField(reportLine, "firstPosition").contains(1L),
+      s"Phase 3: expected notification firstPosition 1: $reportLine"
+    )
+    requireCheck(
+      jsonIntField(reportLine, "lastPosition").contains(2L),
+      s"Phase 3: expected notification lastPosition 2: $reportLine"
+    )
+    requireCheck(
+      jsonIntField(reportLine, "streamVersion").contains(2L),
+      s"Phase 3: expected notification streamVersion 2: $reportLine"
     )
     // Phase 4 (writer-lock overlap barrier proof)
     requireCheck(
@@ -329,8 +348,20 @@ object IndexedDbBrowserPlugin extends AutoPlugin:
       s"Phase 5: expected 3 durable events after reload: $reportLine"
     )
     requireCheck(
+      jsonBoolField(reportLine, "reloadEv0MetaMatch").contains(true),
+      s"Phase 5: event 0 metadata mismatch after reload: $reportLine"
+    )
+    requireCheck(
+      jsonBoolField(reportLine, "reloadEv0CanonicalJsonMatch").contains(true),
+      s"Phase 5: event 0 canonical JSON payload mismatch after reload: $reportLine"
+    )
+    requireCheck(
       jsonBoolField(reportLine, "reloadBinaryMatch").contains(true),
       s"Phase 5: binary event bytes mismatch after reload: $reportLine"
+    )
+    requireCheck(
+      jsonBoolField(reportLine, "reloadEv2RaceMatch").contains(true),
+      s"Phase 5: winning race event mismatch after reload: $reportLine"
     )
     requireCheck(
       jsonIntField(reportLine, "reloadCheckpoint").contains(2L),
@@ -355,6 +386,10 @@ object IndexedDbBrowserPlugin extends AutoPlugin:
     requireCheck(
       jsonIntField(reportLine, "moonbitInteropReadCount").contains(1L),
       s"Phase 5: failed to read MoonBit v0.5.0 seeded database: $reportLine"
+    )
+    requireCheck(
+      jsonBoolField(reportLine, "moonbitInteropDecodedValid").contains(true),
+      s"Phase 5: MoonBit v0.5.0 decoded event fields mismatch: $reportLine"
     )
     requireCheck(
       jsonIntField(reportLine, "moonbitInteropAppendedVersion").contains(2L),

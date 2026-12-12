@@ -467,25 +467,37 @@ object IndexedDbBrowserHarness:
             val _ = resultPromise.tryFailure(new RuntimeException("race store was not prepared"))
           }
         case Some(store) =>
+          val appendStarted = new AtomicBoolean(false)
+          val appendFinished = new AtomicBoolean(false)
           for
             // Fork append immediately so its IDBTransaction queues onto eventing_events while
-            // the writer barrier is held, then verify it has NOT completed before signalling queued.
+            // the writer barrier is held, then verify the append genuinely started AND has NOT
+            // finished while the barrier is still held before signalling queued.
             fiber <- Fiber.initUnscoped(
-              Abort.run[EventStoreError](
-                store.eventStore.append(
-                  mustStreamId("acct-42"),
-                  ExpectedVersion.Exact(mustStreamVer(2L)),
-                  Chunk(
-                    ProposedEvent(
-                      mustEventId(eventId),
-                      mustEventType("Deposited"),
-                      payload = Payload.Json(
-                        Structure.Value.Record(Chunk("amount" -> Structure.Value.Integer(amount)))
+              Sync.defer(appendStarted.set(true)).flatMap { _ =>
+                Abort
+                  .run[EventStoreError](
+                    store.eventStore.append(
+                      mustStreamId("acct-42"),
+                      ExpectedVersion.Exact(mustStreamVer(2L)),
+                      Chunk(
+                        ProposedEvent(
+                          mustEventId(eventId),
+                          mustEventType("Deposited"),
+                          payload = Payload.Json(
+                            Structure.Value.Record(
+                              Chunk("amount" -> Structure.Value.Integer(amount))
+                            )
+                          )
+                        )
                       )
                     )
                   )
-                )
-              )
+                  .map { res =>
+                    appendFinished.set(true)
+                    res
+                  }
+              }
             )
             // Yield so the forked fiber has called db.transaction("eventing_events", "readwrite")
             _ <- Async.fromFuture {
@@ -494,7 +506,7 @@ object IndexedDbBrowserHarness:
               tick.future
             }
             _ <- Sync.defer {
-              val _ = queuedPromise.trySuccess(!resultPromise.isCompleted)
+              val _ = queuedPromise.trySuccess(appendStarted.get() && !appendFinished.get())
             }
             res <- fiber.getResult
             _ <- store.close
@@ -556,7 +568,22 @@ object IndexedDbBrowserHarness:
       moonbitInterop <- verifyMoonBitV050Interop(s"$dbName-moonbit-interop")
     yield
       val (evs, cp, snap, bal, sum) = reloaded
+      val expectedEv0Data = Payload.Json(
+        Structure.Value.Record(
+          Chunk(
+            "amount" -> Structure.Value.Integer(500L),
+            "whole" -> Structure.Value.Integer(1L)
+          )
+        )
+      )
+      val ev0MetaMatch = evs.nonEmpty &&
+        evs(0).metadata.correlationId.exists(_.value == "corr-e2e") &&
+        evs(0).metadata.custom == Map("tab" -> "A")
+      val ev0CanonicalJsonMatch = evs.nonEmpty && evs(0).data == expectedEv0Data
       val binMatch = evs.length >= 2 && evs(1).data == expectedBinPayload
+      val ev2RaceMatch = evs.length == 3 &&
+        (evs(2).eventId.value == "race-A" || evs(2).eventId.value == "race-B") &&
+        evs(2).streamVersion.toLong == 3L
       val snapMatch = snap.exists(_.payload == expectedBinPayload)
       val balNum = bal match
         case Maybe.Present(IdbProjectionValue.Json(Structure.Value.Integer(n))) => n.toDouble
@@ -569,14 +596,18 @@ object IndexedDbBrowserHarness:
         case _ => -1.0
       js.Dynamic.literal(
         reloadEventCount = evs.length,
+        reloadEv0MetaMatch = ev0MetaMatch,
+        reloadEv0CanonicalJsonMatch = ev0CanonicalJsonMatch,
         reloadBinaryMatch = binMatch,
+        reloadEv2RaceMatch = ev2RaceMatch,
         reloadCheckpoint = cp.fold(-1L)(_.toLong).toDouble,
         reloadSnapshotMatch = snapMatch,
         reloadBalance = balNum,
         reloadSummaryDoubled = sumDoubled,
         scalaWireSchemaValid = wireValid,
         moonbitInteropReadCount = moonbitInterop._1,
-        moonbitInteropAppendedVersion = moonbitInterop._2.toDouble
+        moonbitInteropDecodedValid = moonbitInterop._2,
+        moonbitInteropAppendedVersion = moonbitInterop._3.toDouble
       )
 
     Abort.run[IndexedDbOpenError | EventStoreError](effect).flatMap {
@@ -605,7 +636,8 @@ object IndexedDbBrowserHarness:
         metaReq.onsuccess = (_: js.Any) =>
           val m = metaReq.selectDynamic("result")
           metaOk.set(
-            !js.isUndefined(m) && m != null &&
+            !js.isUndefined(m) &&
+              js.Dynamic.global.Boolean(m) == (true: js.Any) &&
               m.selectDynamic("schema_format_version").asInstanceOf[Double] == 1.0
           )
         allReq.onsuccess = (_: js.Any) =>
@@ -640,7 +672,7 @@ object IndexedDbBrowserHarness:
 
   private def verifyMoonBitV050Interop(
       dbName: String
-  ): (Int, Long) < (Async & Abort[IndexedDbOpenError | EventStoreError]) =
+  ): (Int, Boolean, Long) < (Async & Abort[IndexedDbOpenError | EventStoreError]) =
     val seedEff: Unit < Async = Async.fromFuture {
       val p = ScalaPromise[Unit]()
       val req = js.Dynamic.global.indexedDB.open(dbName, 1.0)
@@ -713,7 +745,15 @@ object IndexedDbBrowserHarness:
               )
             )
           )
-        yield (initial.length, appended.nextExpectedVersion.fold(0L)(_.toLong))
+        yield
+          val decodedValid = initial.length == 1 &&
+            initial(0).eventId.value == "mb-e1" &&
+            initial(0).streamType.exists(_.value == "account") &&
+            initial(0).metadata.custom == Map("origin" -> "moonbit-v0.5.0") &&
+            initial(0).data == Payload.Json(
+              Structure.Value.Record(Chunk("balance" -> Structure.Value.Integer(100L)))
+            )
+          (initial.length, decodedValid, appended.nextExpectedVersion.fold(0L)(_.toLong))
       }
     yield pair
 

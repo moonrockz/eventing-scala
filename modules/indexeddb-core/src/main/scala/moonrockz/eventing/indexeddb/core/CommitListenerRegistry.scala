@@ -28,49 +28,74 @@ end IdbSubscription
   * committed append.
   */
 private[indexeddb] final class CommitListenerRegistry private (
-    private val stateRef: AtomicRef[CommitListenerRegistry.State]
+    private val stateRef: AtomicRef[CommitListenerRegistry.State],
+    private val externalClosedCheck: Boolean < Sync
 ):
-  /** Registers `listener` and returns an idempotent `IdbSubscription`. */
-  def subscribe(listener: CommitNotification => Unit < Sync): IdbSubscription < Sync =
-    stateRef
-      .updateAndGet { st =>
-        val nextId = st.nextId
-        CommitListenerRegistry.State(
-          nextId = nextId + 1L,
-          entries = st.entries.append(CommitListenerRegistry.Entry(nextId, listener))
-        )
-      }
-      .map { after =>
-        val assignedId = after.nextId - 1L
-        new IdbSubscription(() => remove(assignedId))
-      }
-
-  /** Delivers `notification` in registration order to all currently active listeners, checking
-    * active membership before each call and isolating nonfatal failures per listener.
+  /** Registers `listener` and returns an idempotent `IdbSubscription`, or a no-op subscription if
+    * this registry or its backing store is already closed.
     */
-  def dispatch(notification: CommitNotification): Unit < Sync =
-    stateRef.get.flatMap { snap =>
-      val ids = snap.entries.map(_.id)
-      def loop(idx: Int): Unit < Sync =
-        if idx >= ids.length then ()
-        else
-          val targetId = ids(idx)
-          stateRef.get.flatMap { current =>
-            findEntry(current.entries, targetId) match
-              case None =>
-                loop(idx + 1)
-              case Some(entry) =>
-                Abort
-                  .run(entry.listener(notification))
-                  .unit
-                  .andThen(loop(idx + 1))
+  def subscribe(listener: CommitNotification => Unit < Sync): IdbSubscription < Sync =
+    externalClosedCheck.flatMap { extClosed =>
+      if extClosed then close.andThen(Sync.defer(new IdbSubscription(() => Sync.defer(()))))
+      else
+        stateRef
+          .updateAndGet { st =>
+            if st.closed then st
+            else
+              val nextId = st.nextId
+              CommitListenerRegistry.State(
+                nextId = nextId + 1L,
+                entries = st.entries.append(CommitListenerRegistry.Entry(nextId, listener)),
+                closed = false
+              )
           }
-      loop(0)
+          .map { after =>
+            if after.closed then new IdbSubscription(() => Sync.defer(()))
+            else
+              val assignedId = after.nextId - 1L
+              new IdbSubscription(() => remove(assignedId))
+          }
     }
 
-  /** Removes all active listeners from this registry. */
-  def clear: Unit < Sync =
-    stateRef.updateAndGet(st => st.copy(entries = Chunk.empty)).unit
+  /** Delivers `notification` in registration order to all currently active listeners, rechecking
+    * open state and active membership before each call and isolating nonfatal failures per
+    * listener.
+    */
+  def dispatch(notification: CommitNotification): Unit < Sync =
+    externalClosedCheck.flatMap { extClosed =>
+      if extClosed then close
+      else
+        stateRef.get.flatMap { snap =>
+          if snap.closed then ()
+          else
+            val ids = snap.entries.map(_.id)
+            def loop(idx: Int): Unit < Sync =
+              if idx >= ids.length then ()
+              else
+                externalClosedCheck.flatMap { nowExtClosed =>
+                  if nowExtClosed then close
+                  else
+                    val targetId = ids(idx)
+                    stateRef.get.flatMap { current =>
+                      if current.closed then ()
+                      else
+                        findEntry(current.entries, targetId) match
+                          case None =>
+                            loop(idx + 1)
+                          case Some(entry) =>
+                            Abort
+                              .run(entry.listener(notification))
+                              .unit
+                              .andThen(loop(idx + 1))
+                    }
+                }
+            loop(0)
+        }
+    }
+
+  /** Marks this registry closed and releases all registered listener closures idempotently. */
+  def close: Unit < Sync =
+    stateRef.updateAndGet(st => st.copy(entries = Chunk.empty, closed = true)).unit
 
   private def remove(id: Long): Unit < Sync =
     stateRef
@@ -90,9 +115,11 @@ end CommitListenerRegistry
 
 private[indexeddb] object CommitListenerRegistry:
   final case class Entry(id: Long, listener: CommitNotification => Unit < Sync)
-  final case class State(nextId: Long, entries: Chunk[Entry])
+  final case class State(nextId: Long, entries: Chunk[Entry], closed: Boolean)
 
-  /** Initializes an empty `CommitListenerRegistry`. */
-  def init: CommitListenerRegistry < Sync =
-    AtomicRef.init(State(1L, Chunk.empty)).map(new CommitListenerRegistry(_))
+  /** Initializes an empty open `CommitListenerRegistry` with an optional external close probe. */
+  def init(externalClosedCheck: Boolean < Sync = Sync.defer(false)): CommitListenerRegistry < Sync =
+    AtomicRef
+      .init(State(1L, Chunk.empty, closed = false))
+      .map(new CommitListenerRegistry(_, externalClosedCheck))
 end CommitListenerRegistry

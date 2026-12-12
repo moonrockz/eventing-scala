@@ -1,7 +1,6 @@
 package moonrockz.eventing.indexeddb.core
 
 import kyo.Abort
-import kyo.AtomicInt
 import kyo.AtomicRef
 import kyo.Chunk
 import kyo.Maybe
@@ -211,6 +210,8 @@ class InlineProjectionsAndListenersTest extends Test:
       for
         backend <- InMemoryIdbBackend.init(cfg)
         base <- IndexedDbEngine.init(cfg, backend)
+        rollbackNotifs <- AtomicRef.init(Chunk.empty[CommitNotification])
+        _ <- base.onCommit(n => rollbackNotifs.updateAndGet(_.append(n)).unit)
         rRead <- Abort.run[EventStoreError](
           base
             .withInlineProjection(writeFirst)
@@ -242,6 +243,7 @@ class InlineProjectionsAndListenersTest extends Test:
         eventsAfter <- base.eventStore.readAll()
         projAfter <- base.readProjection(balStore, "k")
         undeclaredReadApi <- Abort.run[EventStoreError](base.readProjection(undeclaredStore, "k"))
+        notifsAfterRollback <- rollbackNotifs.get
       yield
         assert(rRead match
           case Result.Failure(EventStoreError.StorageError(_)) => true
@@ -255,6 +257,7 @@ class InlineProjectionsAndListenersTest extends Test:
         assert(rDomain == Result.fail(domainErr))
         assert(eventsAfter.isEmpty)
         assert(projAfter.isEmpty)
+        assert(notifsAfterRollback.isEmpty)
         assert(undeclaredReadApi match
           case Result.Failure(EventStoreError.StorageError(_)) => true
           case _                                               => false)
@@ -271,8 +274,6 @@ class InlineProjectionsAndListenersTest extends Test:
         .fold(e => throw new AssertionError(e.toString), identity)
 
       for
-        keysCalls <- AtomicInt.init(0)
-        projCalls <- AtomicInt.init(0)
         // Pure counters invoked from test-only counting projection (note: keysToRead/project are
         // pure in library code; test uses java AtomicInteger to assert exact invocation counts).
         keysCount = new java.util.concurrent.atomic.AtomicInteger(0)
@@ -345,10 +346,6 @@ class InlineProjectionsAndListenersTest extends Test:
           ExpectedVersion.Exact(mustStreamVer(2L)),
           Chunk(ev("o-3", 50L))
         )
-        _ <- keysCalls.set(keysCount.get())
-        _ <- projCalls.set(projCount.get())
-        kCalls <- keysCalls.get
-        pCalls <- projCalls.get
         eventsLog <- logRef.get
         finalBal <- eng.readProjection(balStore, "acct")
       yield
@@ -357,10 +354,39 @@ class InlineProjectionsAndListenersTest extends Test:
           case Result.Failure(EventStoreError.ConcurrencyConflict(_, _, _)) => true
           case _                                                            => false)
         assert(rEmpty.recordedEvents.isEmpty)
-        assert(kCalls == 2) // 1 for initial batch + 1 for o-3; 0 for retry/conflict/empty
-        assert(pCalls == 2)
+        assert(keysCount.get() == 2) // 1 for initial batch + 1 for o-3; 0 for retry/conflict/empty
+        assert(projCount.get() == 2)
         assert(eventsLog == Chunk("A", "C:2"))
         assert(finalBal == Maybe.Present(IdbProjectionValue.Json(Structure.Value.Integer(550L))))
+    }
+
+    "clears listeners on close, stops remaining dispatch if a listener closes the engine, and ignores post-close subscribe" in {
+      val cfg = IndexedDbConfig
+        .parse(database = mustDbName("inl-close"), clock = fixedClock)
+        .fold(e => throw new AssertionError(e.toString), identity)
+
+      for
+        backend <- InMemoryIdbBackend.init(cfg)
+        eng <- IndexedDbEngine.init(cfg, backend)
+        logRef <- AtomicRef.init(Chunk.empty[String])
+        _ <- eng.onCommit { _ =>
+          logRef.updateAndGet(_.append("A")).andThen(eng.close)
+        }
+        _ <- eng.onCommit { _ =>
+          logRef.updateAndGet(_.append("B")).unit
+        }
+        _ <- eng.eventStore.append(
+          mustStreamId("s-close"),
+          ExpectedVersion.NoStream,
+          Chunk(ev("c-1", 10L))
+        )
+        postSub <- eng.onCommit(_ => logRef.updateAndGet(_.append("after")).unit)
+        _ <- postSub.unsubscribe
+        closed <- eng.isClosed
+        log <- logRef.get
+      yield
+        assert(closed)
+        assert(log == Chunk("A"))
     }
   }
 end InlineProjectionsAndListenersTest

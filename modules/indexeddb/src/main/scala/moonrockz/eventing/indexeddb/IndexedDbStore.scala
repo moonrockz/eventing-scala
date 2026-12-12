@@ -1,5 +1,7 @@
 package moonrockz.eventing.indexeddb
 
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kyo.Abort
 import kyo.Async
 import kyo.Maybe
@@ -84,23 +86,24 @@ object IndexedDbStore:
       env: IdbEnvironment = IdbEnvironment.global
   ): IndexedDbStore < (Async & Abort[IndexedDbOpenError]) =
     for
-      registry <- CommitListenerRegistry.init
-      notifier <- BroadcastNotifier.init(config, registry)
-      backend <- Abort
-        .run[IndexedDbOpenError](
-          BrowserIdbBackend.open(
-            config,
-            env,
-            onExternalClose = _ => notifier.closeImmediate()
-          )
-        )
-        .flatMap {
-          case kyo.Result.Success(b)   => b
-          case kyo.Result.Failure(err) =>
-            notifier.close.andThen(Abort.fail(err))
-          case kyo.Result.Panic(err) =>
-            notifier.close.andThen(Abort.panic(err))
-        }
+      notifierRef <- Sync.defer(new AtomicReference[Option[BroadcastNotifier]](None))
+      externalClosedRef <- Sync.defer(new AtomicBoolean(false))
+      backend <- BrowserIdbBackend.open(
+        config,
+        env,
+        onExternalClose = _ =>
+          externalClosedRef.set(true)
+          notifierRef.get().foreach(_.closeImmediate())
+      )
+      registry <- CommitListenerRegistry.init(
+        backend.isClosed.map(closed => closed || externalClosedRef.get())
+      )
+      notifier <- BroadcastNotifier.init(config, env, registry)
+      _ <- Sync.defer(notifierRef.set(Some(notifier)))
+      alreadyClosed <- backend.isClosed.map(closed => closed || externalClosedRef.get())
+      _ <-
+        if alreadyClosed then notifier.close.andThen(registry.close)
+        else Sync.defer(())
       engine = IndexedDbEngine.createWithRegistry(
         config = config,
         backend = backend,

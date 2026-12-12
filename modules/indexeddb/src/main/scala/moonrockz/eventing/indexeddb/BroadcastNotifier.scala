@@ -64,6 +64,7 @@ private[indexeddb] object BroadcastNotifier:
   /** Initializes a `BroadcastNotifier` sharing `listeners` with `IndexedDbEngine`. */
   def init(
       config: IndexedDbConfig,
+      env: IdbEnvironment,
       listeners: CommitListenerRegistry
   ): BroadcastNotifier < Sync =
     Sync.defer {
@@ -73,7 +74,7 @@ private[indexeddb] object BroadcastNotifier:
       config.broadcastChannel match
         case Maybe.Absent        => ()
         case Maybe.Present(name) =>
-          val ctor = js.Dynamic.global.selectDynamic("BroadcastChannel")
+          val ctor = env.broadcastChannelCtor
           if !BrowserIdbBackend.isNullOrUndefined(ctor) && js.typeOf(ctor) == "function" then
             try
               val ch = js.Dynamic.newInstance(ctor)(name.asString)

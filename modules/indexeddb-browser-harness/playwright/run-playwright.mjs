@@ -26,13 +26,14 @@ async function main() {
   const requestFailures = [];
 
   const logPhase = (msg) => process.stderr.write(`[playwright] ${msg}\n`);
-  const withTimeout = (label, promise, ms = 15000) =>
-    Promise.race([
-      promise,
-      new Promise((_, reject) =>
-        setTimeout(() => reject(new Error(`Timed out after ${ms}ms in ${label}`)), ms)
-      ),
-    ]);
+  const withTimeout = (label, promise, ms = 15000) => {
+    let timer;
+    const timeoutPromise = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`Timed out after ${ms}ms in ${label}`)), ms);
+      timer.unref?.();
+    });
+    return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer));
+  };
 
   const browser = await chromium.launch({ headless: true });
   try {

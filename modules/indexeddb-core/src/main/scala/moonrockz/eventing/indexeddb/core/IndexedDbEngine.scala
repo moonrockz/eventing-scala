@@ -44,8 +44,11 @@ final class IndexedDbEngine[B <: IdbBackend] private (
   /** Returns the first close reason recorded for the underlying backend, or `Maybe.empty`. */
   def closeReason: Maybe[IndexedDbCloseReason] < Sync = backend.closeReason
 
-  /** Closes the underlying backend idempotently with `IndexedDbCloseReason.Explicit`. */
-  def close: Unit < Sync = backend.close
+  /** Closes the listener registry and underlying backend idempotently with
+    * `IndexedDbCloseReason.Explicit`.
+    */
+  def close: Unit < Sync =
+    listeners.close.andThen(backend.close)
 
   /** Returns a new immutable `IndexedDbEngine` with `projection` appended to the inline projection
     * pipeline, sharing `backend`, `config`, and the post-commit listener registry without mutating
@@ -973,7 +976,7 @@ object IndexedDbEngine:
     * listener registry.
     */
   def init[B <: IdbBackend](config: IndexedDbConfig, backend: B): IndexedDbEngine[B] < Sync =
-    CommitListenerRegistry.init.map { registry =>
+    CommitListenerRegistry.init(backend.isClosed).map { registry =>
       new IndexedDbEngine(
         config = config,
         backend = backend,
