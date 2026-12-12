@@ -378,3 +378,39 @@ lazy val postgres = crossProject(JVMPlatform, JSPlatform, NativePlatform)
       _.++(nativeOpenSslLinkingOptions())
     ))
   )
+
+// Real-PostgreSQL conformance, integration, and Gherkin acceptance suites (JVM, Scala.js, Native).
+// Intentionally unaggregated from `root` so default `mise run check` / `mise run test` stay
+// Docker-free; `mise run build`, `mise run lint`, and `mise run format` explicitly cover all three
+// targets, and `mise run test:docker` executes them against ephemeral `postgres:16-alpine`.
+lazy val postgresIt = crossProject(JVMPlatform, JSPlatform, NativePlatform)
+  .crossType(CrossType.Full)
+  .in(file("modules/postgres-it"))
+  .dependsOn(postgres, testkit % Test, conformance % Test)
+  .settings(
+    name := "eventing-postgres-it",
+    publish / skip := true,
+    scalacOptions ++= commonScalacOptions,
+    kyoDependencyCheckSettings,
+    Test / parallelExecution := false
+  )
+  .jvmSettings(
+    kyoTestJvmSettings,
+    Test / fork := true
+  )
+  .jsSettings(
+    kyoTestJsSettings,
+    Test / jsEnv := Def.uncached {
+      new NodeJSEnv(
+        NodeJSEnv
+          .Config()
+          .withEnv((Test / envVars).value)
+      )
+    }
+  )
+  .nativeSettings(
+    kyoTestNativeSettings,
+    nativeConfig ~= (_.withLinkingOptions(
+      _.++(nativeOpenSslLinkingOptions())
+    ))
+  )
