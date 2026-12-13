@@ -19,8 +19,21 @@ env:
   MISE_EXPERIMENTAL: 'true'
 
 jobs:
+  # Fills the dependency cache before the other jobs start, when the build files changed.
+  dependencies:
+    name: Fetch dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          save-cache: 'true'
+
   lint:
     name: Lint and validate
+    needs: dependencies
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -33,6 +46,7 @@ jobs:
 
   test:
     name: Test (${{ matrix.target }})
+    needs: dependencies
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -49,6 +63,7 @@ jobs:
 
   test-docker:
     name: Test Docker (${{ matrix.target }})
+    needs: dependencies
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -71,6 +86,7 @@ jobs:
 
   test-indexeddb-browser:
     name: Test IndexedDB (Chromium)
+    needs: dependencies
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -91,6 +107,7 @@ jobs:
 
   docs:
     name: Build and check docs
+    needs: dependencies
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -102,6 +119,7 @@ jobs:
 
   staging:
     name: Verify Maven staging
+    needs: dependencies
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -124,7 +142,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: always()
-    needs: [lint, test, test-docker, test-indexeddb-browser, docs, staging]
+    needs: [dependencies, lint, test, test-docker, test-indexeddb-browser, docs, staging]
     steps:
       - name: Require every job to succeed
         env:
