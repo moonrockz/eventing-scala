@@ -11,7 +11,7 @@ title: Getting Started
 Add `eventing-core` and only the storage adapters or test kits that your module needs:
 
 ```scala sc:nocompile
-val eventingVersion = "0.5.0"
+val eventingVersion = "0.6.0"
 
 libraryDependencies ++= Seq(
   "io.github.moonrockz" %% "eventing-core"    % eventingVersion,
