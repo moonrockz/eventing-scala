@@ -82,6 +82,14 @@ object DocsSitePlugin extends AutoPlugin:
     """(?i)\b(?:id|name)\s*=\s*(?:"([^"]*)"|'([^']*)')""".r
   private val externalSchemePattern =
     """(?i)^(?:https?|mailto|tel|javascript|data|blob|about):.*""".r
+  private val preCodeLangPattern =
+    """(?is)<pre\b[^>]*>\s*<code\b[^>]*class\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>(.*?)</code>\s*</pre>""".r
+  private val languageClassPattern = """\blanguage-([A-Za-z0-9_+-]+)\b""".r
+  private val hljsRegisterLangPattern = """registerLanguage\(\s*["']([^"']+)["']""".r
+  private val hljsRegisterAliasesPattern = """registerAliases\(\s*\[([^\]]*)\]""".r
+  private val quotedStringPattern = """["']([^"']+)["']""".r
+  private val htmlTagPattern = """(?s)<[^>]+>""".r
+  private val shellPromptLinePattern = """(?m)^\s*[$%>]\s+\S""".r
 
   private def deleteRecursively(path: Path): Unit =
     if Files.exists(path) then
@@ -173,7 +181,6 @@ object DocsSitePlugin extends AutoPlugin:
       "moonrockz/eventing-scala · Apache-2.0",
       "-doc-canonical-base-url",
       "https://moonrockz.github.io/eventing-scala/",
-      "-source-links:github://moonrockz/eventing-scala/main",
       "-social-links:github::https://github.com/moonrockz/eventing-scala",
       "-snippet-compiler:compile"
     ) ++ tastyDirs.map(_.getAbsolutePath)
@@ -195,6 +202,8 @@ object DocsSitePlugin extends AutoPlugin:
         "-cp",
         toolCp,
         "dotty.tools.scaladoc.Main",
+        // Passed outside @argfile because CommandLineParser treats `#` as a comment inside argfiles.
+        "-source-links:modules=github://moonrockz/eventing-scala/main#modules,docs=github://moonrockz/eventing-scala/main#docs",
         s"@${argFile.toAbsolutePath.toString}"
       )
 
@@ -228,7 +237,179 @@ object DocsSitePlugin extends AutoPlugin:
         )
     finally Files.deleteIfExists(argFile)
 
+    patchGeneratedUxScript(outputDir.toPath, log)
+
     outputDir
+
+  /** Patches upstream Scala 3.9.0 Scaladoc regressions in `scripts/ux.js`:
+    *   - Replaces the leftover jQuery `$.get(href, ...)` SPA navigation call (jQuery is no longer
+    *     loaded in Scala 3.9.0 Scaladoc HTML, which breaks every internal link click with
+    *     `ReferenceError: $ is not defined`) with native `fetch(href)` and full-navigation
+    *     fallback.
+    *   - Syncs `window.pathToRoot` in `loadPageState` so search bar links resolve after SPA moves.
+    *   - Fixes the `!e.target.tagName === "A"` precedence bug in `.documentableElement-expander`.
+    *   - Guards null `.icon-button` when `location.hash` targets a guide `<section id="...">`,
+    *     which otherwise threw before `hljs.highlightBlock(el)` ran.
+    *   - Registers `sbt` as a `scala` Highlight.js alias and skips re-highlighting already-styled
+    *     blocks on `popstate`.
+    */
+  private def patchGeneratedUxScript(outputDir: Path, log: Logger): Unit =
+    val uxPath = outputDir.resolve("scripts/ux.js")
+    if !Files.isRegularFile(uxPath) then
+      sys.error(s"Expected generated Scaladoc script not found: ${uxPath.toAbsolutePath}")
+
+    val original = Files.readString(uxPath, StandardCharsets.UTF_8)
+    val usesCrlf = original.contains("\r\n")
+    val normalized = if usesCrlf then original.replace("\r\n", "\n") else original
+
+    val oldLoadPageState =
+      """function loadPageState(doc, saved) {
+        |  doc.title = saved.title;
+        |  doc.querySelector("#main").innerHTML = saved.mainDiv;
+        |  if (!dynamicSideMenu)
+        |    doc.querySelector("#leftColumn").innerHTML = saved.leftColumn;
+        |  for (const attr of attrsToCopy) {
+        |    doc.documentElement.setAttribute(attr, saved.attrs[attr]);
+        |  }
+        |}""".stripMargin
+
+    val newLoadPageState =
+      """function loadPageState(doc, saved) {
+        |  doc.title = saved.title;
+        |  doc.querySelector("#main").innerHTML = saved.mainDiv;
+        |  if (!dynamicSideMenu)
+        |    doc.querySelector("#leftColumn").innerHTML = saved.leftColumn;
+        |  for (const attr of attrsToCopy) {
+        |    doc.documentElement.setAttribute(attr, saved.attrs[attr]);
+        |  }
+        |  if (typeof saved.attrs["data-pathToRoot"] === "string") {
+        |    window.pathToRoot = saved.attrs["data-pathToRoot"];
+        |  }
+        |}""".stripMargin
+
+    val oldExpanderCheck =
+      """if (!e.target.tagName === "A" && e.fromSnippet !== true) {"""
+    val newExpanderCheck =
+      """if (e.target.tagName !== "A" && e.fromSnippet !== true) {"""
+
+    val oldSpaNavigation =
+      """      $.get(href, function (data) {
+        |        const oldLoc = getRawLoc();
+        |        if (window.history.state === null) {
+        |          window.history.replaceState(savePageState(document), "");
+        |        }
+        |        const parser = new DOMParser();
+        |        const parsedDocument = parser.parseFromString(data, "text/html");
+        |        const state = savePageState(parsedDocument);
+        |        window.history.pushState(state, "", href);
+        |        loadPageState(document, state);
+        |        const newLoc = getRawLoc();
+        |        if (dynamicSideMenu) {
+        |          updateMenu(oldLoc, newLoc);
+        |        }
+        |
+        |        window.dispatchEvent(new Event(DYNAMIC_PAGE_LOAD));
+        |        document
+        |          .querySelector("#main")
+        |          .scrollTo({ top: 0, left: 0, behavior: "instant" });
+        |      });""".stripMargin
+
+    val newSpaNavigation =
+      """      fetch(href)
+        |        .then((response) => {
+        |          if (!response.ok) {
+        |            throw new Error(`HTTP ${response.status}`);
+        |          }
+        |          return response.text();
+        |        })
+        |        .then((data) => {
+        |          const oldLoc = getRawLoc();
+        |          if (window.history.state === null) {
+        |            window.history.replaceState(savePageState(document), "");
+        |          }
+        |          const parser = new DOMParser();
+        |          const parsedDocument = parser.parseFromString(data, "text/html");
+        |          const state = savePageState(parsedDocument);
+        |          window.history.pushState(state, "", href);
+        |          loadPageState(document, state);
+        |          const newLoc = getRawLoc();
+        |          if (dynamicSideMenu) {
+        |            updateMenu(oldLoc, newLoc);
+        |          }
+        |
+        |          window.dispatchEvent(new Event(DYNAMIC_PAGE_LOAD));
+        |          if (url.hash) {
+        |            let hashId = url.hash.slice(1);
+        |            try {
+        |              hashId = decodeURIComponent(hashId);
+        |            } catch (_err) {}
+        |            const targetEl = document.getElementById(hashId);
+        |            if (targetEl) {
+        |              targetEl.scrollIntoView();
+        |            }
+        |          } else {
+        |            document
+        |              .querySelector("#main")
+        |              .scrollTo({ top: 0, left: 0, behavior: "instant" });
+        |          }
+        |        })
+        |        .catch(() => {
+        |          window.location.assign(href);
+        |        });""".stripMargin
+
+    val oldHashButtonToggle =
+      """        const btn = selected.querySelector(".icon-button");
+        |        btn.classList.toggle("expand");
+        |        btn.classList.toggle("expanded");""".stripMargin
+
+    val newHashButtonToggle =
+      """        const btn = selected.querySelector(".icon-button");
+        |        if (btn) {
+        |          btn.classList.toggle("expand");
+        |          btn.classList.toggle("expanded");
+        |        }""".stripMargin
+
+    val oldHljsHighlight =
+      """  document.querySelectorAll("pre code").forEach((el) => {
+        |    hljs.highlightBlock(el);
+        |  });""".stripMargin
+
+    val newHljsHighlight =
+      """  document.querySelectorAll("pre code").forEach((el) => {
+        |    if (!el.classList.contains("hljs")) {
+        |      hljs.highlightBlock(el);
+        |    }
+        |  });""".stripMargin
+
+    val oldHljsAliases =
+      """hljs.registerAliases(["dotty", "scala3"], "scala");"""
+    val newHljsAliases =
+      """hljs.registerAliases(["dotty", "scala3", "sbt"], "scala");"""
+
+    val patches: Seq[(String, String, String)] = Seq(
+      ("loadPageState pathToRoot sync", oldLoadPageState, newLoadPageState),
+      ("API expander tagName check", oldExpanderCheck, newExpanderCheck),
+      ("SPA navigation $.get -> fetch", oldSpaNavigation, newSpaNavigation),
+      ("hash anchor null-safe .icon-button", oldHashButtonToggle, newHashButtonToggle),
+      ("idempotent hljs.highlightBlock", oldHljsHighlight, newHljsHighlight),
+      ("hljs sbt alias registration", oldHljsAliases, newHljsAliases)
+    )
+
+    val (patched, applied) = patches.foldLeft((normalized, Vector.empty[String])) {
+      case ((content, names), (label, target, replacement)) =>
+        if content.contains(target) then (content.replace(target, replacement), names :+ label)
+        else (content, names)
+    }
+
+    if patched.contains("$.get(") then
+      sys.error(
+        s"Failed to patch jQuery `$$.get(` in ${uxPath.toAbsolutePath}; upstream Scaladoc ux.js format changed."
+      )
+
+    if applied.nonEmpty then
+      val finalContent = if usesCrlf then patched.replace("\n", "\r\n") else patched
+      Files.writeString(uxPath, finalContent, StandardCharsets.UTF_8)
+      log.info(s"[docs] Patched scripts/ux.js (${applied.mkString(", ")})")
 
   private def decodeUrlSegment(raw: String): String =
     try URLDecoder.decode(raw.replace("+", "%2B"), StandardCharsets.UTF_8)
@@ -413,20 +594,91 @@ object DocsSitePlugin extends AutoPlugin:
 
           checkFileLinks(sourceFile, relSource, links, idx + 1, nextAcc)
 
+      val (scriptErrors, registeredHljsLangs) = verifyRuntimeScripts(rootPath)
+
       val linkErrors = htmlFiles.flatMap { file =>
         val normalized = file.toAbsolutePath.normalize()
         val relSource = rootPath.relativize(normalized).toString
         val content = htmlContents.getOrElse(normalized, "")
         val links = extractLinks(content)
-        checkFileLinks(normalized, relSource, links, 0, Vector.empty)
+        val fileLinkErrors = checkFileLinks(normalized, relSource, links, 0, Vector.empty)
+        val fileHighlightErrors =
+          if registeredHljsLangs.nonEmpty then
+            verifyCodeBlockHighlighting(relSource, content, registeredHljsLangs)
+          else Vector.empty
+        fileLinkErrors ++ fileHighlightErrors
       }
 
-      val allErrors = requiredErrors ++ htmlPresenceErrors ++ linkErrors
+      val allErrors = requiredErrors ++ htmlPresenceErrors ++ scriptErrors ++ linkErrors
       if allErrors.nonEmpty then Left(allErrors)
       else
         Right(
-          s"PASS: docs site verified (${htmlFiles.size} HTML files, ${requiredEntryFiles.size} entry/guide pages, ${requiredApiFiles.size} module API targets, 0 broken internal links)"
+          s"PASS: docs site verified (${htmlFiles.size} HTML files, ${requiredEntryFiles.size} entry/guide pages, ${requiredApiFiles.size} module API targets, 0 broken internal links, 0 script/highlighting regressions)"
         )
+
+  private def verifyRuntimeScripts(rootPath: Path): (Vector[String], Set[String]) =
+    val uxPath = rootPath.resolve("scripts/ux.js")
+    val hljsPath = rootPath.resolve("hljs/highlight.pack.js")
+    val errors = Vector.newBuilder[String]
+    val langs = Set.newBuilder[String]
+
+    if !Files.isRegularFile(uxPath) then errors += "missing required docs script: scripts/ux.js"
+    else
+      val uxContent = Files.readString(uxPath, StandardCharsets.UTF_8)
+      if uxContent.contains("$.get(") then
+        errors += "scripts/ux.js contains unpatched jQuery `$.get(` call (jQuery is not loaded; breaks all internal navigation)"
+      if uxContent.contains("!e.target.tagName ===") then
+        errors += "scripts/ux.js contains `!e.target.tagName ===` precedence bug (breaks API member expansion)"
+      hljsRegisterLangPattern
+        .findAllMatchIn(uxContent)
+        .foreach(m => langs += m.group(1).toLowerCase(Locale.ROOT))
+      hljsRegisterAliasesPattern
+        .findAllMatchIn(uxContent)
+        .foreach { m =>
+          quotedStringPattern
+            .findAllMatchIn(m.group(1))
+            .foreach(q => langs += q.group(1).toLowerCase(Locale.ROOT))
+        }
+
+    if !Files.isRegularFile(hljsPath) then
+      errors += "missing required Highlight.js bundle: hljs/highlight.pack.js"
+    else
+      val hljsContent = Files.readString(hljsPath, StandardCharsets.UTF_8)
+      hljsRegisterLangPattern
+        .findAllMatchIn(hljsContent)
+        .foreach(m => langs += m.group(1).toLowerCase(Locale.ROOT))
+
+    (errors.result(), langs.result())
+
+  private def verifyCodeBlockHighlighting(
+      relSource: String,
+      html: String,
+      registeredLangs: Set[String]
+  ): Vector[String] =
+    val cleaned = stripNonMarkupRegions(html)
+    preCodeLangPattern
+      .findAllMatchIn(cleaned)
+      .flatMap { m =>
+        val classes = Option(m.group(1)).orElse(Option(m.group(2))).getOrElse("")
+        val innerHtml = Option(m.group(3)).getOrElse("")
+        languageClassPattern.findFirstMatchIn(classes) match
+          case None            => Vector.empty
+          case Some(langMatch) =>
+            val lang = langMatch.group(1).toLowerCase(Locale.ROOT)
+            if !registeredLangs.contains(lang) then
+              Vector(
+                s"$relSource: code fence language '$lang' is not registered in Highlight.js (syntax highlighting will fail)"
+              )
+            else if lang == "shell" then
+              val plainText = unescapeHtmlEntities(htmlTagPattern.replaceAllIn(innerHtml, ""))
+              if shellPromptLinePattern.findFirstIn(plainText).isEmpty then
+                Vector(
+                  s"$relSource: code fence language 'shell' has no shell prompt prefix ($$ / % / >); Highlight.js 'shell' is Shell Session and will not highlight bare commands (use 'bash')"
+                )
+              else Vector.empty
+            else Vector.empty
+      }
+      .toVector
 
   /** Verifies `siteDir`, logging the pass summary or logging up to 50 errors and aborting the sbt
     * task/command.

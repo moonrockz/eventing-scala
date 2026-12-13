@@ -18,7 +18,7 @@ The repository keeps a verbatim offline snapshot of `contracts/` at the root:
 
 ## Offline Verification Commands
 
-```shell
+```bash
 mise run validate:contracts   # checks VERSION semver, MANIFEST.sha256 digests/order, and RFC 8259 JSON
 mise run test:jvm             # runs CorePrimitivesContractTest, WireVectorsContractTest, PostgresWireContractTest
 mise run test:js              # runs the same contract suites on Scala.js (Node.js)
