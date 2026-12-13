@@ -251,9 +251,11 @@ final class SqliteDatabase private (
                         .run[SqlException] {
                           client.useIndependentConnection { conn =>
                             ensureSessionHealthy(conn).map {
-                              case Left((err, teardown)) =>
+                              case Result.Failure((err, teardown)) =>
                                 LeaseOutcome[A](Result.fail(err), teardownRequired = teardown)
-                              case Right(_) =>
+                              case Result.Panic(cause) =>
+                                LeaseOutcome[A](Result.panic(cause), teardownRequired = false)
+                              case Result.Success(_) =>
                                 body(conn, cancelRef)
                             }
                           }
@@ -465,13 +467,13 @@ final class SqliteDatabase private (
 
   private def ensureSessionHealthy(
       conn: Connection
-  ): Either[(EventStoreError, Boolean), Unit] < Async =
+  ): Result[(EventStoreError, Boolean), Unit] < Async =
     sessionIdRef.get.map { expectedId =>
-      if conn.id == expectedId then Right(())
+      if conn.id == expectedId then Result.unit
       else
         config.storage match
           case SqliteStorage.Memory =>
-            Left(
+            Result.fail(
               (
                 EventStoreError.StorageError(
                   "in-memory SQLite session was lost and cannot be silently replaced"
@@ -490,11 +492,11 @@ final class SqliteDatabase private (
               }
               .map {
                 case Result.Success(_) =>
-                  sessionIdRef.set(conn.id).map(_ => Right(()))
+                  sessionIdRef.set(conn.id).map(_ => Result.unit)
                 case Result.Failure(err) =>
-                  Left((EventStoreError.StorageError(err.message), false))
+                  Result.fail((EventStoreError.StorageError(err.message), false))
                 case Result.Panic(err) =>
-                  Left(
+                  Result.fail(
                     (
                       EventStoreError.StorageError(Option(err.getMessage).getOrElse(err.toString)),
                       false
@@ -549,7 +551,7 @@ object SqliteDatabase:
         .minConnections(1)
         .acquireTimeout(poolAcquireTimeout)
         .idleTimeout(Duration.Infinity)
-      ready <- Promise.init[Either[SqliteOpenError, OpenedSession], Any]
+      ready <- Promise.init[Result[SqliteOpenError, OpenedSession], Any]
       closeRequested <- Promise.init[Unit, Any]
       gate <- FifoGate.init
       closedFlag <- AtomicBoolean.init(false)
@@ -580,20 +582,24 @@ object SqliteDatabase:
                     _ <- openRes match
                       case Result.Panic(err) =>
                         ready.completeDiscard(
-                          Result.succeed(Left(PlatformSqliteFiles.mapThrowable(err)))
+                          Result.succeed(Result.fail(PlatformSqliteFiles.mapThrowable(err)))
                         )
                       case Result.Failure(sqlErr) =>
                         ready.completeDiscard(
-                          Result.succeed(Left(SqliteOpenError.DriverError(sqlErr.message)))
+                          Result.succeed(Result.fail(SqliteOpenError.DriverError(sqlErr.message)))
                         )
                       case Result.Success(client) =>
                         initializeClient(client, config).map {
-                          case Left(openErr) =>
-                            ready.completeDiscard(Result.succeed(Left(openErr)))
-                          case Right(sessionId) =>
+                          case Result.Failure(openErr) =>
+                            ready.completeDiscard(Result.succeed(Result.fail(openErr)))
+                          case Result.Panic(err) =>
+                            ready.completeDiscard(
+                              Result.succeed(Result.fail(PlatformSqliteFiles.mapThrowable(err)))
+                            )
+                          case Result.Success(sessionId) =>
                             ready
                               .completeDiscard(
-                                Result.succeed(Right(OpenedSession(client, sessionId)))
+                                Result.succeed(Result.succeed(OpenedSession(client, sessionId)))
                               )
                               .andThen(closeRequested.get)
                         }
@@ -606,7 +612,7 @@ object SqliteDatabase:
           }
           res <- ready.get
           database <- res match
-            case Right(session) =>
+            case Result.Success(session) =>
               Async.uninterruptible {
                 for
                   _ <- sessionIdRef.set(session.sessionId)
@@ -621,12 +627,18 @@ object SqliteDatabase:
                   ownerFiber = ownerFiber
                 )
               }
-            case Left(err) =>
+            case Result.Failure(err) =>
               Async
                 .uninterruptible {
                   closeRequested.completeUnitDiscard.andThen(ownerFiber.getResult.unit)
                 }
                 .andThen(Abort.fail(err))
+            case Result.Panic(err) =>
+              Async
+                .uninterruptible {
+                  closeRequested.completeUnitDiscard.andThen(ownerFiber.getResult.unit)
+                }
+                .andThen(Abort.panic(err))
         yield database
       }
     yield db
@@ -638,9 +650,10 @@ object SqliteDatabase:
       case SqliteStorage.Memory        => ()
       case SqliteStorage.File(path, _) =>
         Sync.defer(SqliteHeaderGuard.inspect(path)).map {
-          case Left(err)                                         => Abort.fail(err)
-          case Right(SqliteHeaderGuard.PreflightOutcome.Proceed) => ()
-          case Right(SqliteHeaderGuard.PreflightOutcome.UnsupportedVersion(found)) =>
+          case Result.Failure(err)                                        => Abort.fail(err)
+          case Result.Panic(err)                                          => Abort.panic(err)
+          case Result.Success(SqliteHeaderGuard.PreflightOutcome.Proceed) => ()
+          case Result.Success(SqliteHeaderGuard.PreflightOutcome.UnsupportedVersion(found)) =>
             Abort.fail(
               SqliteOpenError.UnsupportedSchemaVersion(
                 found = found,
@@ -662,7 +675,7 @@ object SqliteDatabase:
   private def initializeClient(
       client: SqlClient,
       config: SqliteConfig
-  ): Either[SqliteOpenError, Long] < Async =
+  ): Result[SqliteOpenError, Long] < Async =
     Abort
       .run[SqlException] {
         client.useIndependentConnection { conn =>
@@ -671,14 +684,14 @@ object SqliteDatabase:
       }
       .map {
         case Result.Success(res) => res
-        case Result.Failure(err) => Left(SqliteOpenError.DriverError(err.message))
-        case Result.Panic(err)   => Left(PlatformSqliteFiles.mapThrowable(err))
+        case Result.Failure(err) => Result.fail(SqliteOpenError.DriverError(err.message))
+        case Result.Panic(err)   => Result.fail(PlatformSqliteFiles.mapThrowable(err))
       }
 
   private def initializeConnection(
       conn: Connection,
       config: SqliteConfig
-  ): Either[SqliteOpenError, Long] < Async =
+  ): Result[SqliteOpenError, Long] < Async =
     Abort
       .run[SqliteOpenError] {
         for
@@ -691,9 +704,9 @@ object SqliteDatabase:
         yield conn.id
       }
       .map {
-        case Result.Success(id)  => Right(id)
-        case Result.Failure(err) => Left(err)
-        case Result.Panic(err)   => Left(PlatformSqliteFiles.mapThrowable(err))
+        case Result.Success(id)  => Result.succeed(id)
+        case Result.Failure(err) => Result.fail(err)
+        case Result.Panic(err)   => Result.fail(PlatformSqliteFiles.mapThrowable(err))
       }
 
   private def configureJournalMode(

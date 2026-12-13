@@ -38,15 +38,13 @@ class JsonlDiskConformanceTest extends EventStoreConformanceSuite:
         ts <- Abort.get(
           Timestamp
             .parse(1_700_000_000_000L)
-            .left
-            .map(err => EventStoreError.StorageError(err.toString))
+            .mapFailure(err => EventStoreError.StorageError(err.toString))
         )
         clock <- FakeClock.init(ts)
         rootDir <- Abort.get(
           JsonlRootDir
             .parse(OsFileSystem.pathString(tempHandle.path))
-            .left
-            .map(err => EventStoreError.StorageError(err.toString))
+            .mapFailure(err => EventStoreError.StorageError(err.toString))
         )
         config = JsonlConfig
           .directory(rootDir, clock.clock, layout)

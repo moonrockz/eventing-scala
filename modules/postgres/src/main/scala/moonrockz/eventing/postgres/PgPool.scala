@@ -318,7 +318,7 @@ object PgPool:
   ): PgPool < (Async & Abort[EventStoreError]) =
     val (url, sqlConfig) = buildDriverSettings(connection, pool)
     for
-      ready <- Promise.init[Either[EventStoreError, PostgresClient], Any]
+      ready <- Promise.init[Result[EventStoreError, PostgresClient], Any]
       closeRequested <- Promise.init[Unit, Any]
       closedFlag <- AtomicBoolean.init(false)
       openedFlag <- AtomicBoolean.init(false)
@@ -337,7 +337,7 @@ object PgPool:
                         case Result.Panic(err) =>
                           ready.completeDiscard(
                             Result.succeed(
-                              Left(
+                              Result.fail(
                                 EventStoreError.StorageError(
                                   s"PostgreSQL pool initialization failed: ${Option(err.getMessage).getOrElse(err.getClass.getName)}"
                                 )
@@ -345,18 +345,22 @@ object PgPool:
                             )
                           )
                         case Result.Failure(sqlErr) =>
-                          ready.completeDiscard(Result.succeed(Left(mapSqlException(sqlErr))))
+                          ready.completeDiscard(
+                            Result.succeed(Result.fail(mapSqlException(sqlErr)))
+                          )
                         case Result.Success(client) =>
                           client match
                             case pgClient: PostgresClient =>
                               openedFlag
                                 .set(true)
-                                .andThen(ready.completeDiscard(Result.succeed(Right(pgClient))))
+                                .andThen(
+                                  ready.completeDiscard(Result.succeed(Result.succeed(pgClient)))
+                                )
                                 .andThen(closeRequested.get)
                             case other =>
                               ready.completeDiscard(
                                 Result.succeed(
-                                  Left(
+                                  Result.fail(
                                     EventStoreError.StorageError(
                                       s"Expected PostgresClient from PostgresBackendFactory, got ${other.getClass.getName}"
                                     )
@@ -387,7 +391,7 @@ object PgPool:
           _ <- startGate.completeUnitDiscard
           res <- ready.get
           pgPool <- res match
-            case Right(pgClient) =>
+            case Result.Success(pgClient) =>
               Async.uninterruptible {
                 handedOff
                   .set(true)
@@ -402,11 +406,17 @@ object PgPool:
                     )
                   )
               }
-            case Left(err) =>
+            case Result.Failure(err) =>
               Async.uninterruptible {
                 closeRequested.completeUnitDiscard
                   .andThen(ownerFiber.getResult.unit)
                   .andThen(Abort.fail(err))
+              }
+            case Result.Panic(cause) =>
+              Async.uninterruptible {
+                closeRequested.completeUnitDiscard
+                  .andThen(ownerFiber.getResult.unit)
+                  .andThen(Abort.panic(cause))
               }
         yield pgPool
       }

@@ -73,8 +73,9 @@ final class InMemoryIdbBackend private (
         Abort.fail(EventStoreError.StorageError("IndexedDB store is closed"))
       else
         validateStoreScope(stores) match
-          case Left(err)       => Abort.fail(err)
-          case Right(storeSet) =>
+          case Result.Failure(err)      => Abort.fail(err)
+          case panic: Result.Panic      => Abort.panic(panic.exception)
+          case Result.Success(storeSet) =>
             val writable = mode match
               case IdbTxMode.ReadOnly     => false
               case IdbTxMode.ReadWrite(_) => true
@@ -94,19 +95,21 @@ final class InMemoryIdbBackend private (
             }
     }
 
-  private def validateStoreScope(stores: Chunk[String]): Either[EventStoreError, Set[String]] =
+  private def validateStoreScope(stores: Chunk[String]): Result[EventStoreError, Set[String]] =
     if stores.isEmpty then
-      Left(EventStoreError.StorageError("transaction scope must include at least one object store"))
+      Result.fail(
+        EventStoreError.StorageError("transaction scope must include at least one object store")
+      )
     else
       @tailrec
-      def loop(idx: Int, acc: Set[String]): Either[EventStoreError, Set[String]] =
-        if idx >= stores.length then Right(acc)
+      def loop(idx: Int, acc: Set[String]): Result[EventStoreError, Set[String]] =
+        if idx >= stores.length then Result.succeed(acc)
         else
           val name = stores(idx)
           val known =
             IdbSchemaConstants.isReservedStoreName(name) || config.hasProjectionStoreName(name)
           if !known then
-            Left(EventStoreError.StorageError(s"undeclared IndexedDB object store: $name"))
+            Result.fail(EventStoreError.StorageError(s"undeclared IndexedDB object store: $name"))
           else loop(idx + 1, acc + name)
       loop(0, Set.empty)
 
@@ -132,8 +135,9 @@ final class InMemoryIdbBackend private (
         }
       case IdbTxStep.Batch(requests, next) =>
         executeBatch(requests, db, scope, writable) match
-          case Left(err)                  => Abort.fail(err)
-          case Right((responses, nextDb)) =>
+          case Result.Failure(err)                 => Abort.fail(err)
+          case panic: Result.Panic                 => Abort.panic(panic.exception)
+          case Result.Success((responses, nextDb)) =>
             runStep(next(responses), nextDb, scope, writable)
 
   private def executeBatch(
@@ -141,24 +145,25 @@ final class InMemoryIdbBackend private (
       initialDb: InMemoryIdbBackend.DbState,
       scope: Set[String],
       writable: Boolean
-  ): Either[EventStoreError, (Chunk[IdbTxResponse], InMemoryIdbBackend.DbState)] =
+  ): Result[EventStoreError, (Chunk[IdbTxResponse], InMemoryIdbBackend.DbState)] =
     @tailrec
     def loop(
         idx: Int,
         db: InMemoryIdbBackend.DbState,
         acc: List[IdbTxResponse]
-    ): Either[EventStoreError, (Chunk[IdbTxResponse], InMemoryIdbBackend.DbState)] =
-      if idx >= requests.length then Right((Chunk.from(acc.reverse), db))
+    ): Result[EventStoreError, (Chunk[IdbTxResponse], InMemoryIdbBackend.DbState)] =
+      if idx >= requests.length then Result.succeed((Chunk.from(acc.reverse), db))
       else
         executeRequest(requests(idx), db, scope, writable) match
-          case Left(err)                => Left(err)
-          case Right((resp, updatedDb)) => loop(idx + 1, updatedDb, resp :: acc)
+          case Result.Failure(err)               => Result.fail(err)
+          case panic: Result.Panic               => panic
+          case Result.Success((resp, updatedDb)) => loop(idx + 1, updatedDb, resp :: acc)
     loop(0, initialDb, Nil)
 
-  private def ensureInScope(store: String, scope: Set[String]): Either[EventStoreError, Unit] =
-    if scope.contains(store) then Right(())
+  private def ensureInScope(store: String, scope: Set[String]): Result[EventStoreError, Unit] =
+    if scope.contains(store) then Result.unit
     else
-      Left(
+      Result.fail(
         EventStoreError.StorageError(
           s"object store '$store' is not in this transaction's scope"
         )
@@ -169,12 +174,12 @@ final class InMemoryIdbBackend private (
       db: InMemoryIdbBackend.DbState,
       scope: Set[String],
       writable: Boolean
-  ): Either[EventStoreError, (IdbTxResponse, InMemoryIdbBackend.DbState)] =
+  ): Result[EventStoreError, (IdbTxResponse, InMemoryIdbBackend.DbState)] =
     req match
       case IdbTxRequest.Get(store, key) =>
         ensureInScope(store, scope).flatMap { _ =>
           val found = db.getPrimary(store, key)
-          Right((IdbTxResponse.Record(found), db))
+          Result.succeed((IdbTxResponse.Record(found), db))
         }
 
       case IdbTxRequest.GetByIndex(store, index, key) =>
@@ -186,7 +191,7 @@ final class InMemoryIdbBackend private (
         ensureInScope(store, scope).flatMap { _ =>
           limitOpt match
             case Maybe.Present(n) if n < 0 =>
-              Left(EventStoreError.StorageError(s"invalid negative cursor limit: $n"))
+              Result.fail(EventStoreError.StorageError(s"invalid negative cursor limit: $n"))
             case _ =>
               db.readCursor(store, indexOpt, range, direction, limitOpt).map { recs =>
                 (IdbTxResponse.Records(recs), db)
@@ -195,7 +200,9 @@ final class InMemoryIdbBackend private (
 
       case IdbTxRequest.Add(store, keyOpt, value) =>
         if !writable then
-          Left(EventStoreError.StorageError("cannot write inside a readonly IndexedDB transaction"))
+          Result.fail(
+            EventStoreError.StorageError("cannot write inside a readonly IndexedDB transaction")
+          )
         else
           ensureInScope(store, scope).flatMap { _ =>
             db.writeRecord(store, keyOpt, value, insertOnly = true).map { nextDb =>
@@ -205,7 +212,9 @@ final class InMemoryIdbBackend private (
 
       case IdbTxRequest.Put(store, keyOpt, value) =>
         if !writable then
-          Left(EventStoreError.StorageError("cannot write inside a readonly IndexedDB transaction"))
+          Result.fail(
+            EventStoreError.StorageError("cannot write inside a readonly IndexedDB transaction")
+          )
         else
           ensureInScope(store, scope).flatMap { _ =>
             db.writeRecord(store, keyOpt, value, insertOnly = false).map { nextDb =>
@@ -215,7 +224,7 @@ final class InMemoryIdbBackend private (
 
       case IdbTxRequest.Delete(store, key) =>
         if !writable then
-          Left(
+          Result.fail(
             EventStoreError.StorageError("cannot delete inside a readonly IndexedDB transaction")
           )
         else
@@ -257,16 +266,16 @@ object InMemoryIdbBackend:
         store: String,
         index: String,
         key: IdbTxKey
-    ): Either[EventStoreError, Maybe[IdbRecord]] =
+    ): Result[EventStoreError, Maybe[IdbRecord]] =
       if store != IdbSchemaConstants.eventsStoreName then
-        Left(EventStoreError.StorageError(s"object store '$store' has no index '$index'"))
+        Result.fail(EventStoreError.StorageError(s"object store '$store' has no index '$index'"))
       else
-        val pkOpt: Either[EventStoreError, Option[IdbTxKey]] = index match
-          case IdbIndexNames.byStreamVersion => Right(byStreamVersion.get(key))
-          case IdbIndexNames.byEventId       => Right(byEventId.get(key))
-          case IdbIndexNames.byStreamTypePos => Right(byStreamTypePos.get(key))
+        val pkOpt: Result[EventStoreError, Option[IdbTxKey]] = index match
+          case IdbIndexNames.byStreamVersion => Result.succeed(byStreamVersion.get(key))
+          case IdbIndexNames.byEventId       => Result.succeed(byEventId.get(key))
+          case IdbIndexNames.byStreamTypePos => Result.succeed(byStreamTypePos.get(key))
           case other                         =>
-            Left(EventStoreError.StorageError(s"unknown index '$other' on '$store'"))
+            Result.fail(EventStoreError.StorageError(s"unknown index '$other' on '$store'"))
         pkOpt.map {
           case Some(pk) => Maybe.fromOption(events.get(pk).map(IdbRecord.Event.apply))
           case None     => Maybe.empty
@@ -278,42 +287,44 @@ object InMemoryIdbBackend:
         range: IdbKeyRange,
         direction: IdbCursorDirection,
         limitOpt: Maybe[Int]
-    ): Either[EventStoreError, Chunk[IdbRecord]] =
-      val entriesEither: Either[EventStoreError, Iterable[(IdbTxKey, IdbRecord)]] =
+    ): Result[EventStoreError, Chunk[IdbRecord]] =
+      val entriesResult: Result[EventStoreError, Iterable[(IdbTxKey, IdbRecord)]] =
         indexOpt match
           case Maybe.Absent =>
             store match
               case IdbSchemaConstants.metaStoreName =>
-                Right(meta)
+                Result.succeed(meta)
               case IdbSchemaConstants.eventsStoreName =>
-                Right(events.view.map { case (k, v) => (k, IdbRecord.Event(v)) })
+                Result.succeed(events.view.map { case (k, v) => (k, IdbRecord.Event(v)) })
               case IdbSchemaConstants.checkpointsStoreName =>
-                Right(checkpoints)
+                Result.succeed(checkpoints)
               case IdbSchemaConstants.snapshotsStoreName =>
-                Right(snapshots)
+                Result.succeed(snapshots)
               case proj =>
                 projections.get(proj) match
-                  case Some(m) => Right(m)
+                  case Some(m) => Result.succeed(m)
                   case None    =>
-                    Left(EventStoreError.StorageError(s"unknown projection store '$proj'"))
+                    Result.fail(EventStoreError.StorageError(s"unknown projection store '$proj'"))
           case Maybe.Present(index) =>
             if store != IdbSchemaConstants.eventsStoreName then
-              Left(EventStoreError.StorageError(s"object store '$store' has no index '$index'"))
+              Result.fail(
+                EventStoreError.StorageError(s"object store '$store' has no index '$index'")
+              )
             else
-              val indexMapEither: Either[EventStoreError, TreeMap[IdbTxKey, IdbTxKey]] =
+              val indexMapResult: Result[EventStoreError, TreeMap[IdbTxKey, IdbTxKey]] =
                 index match
-                  case IdbIndexNames.byStreamVersion => Right(byStreamVersion)
-                  case IdbIndexNames.byEventId       => Right(byEventId)
-                  case IdbIndexNames.byStreamTypePos => Right(byStreamTypePos)
+                  case IdbIndexNames.byStreamVersion => Result.succeed(byStreamVersion)
+                  case IdbIndexNames.byEventId       => Result.succeed(byEventId)
+                  case IdbIndexNames.byStreamTypePos => Result.succeed(byStreamTypePos)
                   case other                         =>
-                    Left(EventStoreError.StorageError(s"unknown index '$other' on '$store'"))
-              indexMapEither.map { idxMap =>
+                    Result.fail(EventStoreError.StorageError(s"unknown index '$other' on '$store'"))
+              indexMapResult.map { idxMap =>
                 idxMap.view.flatMap { case (idxKey, pk) =>
                   events.get(pk).map(ev => (idxKey, IdbRecord.Event(ev)))
                 }
               }
 
-      entriesEither.map { entries =>
+      entriesResult.map { entries =>
         val filtered = entries.iterator.filter { case (k, _) => range.contains(k) }.toVector
         val ordered = direction match
           case IdbCursorDirection.Next => filtered
@@ -329,11 +340,11 @@ object InMemoryIdbBackend:
         keyOpt: Maybe[IdbTxKey],
         value: IdbRecord,
         insertOnly: Boolean
-    ): Either[EventStoreError, DbState] =
+    ): Result[EventStoreError, DbState] =
       store match
         case IdbSchemaConstants.eventsStoreName =>
           if keyOpt.isDefined then
-            Left(
+            Result.fail(
               EventStoreError.StorageError(
                 "eventing_events uses an inline keyPath and does not accept an explicit key"
               )
@@ -356,23 +367,23 @@ object InMemoryIdbBackend:
                 }
                 if duplicateEidConflict then
                   (StreamId.parse(ev.streamId), EventId.parse(ev.eventId)) match
-                    case (Right(s), Right(e)) =>
-                      Left(EventStoreError.DuplicateEventId(s, e))
+                    case (Result.Success(s), Result.Success(e)) =>
+                      Result.fail(EventStoreError.DuplicateEventId(s, e))
                     case _ =>
-                      Left(
+                      Result.fail(
                         EventStoreError.StorageError(
                           s"duplicate event_id '${ev.eventId}' in eventing_events"
                         )
                       )
                 else if insertOnly && existingAtPk.isDefined then
-                  Left(
+                  Result.fail(
                     EventStoreError.StorageError(
                       s"duplicate global_pos_key (${ev.globalPosition}) in eventing_events"
                     )
                   )
                 else if byStreamVersion.get(svKey).exists(ownerPk => insertOnly || ownerPk != pk)
                 then
-                  Left(
+                  Result.fail(
                     EventStoreError.StorageError(
                       s"duplicate (stream_id, stream_version) (${ev.streamId}, ${ev.streamVersion}) in eventing_events"
                     )
@@ -384,7 +395,7 @@ object InMemoryIdbBackend:
                   val nextStMap = stKeyOpt match
                     case Maybe.Present(stKey) => base.byStreamTypePos.updated(stKey, pk)
                     case Maybe.Absent         => base.byStreamTypePos
-                  Right(
+                  Result.succeed(
                     base.copy(
                       events = base.events.updated(pk, ev),
                       byStreamVersion = base.byStreamVersion.updated(svKey, pk),
@@ -393,45 +404,50 @@ object InMemoryIdbBackend:
                     )
                   )
               case _ =>
-                Left(EventStoreError.StorageError("eventing_events requires IdbRecord.Event"))
+                Result.fail(
+                  EventStoreError.StorageError("eventing_events requires IdbRecord.Event")
+                )
 
         case IdbSchemaConstants.metaStoreName =>
           requireOutOfLineKey(store, keyOpt).flatMap { key =>
             if insertOnly && meta.contains(key) then
-              Left(EventStoreError.StorageError(s"duplicate key in $store"))
-            else Right(copy(meta = meta.updated(key, value)))
+              Result.fail(EventStoreError.StorageError(s"duplicate key in $store"))
+            else Result.succeed(copy(meta = meta.updated(key, value)))
           }
 
         case IdbSchemaConstants.checkpointsStoreName =>
           requireOutOfLineKey(store, keyOpt).flatMap { key =>
             if insertOnly && checkpoints.contains(key) then
-              Left(EventStoreError.StorageError(s"duplicate key in $store"))
-            else Right(copy(checkpoints = checkpoints.updated(key, value)))
+              Result.fail(EventStoreError.StorageError(s"duplicate key in $store"))
+            else Result.succeed(copy(checkpoints = checkpoints.updated(key, value)))
           }
 
         case IdbSchemaConstants.snapshotsStoreName =>
           requireOutOfLineKey(store, keyOpt).flatMap { key =>
             if insertOnly && snapshots.contains(key) then
-              Left(EventStoreError.StorageError(s"duplicate key in $store"))
-            else Right(copy(snapshots = snapshots.updated(key, value)))
+              Result.fail(EventStoreError.StorageError(s"duplicate key in $store"))
+            else Result.succeed(copy(snapshots = snapshots.updated(key, value)))
           }
 
         case proj =>
           projections.get(proj) match
             case None =>
-              Left(EventStoreError.StorageError(s"unknown projection store '$proj'"))
+              Result.fail(EventStoreError.StorageError(s"unknown projection store '$proj'"))
             case Some(storeMap) =>
               requireOutOfLineKey(proj, keyOpt).flatMap { key =>
                 if insertOnly && storeMap.contains(key) then
-                  Left(EventStoreError.StorageError(s"duplicate key in $proj"))
+                  Result.fail(EventStoreError.StorageError(s"duplicate key in $proj"))
                 else
                   value match
                     case IdbRecord.Projection(pv) =>
                       pv.canonicalize match
-                        case Left(err) =>
-                          Left(EventStoreError.StorageError(s"invalid projection value: $err"))
-                        case Right(canon) =>
-                          Right(
+                        case Result.Failure(err) =>
+                          Result.fail(
+                            EventStoreError.StorageError(s"invalid projection value: $err")
+                          )
+                        case panic: Result.Panic   => panic
+                        case Result.Success(canon) =>
+                          Result.succeed(
                             copy(
                               projections = projections.updated(
                                 proj,
@@ -440,42 +456,42 @@ object InMemoryIdbBackend:
                             )
                           )
                     case _ =>
-                      Left(
+                      Result.fail(
                         EventStoreError.StorageError(
                           s"projection store '$proj' requires IdbRecord.Projection"
                         )
                       )
               }
 
-    def deleteRecord(store: String, key: IdbTxKey): Either[EventStoreError, DbState] =
+    def deleteRecord(store: String, key: IdbTxKey): Result[EventStoreError, DbState] =
       store match
         case IdbSchemaConstants.eventsStoreName =>
           events.get(key) match
-            case None      => Right(this)
+            case None      => Result.succeed(this)
             case Some(old) =>
               val cleaned = removeEventIndexes(this, key, old)
-              Right(cleaned.copy(events = cleaned.events.removed(key)))
+              Result.succeed(cleaned.copy(events = cleaned.events.removed(key)))
         case IdbSchemaConstants.metaStoreName =>
-          Right(copy(meta = meta.removed(key)))
+          Result.succeed(copy(meta = meta.removed(key)))
         case IdbSchemaConstants.checkpointsStoreName =>
-          Right(copy(checkpoints = checkpoints.removed(key)))
+          Result.succeed(copy(checkpoints = checkpoints.removed(key)))
         case IdbSchemaConstants.snapshotsStoreName =>
-          Right(copy(snapshots = snapshots.removed(key)))
+          Result.succeed(copy(snapshots = snapshots.removed(key)))
         case proj =>
           projections.get(proj) match
             case None =>
-              Left(EventStoreError.StorageError(s"unknown projection store '$proj'"))
+              Result.fail(EventStoreError.StorageError(s"unknown projection store '$proj'"))
             case Some(storeMap) =>
-              Right(copy(projections = projections.updated(proj, storeMap.removed(key))))
+              Result.succeed(copy(projections = projections.updated(proj, storeMap.removed(key))))
 
     private def requireOutOfLineKey(
         store: String,
         keyOpt: Maybe[IdbTxKey]
-    ): Either[EventStoreError, IdbTxKey] =
+    ): Result[EventStoreError, IdbTxKey] =
       keyOpt match
-        case Maybe.Present(k) => Right(k)
+        case Maybe.Present(k) => Result.succeed(k)
         case Maybe.Absent     =>
-          Left(EventStoreError.StorageError(s"store '$store' requires an out-of-line key"))
+          Result.fail(EventStoreError.StorageError(s"store '$store' requires an out-of-line key"))
 
     private def removeEventIndexes(
         state: DbState,

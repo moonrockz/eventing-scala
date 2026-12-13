@@ -15,6 +15,7 @@ Events persist longer than application versions. `eventing-core` never serialize
 
 ```scala
 import kyo.Chunk
+import kyo.Result
 import kyo.Structure
 import moonrockz.eventing.*
 
@@ -22,7 +23,7 @@ enum ItemEvent:
   case Added(sku: String, qty: Int)
 
 object ItemEvent:
-  def codec: Either[IdentifierError, EventCodec[ItemEvent]] =
+  def codec: Result[IdentifierError, EventCodec[ItemEvent]] =
     EventType.parse("item.added").map { addedType =>
       EventCodec.instance(
         encode = { case ItemEvent.Added(sku, qty) =>
@@ -32,10 +33,10 @@ object ItemEvent:
               "qty" -> Structure.Value.Integer(qty.toLong)
             )
           )
-          Right(EncodedEvent(addedType, SchemaVersion.first, Payload.Json(body)))
+          Result.succeed(EncodedEvent(addedType, SchemaVersion.first, Payload.Json(body)))
         },
         decode = (eventType, payload) =>
-          if eventType != addedType then Left(CodecError.UnknownEventType(eventType))
+          if eventType != addedType then Result.fail(CodecError.UnknownEventType(eventType))
           else
             payload match
               case Payload.Json(Structure.Value.Record(fields)) =>
@@ -43,13 +44,13 @@ object ItemEvent:
                 (map.get("sku"), map.get("qty")) match
                   case (Some(Structure.Value.Str(sku)), Some(Structure.Value.Integer(qty)))
                       if qty >= Int.MinValue.toLong && qty <= Int.MaxValue.toLong =>
-                    Right(ItemEvent.Added(sku, qty.toInt))
+                    Result.succeed(ItemEvent.Added(sku, qty.toInt))
                   case _ =>
-                    Left(CodecError.MalformedPayload(eventType, "expected sku (string) and qty (32-bit int)"))
+                    Result.fail(CodecError.MalformedPayload(eventType, "expected sku (string) and qty (32-bit int)"))
               case Payload.Json(_) =>
-                Left(CodecError.MalformedPayload(eventType, "expected JSON object"))
+                Result.fail(CodecError.MalformedPayload(eventType, "expected JSON object"))
               case Payload.Binary(_, _) =>
-                Left(CodecError.PayloadMismatch(eventType, PayloadKind.Json, PayloadKind.Binary))
+                Result.fail(CodecError.PayloadMismatch(eventType, PayloadKind.Json, PayloadKind.Binary))
       )
     }
 ```
@@ -60,16 +61,17 @@ An [[moonrockz.eventing.Upcaster]] transforms older `(EventType, Payload)` wire 
 
 ```scala
 import kyo.Chunk
+import kyo.Result
 import moonrockz.eventing.*
 
-val pipeline: Either[IdentifierError, Upcaster] =
+val pipeline: Result[IdentifierError, Upcaster] =
   for
     legacyType <- EventType.parse("item.added.v1")
     currentType <- EventType.parse("item.added")
   yield
     val renameLegacyAdded = Upcaster.forEventType(
       legacyType,
-      payload => Right((currentType, payload))
+      payload => Result.succeed((currentType, payload))
     )
     Upcaster.pipeline(Chunk(renameLegacyAdded))
 ```

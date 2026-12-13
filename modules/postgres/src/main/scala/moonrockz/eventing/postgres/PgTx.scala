@@ -63,19 +63,19 @@ private[postgres] final class PgTxSession private (
     */
   def enterConnectionOp(
       expectedOwner: Option[Long]
-  ): Either[EventStoreError, Unit] < Sync =
+  ): Result[EventStoreError, Unit] < Sync =
     rollbackOnlyFlag.get.flatMap { poisoned =>
       if poisoned then
-        Left(
+        Result.fail(
           EventStoreError.StorageError(
             "PostgreSQL transaction is marked rollback-only and cannot execute further SQL"
           )
         )
       else
-        def loop: Either[EventStoreError, Unit] < Sync =
+        def loop: Result[EventStoreError, Unit] < Sync =
           ownershipRef.get.flatMap { cur =>
             if cur.exclusiveOwner != expectedOwner then
-              Left(
+              Result.fail(
                 EventStoreError.StorageError(
                   "PgTx cannot execute SQL while appendInTx or an inline projection owns the transaction connection"
                 )
@@ -83,7 +83,7 @@ private[postgres] final class PgTxSession private (
             else
               val next = cur.copy(inFlight = cur.inFlight + 1)
               ownershipRef.compareAndSet(cur, next).flatMap { ok =>
-                if ok then Right(()) else loop
+                if ok then Result.unit else loop
               }
           }
         loop
@@ -390,19 +390,16 @@ final class PgTx private (
         case Maybe.Absent =>
           (Maybe.empty: Maybe[GlobalPosition] < (Async & Abort[EventStoreError]))
         case Maybe.Present(row) =>
-          PgCodec.readRequiredLong(row, 0).flatMap {
-            case Left(err)  => Abort.fail(err)
-            case Right(raw) =>
-              Abort
-                .get(
-                  GlobalPosition
-                    .parse(raw)
-                    .left
-                    .map(e =>
-                      EventStoreError.StorageError(s"corrupt checkpoint last_seq_id $raw: $e")
-                    )
-                )
-                .map(Maybe.Present(_))
+          PgCodec.readRequiredLong(row, 0).flatMap(Abort.get).flatMap { raw =>
+            Abort
+              .get(
+                GlobalPosition
+                  .parse(raw)
+                  .mapFailure(e =>
+                    EventStoreError.StorageError(s"corrupt checkpoint last_seq_id $raw: $e")
+                  )
+              )
+              .map(Maybe.Present(_))
           }
     yield pos
 
@@ -535,12 +532,13 @@ final class PgTx private (
       Scope.run {
         for
           enteredConn <- Scope.acquireRelease(session.enterConnectionOp(expectedExclusiveOwner)) {
-            case Right(_) => session.exitConnectionOp
-            case Left(_)  => ((): Unit < Sync)
+            case Result.Success(_)                   => session.exitConnectionOp
+            case Result.Failure(_) | Result.Panic(_) => ((): Unit < Sync)
           }
           res <- enteredConn match
-            case Left(err) => Abort.fail(err)
-            case Right(_)  => body
+            case Result.Failure(err) => Abort.fail(err)
+            case Result.Panic(cause) => Abort.panic(cause)
+            case Result.Success(_)   => body
         yield res
       }
     }

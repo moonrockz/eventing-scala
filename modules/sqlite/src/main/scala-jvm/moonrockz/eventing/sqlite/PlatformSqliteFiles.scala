@@ -7,6 +7,7 @@ import java.nio.file.NoSuchFileException
 import java.nio.file.Paths
 import java.nio.file.attribute.BasicFileAttributes
 import kyo.Chunk
+import kyo.Result
 import kyo.ffi.FfiLoadError
 import scala.annotation.tailrec
 
@@ -18,68 +19,68 @@ private[sqlite] object PlatformSqliteFiles:
     case Regular(totalSize: Long, bytes: Chunk[Byte])
   end FileRead
 
-  def resolveRealPath(path: String): Either[SqliteOpenError, Option[String]] =
+  def resolveRealPath(path: String): Result[SqliteOpenError, Option[String]] =
     try
       val nioPath = Paths.get(path)
       if !Files.exists(nioPath, LinkOption.NOFOLLOW_LINKS) && !Files.exists(nioPath) then
-        Right(None)
-      else Right(Some(nioPath.toRealPath().toString))
+        Result.succeed(None)
+      else Result.succeed(Some(nioPath.toRealPath().toString))
     catch
-      case _: NoSuchFileException  => Right(None)
+      case _: NoSuchFileException  => Result.succeed(None)
       case e: InvalidPathException =>
-        Left(SqliteOpenError.DriverError(Option(e.getMessage).getOrElse(e.toString)))
+        Result.fail(SqliteOpenError.DriverError(Option(e.getMessage).getOrElse(e.toString)))
       case e: Throwable =>
-        Left(SqliteOpenError.DriverError(Option(e.getMessage).getOrElse(e.toString)))
+        Result.fail(SqliteOpenError.DriverError(Option(e.getMessage).getOrElse(e.toString)))
 
-  def readPrefix(path: String, maxBytes: Int): Either[SqliteOpenError, FileRead] =
+  def readPrefix(path: String, maxBytes: Int): Result[SqliteOpenError, FileRead] =
     try
       val nioPath = Paths.get(path)
       if !Files.exists(nioPath, LinkOption.NOFOLLOW_LINKS) && !Files.exists(nioPath) then
-        Right(FileRead.Missing)
+        Result.succeed(FileRead.Missing)
       else
         val attrs = Files.readAttributes(nioPath, classOf[BasicFileAttributes])
-        if !attrs.isRegularFile then Right(FileRead.NotRegular)
+        if !attrs.isRegularFile then Result.succeed(FileRead.NotRegular)
         else
           val totalSize = attrs.size()
           val toRead = math.min(totalSize, maxBytes.toLong).toInt
-          if toRead <= 0 then Right(FileRead.Regular(totalSize, Chunk.empty))
+          if toRead <= 0 then Result.succeed(FileRead.Regular(totalSize, Chunk.empty))
           else
             val in = Files.newInputStream(nioPath)
             try
               val buf = new Array[Byte](toRead)
               val read = readFully(in, buf, 0, toRead)
               val trimmed = if read == toRead then buf else java.util.Arrays.copyOf(buf, read)
-              Right(FileRead.Regular(totalSize, Chunk.from(trimmed)))
+              Result.succeed(FileRead.Regular(totalSize, Chunk.from(trimmed)))
             finally in.close()
     catch
-      case _: NoSuchFileException  => Right(FileRead.Missing)
+      case _: NoSuchFileException  => Result.succeed(FileRead.Missing)
       case e: InvalidPathException =>
-        Left(SqliteOpenError.DriverError(Option(e.getMessage).getOrElse(e.toString)))
+        Result.fail(SqliteOpenError.DriverError(Option(e.getMessage).getOrElse(e.toString)))
       case e: Throwable =>
-        Left(SqliteOpenError.DriverError(Option(e.getMessage).getOrElse(e.toString)))
+        Result.fail(SqliteOpenError.DriverError(Option(e.getMessage).getOrElse(e.toString)))
 
-  def readAll(path: String): Either[SqliteOpenError, FileRead] =
+  def readAll(path: String): Result[SqliteOpenError, FileRead] =
     try
       val nioPath = Paths.get(path)
-      if !Files.exists(nioPath) then Right(FileRead.Missing)
+      if !Files.exists(nioPath) then Result.succeed(FileRead.Missing)
       else
         val attrs = Files.readAttributes(nioPath, classOf[BasicFileAttributes])
-        if !attrs.isRegularFile then Right(FileRead.NotRegular)
+        if !attrs.isRegularFile then Result.succeed(FileRead.NotRegular)
         else
           val totalSize = attrs.size()
           if totalSize > Int.MaxValue.toLong then
-            Left(
+            Result.fail(
               SqliteOpenError.DriverError(
                 s"SQLite companion file '$path' exceeds maximum preflight size"
               )
             )
           else
             val bytes = Files.readAllBytes(nioPath)
-            Right(FileRead.Regular(totalSize, Chunk.from(bytes)))
+            Result.succeed(FileRead.Regular(totalSize, Chunk.from(bytes)))
     catch
-      case _: NoSuchFileException => Right(FileRead.Missing)
+      case _: NoSuchFileException => Result.succeed(FileRead.Missing)
       case e: Throwable           =>
-        Left(SqliteOpenError.DriverError(Option(e.getMessage).getOrElse(e.toString)))
+        Result.fail(SqliteOpenError.DriverError(Option(e.getMessage).getOrElse(e.toString)))
 
   /** Maps FFI/target-unsupported throwables to `SqliteOpenError`. */
   def mapThrowable(err: Throwable): SqliteOpenError =

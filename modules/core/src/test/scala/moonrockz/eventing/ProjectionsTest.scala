@@ -13,49 +13,67 @@ import kyo.test.*
 
 class ProjectionsTest extends Test[Any]:
   private def mustEventType(raw: String): EventType =
-    EventType.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    EventType
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustStreamId(raw: String): StreamId =
-    StreamId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    StreamId
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustStreamType(raw: String): StreamType =
-    StreamType.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    StreamType
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustEventId(raw: String): EventId =
-    EventId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    EventId.parse(raw).fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustProjection(raw: String): ProjectionName =
-    ProjectionName.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    ProjectionName
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustStreamVersion(raw: Long): StreamVersion =
-    StreamVersion.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    StreamVersion
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustGlobalPosition(raw: Long): GlobalPosition =
-    GlobalPosition.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    GlobalPosition
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustBatchSize(raw: Int): BatchSize =
-    BatchSize.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    BatchSize
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustTimestamp(raw: Long): Timestamp =
-    Timestamp.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    Timestamp
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private val v1Type = mustEventType("counter.added.v1")
   private val v2Type = mustEventType("counter.added.v2")
 
   private given EventCodec[Int] = EventCodec.instance(
-    encode =
-      n => Right(EncodedEvent(v2Type, payload = Payload.Json(Structure.Value.Integer(n.toLong)))),
+    encode = n =>
+      Result.succeed(
+        EncodedEvent(v2Type, payload = Payload.Json(Structure.Value.Integer(n.toLong)))
+      ),
     decode = (et, payload) =>
       (et, payload) match
-        case (t, Payload.Json(Structure.Value.Integer(v))) if t == v2Type => Right(v.toInt)
-        case (t, _) => Left(CodecError.UnknownEventType(t))
+        case (t, Payload.Json(Structure.Value.Integer(v))) if t == v2Type => Result.succeed(v.toInt)
+        case (t, _) => Result.fail(CodecError.UnknownEventType(t))
   )
 
   private given SnapshotCodec[Int] = SnapshotCodec.instance[Int]()(
-    encode = n => Right(Payload.Json(Structure.Value.Integer(n.toLong))),
+    encode = n => Result.succeed(Payload.Json(Structure.Value.Integer(n.toLong))),
     decode = {
-      case Payload.Json(Structure.Value.Integer(v)) => Right(v.toInt)
-      case _ => Left(CodecError.MalformedPayload(v2Type, "bad snap"))
+      case Payload.Json(Structure.Value.Integer(v)) => Result.succeed(v.toInt)
+      case _ => Result.fail(CodecError.MalformedPayload(v2Type, "bad snap"))
     }
   )
 
@@ -129,7 +147,7 @@ class ProjectionsTest extends Test[Any]:
         mkEvent(sid, 4L, 4L, 40),
         mkEvent(sid, 5L, 5L, 50)
       )
-      val upcaster = Upcaster.forEventType(v1Type, p => Right((v2Type, p)))
+      val upcaster = Upcaster.forEventType(v1Type, p => Result.succeed((v2Type, p)))
 
       for
         t1 <- readOnlyStore(events)
@@ -283,7 +301,7 @@ class ProjectionsTest extends Test[Any]:
       val sid = mustStreamId("multi-1")
       val proj = mustProjection("multi-proj")
       val unknownType = mustEventType("counter.unknown.v9")
-      val upcaster = Upcaster.forEventType(v1Type, p => Right((v2Type, p)))
+      val upcaster = Upcaster.forEventType(v1Type, p => Result.succeed((v2Type, p)))
 
       val validEvents = Vector(
         mkEvent(sid, 1L, 1L, 1, eventType = v1Type),

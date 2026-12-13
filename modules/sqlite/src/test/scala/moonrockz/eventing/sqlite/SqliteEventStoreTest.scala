@@ -37,37 +37,59 @@ import moonrockz.eventing.testing.FakeClock
 
 class SqliteEventStoreTest extends Test:
   private val startTs: Timestamp =
-    Timestamp.parse(1_700_000_000_000L).fold(e => throw new AssertionError(e.toString), identity)
+    Timestamp
+      .parse(1_700_000_000_000L)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustPath(raw: String): SqliteFilePath =
-    SqliteFilePath.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    SqliteFilePath
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustStreamId(raw: String): StreamId =
-    StreamId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    StreamId
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustStreamType(raw: String): StreamType =
-    StreamType.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    StreamType
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustEventId(raw: String): EventId =
-    EventId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    EventId
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustEventType(raw: String): EventType =
-    EventType.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    EventType
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustProjectionName(raw: String): ProjectionName =
-    ProjectionName.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    ProjectionName
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustContentType(raw: String): ContentType =
-    ContentType.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    ContentType
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustVersion(v: Long): StreamVersion =
-    StreamVersion.parse(v).fold(e => throw new AssertionError(e.toString), identity)
+    StreamVersion
+      .parse(v)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustPos(v: Long): GlobalPosition =
-    GlobalPosition.parse(v).fold(e => throw new AssertionError(e.toString), identity)
+    GlobalPosition
+      .parse(v)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustBatchSize(n: Int): BatchSize =
-    BatchSize.parse(n).fold(e => throw new AssertionError(e.toString), identity)
+    BatchSize
+      .parse(n)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def ev(id: String, n: Long = 1L): ProposedEvent =
     ProposedEvent(
@@ -479,10 +501,10 @@ class SqliteEventStoreTest extends Test:
         val unknownProj = mustProjectionName("unknown-proj")
         val snapTs1 = Timestamp
           .parse(1_700_000_001_000L)
-          .fold(e => throw new AssertionError(e.toString), identity)
+          .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
         val snapTs2 = Timestamp
           .parse(1_700_000_009_000L)
-          .fold(e => throw new AssertionError(e.toString), identity)
+          .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
         val snap1 = Snapshot(
           streamId = stream,
           streamVersion = mustVersion(10),
@@ -494,8 +516,9 @@ class SqliteEventStoreTest extends Test:
         val snap2 = Snapshot(
           streamId = stream,
           streamVersion = mustVersion(20),
-          schemaVersion =
-            SchemaVersion.parse(2).fold(e => throw new AssertionError(e.toString), identity),
+          schemaVersion = SchemaVersion
+            .parse(2)
+            .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause),
           payload = Payload.Binary(
             Chunk(7.toByte, 8.toByte, 9.toByte),
             mustContentType("application/octet-stream")

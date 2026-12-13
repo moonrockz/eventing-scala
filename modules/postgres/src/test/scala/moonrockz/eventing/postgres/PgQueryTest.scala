@@ -2,6 +2,7 @@ package moonrockz.eventing.postgres
 
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import kyo.test.*
 import moonrockz.eventing.EventStoreError
 
@@ -131,15 +132,15 @@ class PgQueryTest extends Test:
     }
 
     "rejects NaN, infinite doubles, and NUL in text or json parameters before database binding" in {
-      assert(PgParam.toBoundValues(Chunk(PgParam.Float64(Double.NaN))).isLeft)
-      assert(PgParam.toBoundValues(Chunk(PgParam.Float64(Double.PositiveInfinity))).isLeft)
-      assert(PgParam.toBoundValues(Chunk(PgParam.Float64(Double.NegativeInfinity))).isLeft)
+      assert(PgParam.toBoundValues(Chunk(PgParam.Float64(Double.NaN))).isFailure)
+      assert(PgParam.toBoundValues(Chunk(PgParam.Float64(Double.PositiveInfinity))).isFailure)
+      assert(PgParam.toBoundValues(Chunk(PgParam.Float64(Double.NegativeInfinity))).isFailure)
       PgParam.toBoundValues(Chunk(PgParam.Text("bad\u0000text"))) match
-        case Left(EventStoreError.CodecError(_)) => assert(true)
-        case other                               => assert(false, s"unexpected: $other")
+        case Result.Failure(EventStoreError.CodecError(_)) => assert(true)
+        case other                                         => assert(false, s"unexpected: $other")
       PgParam.toBoundValues(Chunk(PgParam.Json("{\"k\":\"a\u0000b\"}"))) match
-        case Left(EventStoreError.CodecError(_)) => assert(true)
-        case other                               => assert(false, s"unexpected: $other")
+        case Result.Failure(EventStoreError.CodecError(_)) => assert(true)
+        case other                                         => assert(false, s"unexpected: $other")
       // Binary BYTEA parameters allow arbitrary 0x00 bytes.
       assert(
         PgParam
@@ -155,7 +156,7 @@ class PgQueryTest extends Test:
               PgParam.Json("{\"ok\":true}")
             )
           )
-          .isRight
+          .isSuccess
       )
     }
   }

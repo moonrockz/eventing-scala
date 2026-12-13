@@ -4,6 +4,7 @@ import kyo.Chunk
 import kyo.Duration
 import kyo.Maybe
 import kyo.PostgresConfig
+import kyo.Result
 import kyo.SqlConfig
 import kyo.test.*
 import moonrockz.eventing.BatchSize
@@ -12,20 +13,21 @@ import moonrockz.eventing.ProjectionName
 import moonrockz.eventing.Timestamp
 
 class PgConfigTest extends Test:
-  private val fixedClock: EventClock =
-    EventClock.fixed(
-      Timestamp.parse(1_700_000_000_000L).fold(e => throw new AssertionError(e.toString), identity)
-    )
+  private def unwrap[E, A](result: Result[E, A]): A =
+    result match
+      case Result.Success(v)   => v
+      case Result.Failure(err) => throw new AssertionError(err.toString)
+      case Result.Panic(cause) => throw cause
 
-  private def unwrap[E, A](either: Either[E, A]): A =
-    either.fold(e => throw new AssertionError(e.toString), identity)
+  private val fixedClock: EventClock =
+    EventClock.fixed(unwrap(Timestamp.parse(1_700_000_000_000L)))
 
   "PgSchemaName, TablePrefix, and PgChannelName" - {
     "accept valid identifiers up to byte limits and quote safely" in {
       assert(PgSchemaName.publicSchema.asString == "public")
       assert(PgSchemaName.publicSchema.quoted == "\"public\"")
       val maxSchema = "a" + ("b" * 62)
-      assert(PgSchemaName.parse(maxSchema).map(_.asString) == Right(maxSchema))
+      assert(PgSchemaName.parse(maxSchema).map(_.asString) == Result.Success(maxSchema))
       val mixedSchema = unwrap(PgSchemaName.parse("Billing_V2"))
       assert(mixedSchema.quoted == "\"Billing_V2\"")
 
@@ -34,67 +36,71 @@ class PgConfigTest extends Test:
       assert(TablePrefix.defaultPrefix.asString == "eventing_")
       assert(!TablePrefix.defaultPrefix.isEmpty)
       val maxPrefix = "p" + ("x" * 44)
-      assert(TablePrefix.parse(maxPrefix).map(_.asString) == Right(maxPrefix))
+      assert(TablePrefix.parse(maxPrefix).map(_.asString) == Result.Success(maxPrefix))
 
       val ch = unwrap(PgChannelName.parse("Eventing_Notify_1"))
       assert(ch.asString == "Eventing_Notify_1")
       assert(ch.quoted == "\"Eventing_Notify_1\"")
       val maxChan = "c" + ("z" * 62)
-      assert(PgChannelName.parse(maxChan).map(_.asString) == Right(maxChan))
+      assert(PgChannelName.parse(maxChan).map(_.asString) == Result.Success(maxChan))
     }
 
     "reject empty, digit-leading, over-limit, non-ASCII, and unsafe SQL identifiers" in {
       assert(
-        PgSchemaName.parse("") == Left(PgConfigError.EmptyIdentifier(PgIdentifierField.Schema, ""))
+        PgSchemaName.parse("") == Result.Failure(
+          PgConfigError.EmptyIdentifier(PgIdentifierField.Schema, "")
+        )
       )
       assert(
-        TablePrefix.parse("") == Left(PgConfigError.EmptyIdentifier(PgIdentifierField.Prefix, ""))
+        TablePrefix.parse("") == Result.Failure(
+          PgConfigError.EmptyIdentifier(PgIdentifierField.Prefix, "")
+        )
       )
       assert(
-        PgChannelName.parse("") == Left(
+        PgChannelName.parse("") == Result.Failure(
           PgConfigError.EmptyIdentifier(PgIdentifierField.Channel, "")
         )
       )
 
       assert(
-        PgSchemaName.parse("1bad") == Left(
+        PgSchemaName.parse("1bad") == Result.Failure(
           PgConfigError.InvalidIdentifierStart(PgIdentifierField.Schema, "1bad")
         )
       )
       assert(
-        TablePrefix.parse("9_tbl") == Left(
+        TablePrefix.parse("9_tbl") == Result.Failure(
           PgConfigError.InvalidIdentifierStart(PgIdentifierField.Prefix, "9_tbl")
         )
       )
       assert(
-        PgChannelName.parse("0chan") == Left(
+        PgChannelName.parse("0chan") == Result.Failure(
           PgConfigError.InvalidIdentifierStart(PgIdentifierField.Channel, "0chan")
         )
       )
 
       val overSchema = "a" * 64
       assert(
-        PgSchemaName.parse(overSchema) == Left(
+        PgSchemaName.parse(overSchema) == Result.Failure(
           PgConfigError.IdentifierTooLong(PgIdentifierField.Schema, overSchema, 63, 64)
         )
       )
       val overPrefix = "p" * 46
       assert(
-        TablePrefix.parse(overPrefix) == Left(
+        TablePrefix.parse(overPrefix) == Result.Failure(
           PgConfigError.IdentifierTooLong(PgIdentifierField.Prefix, overPrefix, 45, 46)
         )
       )
       val overChan = "c" * 64
       assert(
-        PgChannelName.parse(overChan) == Left(
+        PgChannelName.parse(overChan) == Result.Failure(
           PgConfigError.IdentifierTooLong(PgIdentifierField.Channel, overChan, 63, 64)
         )
       )
 
       List("a;DROP", "a b", "a\"b", "a'b", "a-b", "café", "a\u0000b").foreach { bad =>
-        assert(PgSchemaName.parse(bad).isLeft)
-        assert(TablePrefix.parse(bad).isLeft)
-        assert(PgChannelName.parse(bad).isLeft)
+        assert(PgSchemaName.parse(bad).isFailure)
+        assert(TablePrefix.parse(bad).isFailure)
+        assert(PgChannelName.parse(bad).isFailure)
       }
       assert(true)
     }
@@ -102,16 +108,16 @@ class PgConfigTest extends Test:
 
   "DurationMillis, PoolConfig, and GapPolicy" - {
     "validate positive finite durations and reject zero, negative, and Kyo Infinity overflow" in {
-      assert(DurationMillis.parse(0L) == Left(PgConfigError.NonPositiveDuration(0L)))
-      assert(DurationMillis.parse(-5L) == Left(PgConfigError.NonPositiveDuration(-5L)))
-      assert(DurationMillis.parse(1L).map(_.millis) == Right(1L))
+      assert(DurationMillis.parse(0L) == Result.Failure(PgConfigError.NonPositiveDuration(0L)))
+      assert(DurationMillis.parse(-5L) == Result.Failure(PgConfigError.NonPositiveDuration(-5L)))
+      assert(DurationMillis.parse(1L).map(_.millis) == Result.Success(1L))
       assert(
-        DurationMillis.parse(DurationMillis.maxMillis + 1L) == Left(
+        DurationMillis.parse(DurationMillis.maxMillis + 1L) == Result.Failure(
           PgConfigError.DurationTooLarge(DurationMillis.maxMillis + 1L, DurationMillis.maxMillis)
         )
       )
       assert(
-        DurationMillis.parse(Long.MaxValue) == Left(
+        DurationMillis.parse(Long.MaxValue) == Result.Failure(
           PgConfigError.DurationTooLarge(Long.MaxValue, DurationMillis.maxMillis)
         )
       )
@@ -127,13 +133,17 @@ class PgConfigTest extends Test:
       assert(PoolConfig.default.maxConnections == 16)
       assert(PoolConfig.default.acquireTimeout.millis == 30_000L)
       assert(
-        PoolConfig.parse(minConnections = -1) == Left(PgConfigError.NegativeMinConnections(-1))
+        PoolConfig.parse(minConnections = -1) == Result.Failure(
+          PgConfigError.NegativeMinConnections(-1)
+        )
       )
       assert(
-        PoolConfig.parse(maxConnections = 0) == Left(PgConfigError.NonPositiveMaxConnections(0))
+        PoolConfig.parse(maxConnections = 0) == Result.Failure(
+          PgConfigError.NonPositiveMaxConnections(0)
+        )
       )
       assert(
-        PoolConfig.parse(minConnections = 5, maxConnections = 4) == Left(
+        PoolConfig.parse(minConnections = 5, maxConnections = 4) == Result.Failure(
           PgConfigError.MinExceedsMaxConnections(5, 4)
         )
       )
@@ -210,24 +220,24 @@ class PgConfigTest extends Test:
   "PgConnectionConfig, PgStoreConfig, and driver settings" - {
     "validate connection fields, redact password in toString, and build structured SqlConfig.Url" in {
       assert(
-        PgConnectionConfig.parse(host = "", user = "u", database = "d") == Left(
+        PgConnectionConfig.parse(host = "", user = "u", database = "d") == Result.Failure(
           PgConnectionConfigError.EmptyField(PgConnectionField.Host, "")
         )
       )
       assert(
-        PgConnectionConfig.parse(host = " local ", user = "u", database = "d") == Left(
+        PgConnectionConfig.parse(host = " local ", user = "u", database = "d") == Result.Failure(
           PgConnectionConfigError.SurroundingWhitespace(PgConnectionField.Host, " local ")
         )
       )
       assert(
-        PgConnectionConfig.parse(host = "localhost", user = "u\n", database = "d") == Left(
-          PgConnectionConfigError.ControlCharacter(PgConnectionField.User, "u\n", '\n')
-        )
+        PgConnectionConfig.parse(host = "localhost", user = "u\n", database = "d") == Result
+          .Failure(
+            PgConnectionConfigError.ControlCharacter(PgConnectionField.User, "u\n", '\n')
+          )
       )
       assert(
-        PgConnectionConfig.parse(host = "localhost", port = 0, user = "u", database = "d") == Left(
-          PgConnectionConfigError.InvalidPort(0)
-        )
+        PgConnectionConfig.parse(host = "localhost", port = 0, user = "u", database = "d") ==
+          Result.Failure(PgConnectionConfigError.InvalidPort(0))
       )
       assert(
         PgConnectionConfig.parse(
@@ -235,15 +245,15 @@ class PgConfigTest extends Test:
           port = 65536,
           user = "u",
           database = "d"
-        ) == Left(PgConnectionConfigError.InvalidPort(65536))
+        ) == Result.Failure(PgConnectionConfigError.InvalidPort(65536))
       )
       assert(
-        PgConnectionConfig.parse(host = "localhost", port = 1, user = "u", database = "d").isRight
+        PgConnectionConfig.parse(host = "localhost", port = 1, user = "u", database = "d").isSuccess
       )
       assert(
         PgConnectionConfig
           .parse(host = "localhost", port = 65535, user = "u", database = "d")
-          .isRight
+          .isSuccess
       )
       assert(
         PgConnectionConfig.parse(
@@ -251,7 +261,7 @@ class PgConfigTest extends Test:
           user = "u",
           database = "d",
           caCertPath = Maybe.Present(" /etc/ca.pem ")
-        ) == Left(
+        ) == Result.Failure(
           PgConnectionConfigError.SurroundingWhitespace(
             PgConnectionField.CaCertPath,
             " /etc/ca.pem "
@@ -264,7 +274,7 @@ class PgConfigTest extends Test:
           user = "u",
           database = "d",
           searchPath = Chunk("public", "")
-        ) == Left(
+        ) == Result.Failure(
           PgConnectionConfigError.EmptyField(PgConnectionField.SearchPathEntry, "")
         )
       )

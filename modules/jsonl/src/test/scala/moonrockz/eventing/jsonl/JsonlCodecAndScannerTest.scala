@@ -1,8 +1,11 @@
 package moonrockz.eventing.jsonl
 
+import JsonlTestSupport.*
+
 import java.nio.charset.StandardCharsets
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import kyo.Span
 import kyo.Structure
 import kyo.test.*
@@ -24,14 +27,14 @@ class JsonlCodecAndScannerTest extends Test[Any]:
       recordedAt: Long = 1_700_000_000_000L
   ): StoredEvent[Payload] =
     StoredEvent(
-      eventId = EventId.parse(id).toOption.get,
-      streamId = StreamId.parse(stream).toOption.get,
+      eventId = EventId.parse(id).mustOk,
+      streamId = StreamId.parse(stream).mustOk,
       streamType = streamType,
-      streamVersion = StreamVersion.parse(version).toOption.get,
-      globalPosition = GlobalPosition.parse(pos).toOption.get,
-      eventType = EventType.parse("test.event.v1").toOption.get,
+      streamVersion = StreamVersion.parse(version).mustOk,
+      globalPosition = GlobalPosition.parse(pos).mustOk,
+      eventType = EventType.parse("test.event.v1").mustOk,
       schemaVersion = SchemaVersion.first,
-      recordedAt = Timestamp.parse(recordedAt).toOption.get,
+      recordedAt = Timestamp.parse(recordedAt).mustOk,
       metadata = metadata,
       data = payload
     )
@@ -39,8 +42,8 @@ class JsonlCodecAndScannerTest extends Test[Any]:
   "JsonlCodec" - {
     "round-trips externally tagged JSON and Binary payloads with exact 64-bit precision and optional field omission" in {
       val meta = EventMetadata.empty
-        .withCorrelationId(Maybe.Present(CorrelationId.parse("corr-1").toOption.get))
-        .withCausationId(Maybe.Present(CausationId.parse("caus-2").toOption.get))
+        .withCorrelationId(Maybe.Present(CorrelationId.parse("corr-1").mustOk))
+        .withCausationId(Maybe.Present(CausationId.parse("caus-2").mustOk))
         .withCustom("actor", "agent-7")
         .withCustom("nul_val", "a\u0000b\nc\rdé🌙")
 
@@ -49,7 +52,7 @@ class JsonlCodecAndScannerTest extends Test[Any]:
         version = Long.MaxValue,
         pos = Long.MaxValue - 1L,
         id = "evt-json-1",
-        streamType = Maybe.Present(StreamType.parse("agent_session").toOption.get),
+        streamType = Maybe.Present(StreamType.parse("agent_session").mustOk),
         metadata = meta,
         recordedAt = Long.MaxValue - 2L,
         payload = Payload.Json(
@@ -63,7 +66,7 @@ class JsonlCodecAndScannerTest extends Test[Any]:
         )
       )
 
-      val encodedJson = JsonlCodec.encodeEventLine(jsonEvt).toOption.get
+      val encodedJson = JsonlCodec.encodeEventLine(jsonEvt).mustOk
       assert(!encodedJson.contains("\n"))
       assert(!encodedJson.contains("\r"))
       assert(encodedJson.contains("\"payload\":{\"json\":"))
@@ -71,7 +74,7 @@ class JsonlCodecAndScannerTest extends Test[Any]:
       assert(encodedJson.contains("9007199254740993"))
       assert(!encodedJson.contains("\"batch\""))
 
-      val decodedJson = JsonlCodec.decodeEventLine(encodedJson).toOption.get
+      val decodedJson = JsonlCodec.decodeEventLine(encodedJson).mustOk
       assert(decodedJson.event == jsonEvt)
       assert(decodedJson.batch == Maybe.Absent)
 
@@ -83,52 +86,52 @@ class JsonlCodecAndScannerTest extends Test[Any]:
         id = "evt-bin-2",
         payload = Payload.Binary(
           rawBytes,
-          ContentType.parse("application/octet-stream").toOption.get
+          ContentType.parse("application/octet-stream").mustOk
         )
       )
-      val bp = BatchPosition.parse(0, 2).toOption.get
-      val encodedBin = JsonlCodec.encodeEventLine(binEvt, Maybe.Present(bp)).toOption.get
+      val bp = BatchPosition.parse(0, 2).mustOk
+      val encodedBin = JsonlCodec.encodeEventLine(binEvt, Maybe.Present(bp)).mustOk
       assert(encodedBin.contains("\"payload\":{\"binary\":"))
       assert(encodedBin.contains("\"batch\":{\"index\":0,\"size\":2}"))
       assert(!encodedBin.contains("\"metadata\""))
       assert(!encodedBin.contains("\"stream_type\""))
 
-      val decodedBin = JsonlCodec.decodeEventLine(encodedBin).toOption.get
+      val decodedBin = JsonlCodec.decodeEventLine(encodedBin).mustOk
       assert(decodedBin.event == binEvt)
       assert(decodedBin.batch == Maybe.Present(bp))
     }
 
     "decodes and re-encodes MoonBit v1 golden documents for event, manifest, checkpoint, and snapshot" in {
       val moonManifest = """{"format_version":1,"layout":"per_stream"}"""
-      val m = JsonlCodec.decodeManifest(moonManifest).toOption.get
+      val m = JsonlCodec.decodeManifest(moonManifest).mustOk
       assert(m.formatVersion == 1 && m.layout == JsonlLayout.PerStream)
       assert(JsonlCodec.encodeManifest(m) == moonManifest)
 
       val moonCheckpoint =
         """{"v":1,"projection_name":"session-audit","global_position":9223372036854775807,"updated_at":1733600000000}"""
-      val cp = JsonlCodec.decodeCheckpoint(moonCheckpoint).toOption.get
+      val cp = JsonlCodec.decodeCheckpoint(moonCheckpoint).mustOk
       assert(cp.globalPosition.toLong == Long.MaxValue)
-      assert(JsonlCodec.encodeCheckpoint(cp) == Right(moonCheckpoint))
+      assert(JsonlCodec.encodeCheckpoint(cp) == Result.Success(moonCheckpoint))
 
       val moonSnapshot =
         """{"v":1,"stream_id":"session-1","stream_version":50,"schema_version":2,"recorded_at":1733600000000,"payload":{"json":{"ok":true}}}"""
-      val snap = JsonlCodec.decodeSnapshot(moonSnapshot).toOption.get
+      val snap = JsonlCodec.decodeSnapshot(moonSnapshot).mustOk
       assert(snap.streamVersion.toLong == 50L)
-      assert(JsonlCodec.encodeSnapshot(snap) == Right(moonSnapshot))
+      assert(JsonlCodec.encodeSnapshot(snap) == Result.Success(moonSnapshot))
 
       val moonEvent =
         """{"v":1,"global_position":1,"stream_id":"s1","stream_version":1,"event_id":"e1","event_type":"t1","schema_version":1,"recorded_at":1700000000001,"payload":{"json":{"n":1}}}"""
-      val evt = JsonlCodec.decodeEventLine(moonEvent).toOption.get
-      assert(JsonlCodec.encodeEventLine(evt.event) == Right(moonEvent))
+      val evt = JsonlCodec.decodeEventLine(moonEvent).mustOk
+      assert(JsonlCodec.encodeEventLine(evt.event) == Result.Success(moonEvent))
 
       // Future manifest with known OR unknown layout token returns UnsupportedRecordVersion (P2-4).
       assert(
         JsonlCodec.decodeManifest("""{"format_version":2,"layout":"single_log"}""") ==
-          Left(JsonlFormatError.UnsupportedRecordVersion(2, 1))
+          Result.Failure(JsonlFormatError.UnsupportedRecordVersion(2, 1))
       )
       assert(
         JsonlCodec.decodeManifest("""{"format_version":2,"layout":"future_sharded"}""") ==
-          Left(JsonlFormatError.UnsupportedRecordVersion(2, 1))
+          Result.Failure(JsonlFormatError.UnsupportedRecordVersion(2, 1))
       )
     }
 
@@ -151,15 +154,15 @@ class JsonlCodecAndScannerTest extends Test[Any]:
       )
       badValues.foreach { bad =>
         val evt = makeEvent(payload = Payload.Json(bad))
-        assert(JsonlCodec.encodeEventLine(evt).isLeft)
+        assert(JsonlCodec.encodeEventLine(evt).isFailure)
         val snap = Snapshot(
-          streamId = StreamId.parse("s1").toOption.get,
+          streamId = StreamId.parse("s1").mustOk,
           streamVersion = StreamVersion.first,
           schemaVersion = SchemaVersion.first,
           payload = Payload.Json(bad),
-          recordedAt = Timestamp.parse(0L).toOption.get
+          recordedAt = Timestamp.parse(0L).mustOk
         )
-        assert(JsonlCodec.encodeSnapshot(snap).isLeft)
+        assert(JsonlCodec.encodeSnapshot(snap).isFailure)
       }
 
       // Depth round-trip boundary: payload depth 510 (+2 envelope levels = 512) encodes AND decodes
@@ -172,13 +175,13 @@ class JsonlCodecAndScannerTest extends Test[Any]:
       val depth510 = nestEmptyArrays(509)
       val depth511 = nestEmptyArrays(510)
       val okLine = JsonlCodec.encodeEventLine(makeEvent(payload = Payload.Json(depth510)))
-      assert(okLine.isRight)
-      assert(JsonlCodec.decodeEventLine(okLine.toOption.get).isRight)
-      assert(JsonlCodec.encodeEventLine(makeEvent(payload = Payload.Json(depth511))).isLeft)
+      assert(okLine.isSuccess)
+      assert(JsonlCodec.decodeEventLine(okLine.mustOk).isSuccess)
+      assert(JsonlCodec.encodeEventLine(makeEvent(payload = Payload.Json(depth511))).isFailure)
       assert(
         JsonlCodec
           .validatePersistableJsonWith(nestEmptyArrays(3), maxDepth = 3, maxCollectionEntries = 10)
-          .isLeft
+          .isFailure
       )
     }
 
@@ -194,8 +197,8 @@ class JsonlCodecAndScannerTest extends Test[Any]:
       )
       badIntCoords.foreach { line =>
         JsonlCodec.decodeEventLine(line) match
-          case Left(JsonlFormatError.InvalidField("global_position", _)) => assert(true)
-          case other                                                     =>
+          case Result.Failure(JsonlFormatError.InvalidField("global_position", _)) => assert(true)
+          case other                                                               =>
             assert(false, s"expected InvalidField(global_position) for $line, got $other")
       }
 
@@ -211,13 +214,13 @@ class JsonlCodecAndScannerTest extends Test[Any]:
       )
       badJsonLines.foreach { line =>
         JsonlCodec.decodeEventLine(line) match
-          case Left(JsonlFormatError.InvalidJson(_)) => assert(true)
+          case Result.Failure(JsonlFormatError.InvalidJson(_)) => assert(true)
           case other => assert(false, s"expected InvalidJson for $line, got $other")
       }
 
       // Valid escaped controls & paired surrogate escape accepted.
       val goodEscapes = s"""$base{"json":"a\\u0000b\\nc\\uD83C\\uDF19"}}"""
-      assert(JsonlCodec.decodeEventLine(goodEscapes).isRight)
+      assert(JsonlCodec.decodeEventLine(goodEscapes).isSuccess)
 
       // Duplicate envelope keys and union keys rejected.
       assert(
@@ -225,61 +228,61 @@ class JsonlCodecAndScannerTest extends Test[Any]:
           .decodeEventLine(
             """{"v":1,"v":2,"global_position":1,"stream_id":"s1","stream_version":1,"event_id":"e1","event_type":"t1","schema_version":1,"recorded_at":1,"payload":{"json":1}}"""
           )
-          .isLeft
+          .isFailure
       )
       assert(
-        JsonlCodec.decodeEventLine(s"""$base{"json":1,"json":2}}""").isLeft
+        JsonlCodec.decodeEventLine(s"""$base{"json":1,"json":2}}""").isFailure
       )
       assert(
         JsonlCodec.decodeEventLine(s"""$base{}}""") match
-          case Left(JsonlFormatError.InvalidPayloadUnion(_)) => true
-          case _                                             => false
+          case Result.Failure(JsonlFormatError.InvalidPayloadUnion(_)) => true
+          case _                                                       => false
       )
       assert(
         JsonlCodec
           .decodeEventLine(
             s"""$base{"json":1,"binary":{"content_type":"a/b","data_base64":""}}}"""
           ) match
-          case Left(JsonlFormatError.InvalidPayloadUnion(_)) => true
-          case _                                             => false
+          case Result.Failure(JsonlFormatError.InvalidPayloadUnion(_)) => true
+          case _                                                       => false
       )
       assert(
         JsonlCodec.decodeEventLine(s"""$base{"xml":"<a/>"}}""") match
-          case Left(JsonlFormatError.InvalidPayloadUnion(_)) => true
-          case _                                             => false
+          case Result.Failure(JsonlFormatError.InvalidPayloadUnion(_)) => true
+          case _                                                       => false
       )
 
       // Depth boundary: 500 levels accepted (within maxJsonDepth = 512), 515 rejected.
       val deepOk = ("[" * 500) + "1" + ("]" * 500)
-      assert(JsonlCodec.decodeEventLine(s"""$base{"json":$deepOk}}""").isRight)
+      assert(JsonlCodec.decodeEventLine(s"""$base{"json":$deepOk}}""").isSuccess)
       val deepBad = ("[" * 515) + "1" + ("]" * 515)
-      assert(JsonlCodec.decodeEventLine(s"""$base{"json":$deepBad}}""").isLeft)
+      assert(JsonlCodec.decodeEventLine(s"""$base{"json":$deepBad}}""").isFailure)
 
       // Effective collection entry limit helper check (both JSON collections and custom metadata).
       assert(
-        JsonlCodec.validateRfc8259Json("[1,2]", maxDepth = 16, maxCollectionEntries = 1).isLeft
+        JsonlCodec.validateRfc8259Json("[1,2]", maxDepth = 16, maxCollectionEntries = 1).isFailure
       )
       assert(
         JsonlCodec
           .validateRfc8259Json("""{"x":1,"y":2}""", maxDepth = 16, maxCollectionEntries = 1)
-          .isLeft
+          .isFailure
       )
       val metaTwo = EventMetadata.empty.withCustom("a", "1").withCustom("b", "2")
-      assert(JsonlCodec.validateMetadataForEncodeWith(metaTwo, maxCollectionEntries = 2).isRight)
+      assert(JsonlCodec.validateMetadataForEncodeWith(metaTwo, maxCollectionEntries = 2).isSuccess)
       assert(
         JsonlCodec.validateMetadataForEncodeWith(metaTwo, maxCollectionEntries = 1) match
-          case Left(JsonlFormatError.InvalidField("metadata.custom", _)) => true
-          case _                                                         => false
+          case Result.Failure(JsonlFormatError.InvalidField("metadata.custom", _)) => true
+          case _                                                                   => false
       )
     }
 
     "enforces strict Base64 matrix matching MoonBit v1 reader parity" in {
-      assert(JsonlCodec.decodeBase64Strict("") == Right(Chunk.empty))
-      assert(JsonlCodec.decodeBase64Strict("AA==") == Right(Chunk(0.toByte)))
-      assert(JsonlCodec.decodeBase64Strict("AAA=") == Right(Chunk(0.toByte, 0.toByte)))
+      assert(JsonlCodec.decodeBase64Strict("") == Result.Success(Chunk.empty))
+      assert(JsonlCodec.decodeBase64Strict("AA==") == Result.Success(Chunk(0.toByte)))
+      assert(JsonlCodec.decodeBase64Strict("AAA=") == Result.Success(Chunk(0.toByte, 0.toByte)))
       // MoonBit v1 unpadded 2/3-char groups accepted on read; encode writes canonical padded.
-      assert(JsonlCodec.decodeBase64Strict("AA") == Right(Chunk(0.toByte)))
-      assert(JsonlCodec.decodeBase64Strict("AAA") == Right(Chunk(0.toByte, 0.toByte)))
+      assert(JsonlCodec.decodeBase64Strict("AA") == Result.Success(Chunk(0.toByte)))
+      assert(JsonlCodec.decodeBase64Strict("AAA") == Result.Success(Chunk(0.toByte, 0.toByte)))
       assert(JsonlCodec.encodeBase64(Chunk(0.toByte)) == "AA==")
       assert(JsonlCodec.encodeBase64(Chunk(0.toByte, 0.toByte)) == "AAA=")
 
@@ -300,8 +303,9 @@ class JsonlCodecAndScannerTest extends Test[Any]:
       )
       invalidBase64.foreach { raw =>
         JsonlCodec.decodeBase64Strict(raw) match
-          case Left(JsonlFormatError.InvalidField("payload.binary.data_base64", _)) => assert(true)
-          case other                                                                =>
+          case Result.Failure(JsonlFormatError.InvalidField("payload.binary.data_base64", _)) =>
+            assert(true)
+          case other =>
             assert(
               false,
               s"expected InvalidField(payload.binary.data_base64) for '$raw', got $other"
@@ -310,12 +314,12 @@ class JsonlCodecAndScannerTest extends Test[Any]:
     }
 
     "enforces strict RFC 3629 UTF-8 decoding and rejects mixed-stream encodeEventBatch" in {
-      assert(JsonlCodec.decodeUtf8Strict(utf8("hello é🌙\uD83F\uDFFF")).isRight)
+      assert(JsonlCodec.decodeUtf8Strict(utf8("hello é🌙\uD83F\uDFFF")).isSuccess)
       // Valid U+10FFFF (F4 8F BF BF)
       assert(
         JsonlCodec
           .decodeUtf8Strict(Chunk(0xf4.toByte, 0x8f.toByte, 0xbf.toByte, 0xbf.toByte))
-          .isRight
+          .isSuccess
       )
       // Overlong, surrogate, out-of-range, truncated, stray continuation
       val badUtf8 = Chunk(
@@ -325,13 +329,13 @@ class JsonlCodecAndScannerTest extends Test[Any]:
         Chunk(0xe2.toByte, 0x82.toByte),
         Chunk(0x80.toByte)
       )
-      badUtf8.foreach(raw => assert(JsonlCodec.decodeUtf8Strict(raw).isLeft))
+      badUtf8.foreach(raw => assert(JsonlCodec.decodeUtf8Strict(raw).isFailure))
 
       val e1 = makeEvent(stream = "s1", version = 1L, pos = 1L, id = "e1")
       val e2 = makeEvent(stream = "s2", version = 1L, pos = 2L, id = "e2")
       assert(JsonlCodec.encodeEventBatch(Chunk(e1, e2)) match
-        case Left(JsonlFormatError.InvalidBatchFraming(_)) => true
-        case _                                             => false)
+        case Result.Failure(JsonlFormatError.InvalidBatchFraming(_)) => true
+        case _                                                       => false)
     }
   }
 
@@ -340,9 +344,9 @@ class JsonlCodecAndScannerTest extends Test[Any]:
       val e1 = makeEvent(stream = "s1", version = 1L, pos = 1L, id = "e1")
       val e2 = makeEvent(stream = "s1", version = 2L, pos = 2L, id = "e2")
       val e3 = makeEvent(stream = "s1", version = 3L, pos = 3L, id = "e3")
-      val b1 = JsonlCodec.encodeEventBatch(Chunk(e1)).toOption.get
-      val b2 = JsonlCodec.encodeEventBatch(Chunk(e2, e3)).toOption.get
-      val base100 = ByteOffset.parse(100L).toOption.get
+      val b1 = JsonlCodec.encodeEventBatch(Chunk(e1)).mustOk
+      val b2 = JsonlCodec.encodeEventBatch(Chunk(e2, e3)).mustOk
+      val base100 = ByteOffset.parse(100L).mustOk
 
       // Complete single + multi-event batches with exact offsets.
       LogScanner.scanLogBytes(b1 ++ b2, base100) match
@@ -353,7 +357,7 @@ class JsonlCodecAndScannerTest extends Test[Any]:
         case other => assert(false, s"expected Complete, got $other")
 
       // CRLF excludes \r from byteLength while advancing nextOffset by 2.
-      val line1 = JsonlCodec.encodeEventLine(e1).toOption.get
+      val line1 = JsonlCodec.encodeEventLine(e1).mustOk
       val crlfBytes = utf8(s"$line1\r\n")
       LogScanner.scanLogBytes(crlfBytes) match
         case LogScanOutcome.Complete(recs, nextOffset) =>
@@ -380,8 +384,8 @@ class JsonlCodecAndScannerTest extends Test[Any]:
         case _ => false)
       val partialBatchLine =
         JsonlCodec
-          .encodeEventLine(e2, Maybe.Present(BatchPosition.parse(0, 2).toOption.get))
-          .toOption
+          .encodeEventLine(e2, Maybe.Present(BatchPosition.parse(0, 2).mustOk))
+          .toMaybe
           .get
       assert(LogScanner.scanLogBytes(b1 ++ utf8(s"$partialBatchLine\n")) match
         case LogScanOutcome.TornTail(recs, validPrefix, _) =>
@@ -409,8 +413,8 @@ class JsonlCodecAndScannerTest extends Test[Any]:
       // Raw final-line StreamId mismatch in a multi-event batch is fatal MidFileCorruption.
       val otherStreamEvt = makeEvent(stream = "s2", version = 1L, pos = 3L, id = "e3")
       val wrongStreamLine2 = JsonlCodec
-        .encodeEventLine(otherStreamEvt, Maybe.Present(BatchPosition.parse(1, 2).toOption.get))
-        .toOption
+        .encodeEventLine(otherStreamEvt, Maybe.Present(BatchPosition.parse(1, 2).mustOk))
+        .toMaybe
         .get
       assert(
         LogScanner.scanLogBytes(utf8(s"$partialBatchLine\n$wrongStreamLine2\n")) match
@@ -427,15 +431,15 @@ class JsonlCodecAndScannerTest extends Test[Any]:
         case _                                         => false)
 
       // P2.4 OffsetOverflow boundary matrix.
-      val maxOff = ByteOffset.parse(Long.MaxValue).toOption.get
+      val maxOff = ByteOffset.parse(Long.MaxValue).mustOk
       assert(
         LogScanner.scanLogBytes(Chunk.empty, maxOff) == LogScanOutcome.Complete(Chunk.empty, maxOff)
       )
-      val exactFitBase = ByteOffset.parse(Long.MaxValue - b1.size.toLong).toOption.get
+      val exactFitBase = ByteOffset.parse(Long.MaxValue - b1.size.toLong).mustOk
       assert(LogScanner.scanLogBytes(b1, exactFitBase) match
         case LogScanOutcome.Complete(recs, next) => recs.size == 1 && next == maxOff
         case _                                   => false)
-      val overflowBase = ByteOffset.parse(Long.MaxValue - b1.size.toLong + 1L).toOption.get
+      val overflowBase = ByteOffset.parse(Long.MaxValue - b1.size.toLong + 1L).mustOk
       assert(LogScanner.scanLogBytes(b1, overflowBase) match
         case LogScanOutcome.OffsetOverflow(1, _) => true
         case _                                   => false)
@@ -448,11 +452,11 @@ class JsonlCodecAndScannerTest extends Test[Any]:
       val e1 = makeEvent(version = 1L, pos = 1L, id = "e1")
       val e2 = makeEvent(version = 2L, pos = 2L, id = "e2")
       val e3 = makeEvent(version = 3L, pos = 3L, id = "e3")
-      val batch2 = JsonlCodec.encodeEventBatch(Chunk(e1, e2)).toOption.get
-      val single3 = JsonlCodec.encodeEventBatch(Chunk(e3)).toOption.get
+      val batch2 = JsonlCodec.encodeEventBatch(Chunk(e1, e2)).mustOk
+      val single3 = JsonlCodec.encodeEventBatch(Chunk(e3)).mustOk
       val line1 = JsonlCodec
-        .encodeEventLine(e1, Maybe.Present(BatchPosition.parse(0, 2).toOption.get))
-        .toOption
+        .encodeEventLine(e1, Maybe.Present(BatchPosition.parse(0, 2).mustOk))
+        .toMaybe
         .get
       val v2Line =
         """{"v":2,"global_position":9,"stream_id":"s1","stream_version":9,"event_id":"e9","event_type":"t","recorded_at":1,"payload":{"json":1}}"""
@@ -475,8 +479,9 @@ class JsonlCodecAndScannerTest extends Test[Any]:
           else
             val nextEnd = math.min(bytes.size, pos + chunkSize)
             state.feed(bytes.slice(pos, nextEnd)) match
-              case Left(terminal)   => terminal
-              case Right(nextState) => loop(nextEnd, nextState)
+              case Result.Failure(terminal)  => terminal
+              case Result.Success(nextState) => loop(nextEnd, nextState)
+              case Result.Panic(cause)       => throw cause
         loop(0, LogScanner.Incremental.init(ByteOffset.zero))
 
       val chunkSizes = Chunk(1, 7, 37, 128, 1024)

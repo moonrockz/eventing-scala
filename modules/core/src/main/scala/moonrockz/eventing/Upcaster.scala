@@ -1,6 +1,7 @@
 package moonrockz.eventing
 
 import kyo.Chunk
+import kyo.Result
 import scala.annotation.tailrec
 
 /** Typed failure returned during `EventCodec` encoding, decoding, or `Upcaster` schema evolution.
@@ -27,7 +28,7 @@ enum CodecError:
 
 /** Pure transformation step that upgrades an `(EventType, Payload)` pair or returns a `CodecError`.
   */
-type Upcast = (EventType, Payload) => Either[CodecError, (EventType, Payload)]
+type Upcast = (EventType, Payload) => Result[CodecError, (EventType, Payload)]
 
 /** Pure read-time event transformation that upgrades older `(EventType, Payload)` values to newer
   * schemas without changing stored events.
@@ -49,16 +50,17 @@ object Upcaster:
     */
   def forEventType(
       target: EventType,
-      transform: Payload => Either[CodecError, (EventType, Payload)]
+      transform: Payload => Result[CodecError, (EventType, Payload)]
   ): Upcaster =
     Upcaster { (eventType, payload) =>
       if eventType == target then transform(payload)
-      else Right((eventType, payload))
+      else Result.succeed((eventType, payload))
     }
 
   /** Composes an ordered `Chunk` of `Upcaster` values from left to right into one `Upcaster`.
     *
-    * An empty `Chunk` acts as `Upcaster.identity`. Execution stops at the first `Left(CodecError)`.
+    * An empty `Chunk` acts as `Upcaster.identity`. Execution stops at the first
+    * `Result.Failure(CodecError)`.
     */
   def pipeline(upcasters: Chunk[Upcaster]): Upcaster =
     new Upcaster(upcasters.flatMap(_.steps))
@@ -66,12 +68,12 @@ object Upcaster:
   extension (self: Upcaster)
     /** Applies each step of this `Upcaster` in order using fixed stack depth.
       *
-      * Stops at the first `Left(CodecError)` and does not run later steps.
+      * Stops at the first `Result.Failure(CodecError)` and does not run later steps.
       */
     def apply(
         eventType: EventType,
         payload: Payload
-    ): Either[CodecError, (EventType, Payload)] =
+    ): Result[CodecError, (EventType, Payload)] =
       val total = self.steps.length
 
       @tailrec
@@ -79,13 +81,14 @@ object Upcaster:
           index: Int,
           currentType: EventType,
           currentPayload: Payload
-      ): Either[CodecError, (EventType, Payload)] =
-        if index >= total then Right((currentType, currentPayload))
+      ): Result[CodecError, (EventType, Payload)] =
+        if index >= total then Result.succeed((currentType, currentPayload))
         else
           self.steps(index)(currentType, currentPayload) match
-            case left @ Left(_)                 => left
-            case Right((nextType, nextPayload)) =>
+            case Result.Success((nextType, nextPayload)) =>
               loop(index + 1, nextType, nextPayload)
+            case Result.Failure(err) => Result.fail(err)
+            case panic: Result.Panic => panic
 
       loop(0, eventType, payload)
 

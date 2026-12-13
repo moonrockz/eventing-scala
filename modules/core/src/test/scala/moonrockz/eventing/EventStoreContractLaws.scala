@@ -33,21 +33,27 @@ class EventStoreContractLaws extends PropertyTest[Any]:
   private val signedIntGen: Gen[Int] = genIntRange(-10_000, 10_000)
 
   private val streamId =
-    StreamId.parse("law-stream").fold(e => throw new AssertionError(e.toString), identity)
+    StreamId
+      .parse("law-stream")
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
   private val eventId =
-    EventId.parse("law-evt").fold(e => throw new AssertionError(e.toString), identity)
+    EventId
+      .parse("law-evt")
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
   private val eventType =
-    EventType.parse("law.event.v1").fold(e => throw new AssertionError(e.toString), identity)
+    EventType
+      .parse("law.event.v1")
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   "RetryPolicy laws" - {
     "positive maxAttempts round-trip and preserve ordering" - {
       forAll(positiveIntGen, positiveIntGen) { (a, b) =>
         val pa = RetryPolicy.parse(a)
         val pb = RetryPolicy.parse(b)
-        assert(pa.map(_.maxAttempts) == Right(a))
-        assert(pb.map(_.maxAttempts) == Right(b))
+        assert(pa.map(_.maxAttempts) == Result.Success(a))
+        assert(pb.map(_.maxAttempts) == Result.Success(b))
         (pa, pb) match
-          case (Right(ra), Right(rb)) =>
+          case (Result.Success(ra), Result.Success(rb)) =>
             assert(summon[Ordering[RetryPolicy]].compare(ra, rb).sign == a.compare(b).sign)
           case _ =>
             assert(false)
@@ -56,7 +62,7 @@ class EventStoreContractLaws extends PropertyTest[Any]:
 
     "non-positive maxAttempts are rejected with NonPositiveMaxAttempts" - {
       forAll(nonPositiveIntGen) { n =>
-        assert(RetryPolicy.parse(n) == Left(RetryPolicyError.NonPositiveMaxAttempts(n)))
+        assert(RetryPolicy.parse(n) == Result.Failure(RetryPolicyError.NonPositiveMaxAttempts(n)))
       }
     }
   }
@@ -65,12 +71,16 @@ class EventStoreContractLaws extends PropertyTest[Any]:
     "positive intervals match threshold algebra and non-positive intervals are rejected" - {
       forAll(positiveIntGen, positiveLongGen, positiveLongGen) { (interval, prevRaw, deltaRaw) =>
         val policy =
-          SnapshotPolicy.every(interval).fold(e => throw new AssertionError(e.toString), identity)
+          SnapshotPolicy
+            .every(interval)
+            .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
         val prev =
-          StreamVersion.parse(prevRaw).fold(e => throw new AssertionError(e.toString), identity)
+          StreamVersion
+            .parse(prevRaw)
+            .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
         val next = StreamVersion
           .parse(prevRaw + deltaRaw)
-          .fold(e => throw new AssertionError(e.toString), identity)
+          .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
         assert(policy.interval == Maybe.Present(interval))
         assert(!SnapshotPolicy.never.shouldSnapshot(Maybe.Present(prev), next))
@@ -83,7 +93,9 @@ class EventStoreContractLaws extends PropertyTest[Any]:
 
     "non-positive intervals fail with NonPositiveInterval" - {
       forAll(nonPositiveIntGen) { n =>
-        assert(SnapshotPolicy.every(n) == Left(SnapshotPolicyError.NonPositiveInterval(n)))
+        assert(
+          SnapshotPolicy.every(n) == Result.Failure(SnapshotPolicyError.NonPositiveInterval(n))
+        )
       }
     }
   }
@@ -92,18 +104,17 @@ class EventStoreContractLaws extends PropertyTest[Any]:
     "round-trips matching SchemaVersion and returns empty on differing SchemaVersion" - {
       forAll(signedIntGen, positiveIntGen, positiveIntGen) { (state, v1Raw, v2Raw) =>
         val v1 =
-          SchemaVersion.parse(v1Raw).fold(e => throw new AssertionError(e.toString), identity)
+          SchemaVersion
+            .parse(v1Raw)
+            .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
         val v2 = SchemaVersion
           .parse(if v2Raw == v1Raw then v1Raw + 1 else v2Raw)
-          .fold(
-            e => throw new AssertionError(e.toString),
-            identity
-          )
+          .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
         val codec1 = SnapshotCodec.instance[Int](schemaVersion = v1)(
-          encode = n => Right(Payload.Json(Structure.Value.Integer(n.toLong))),
+          encode = n => Result.succeed(Payload.Json(Structure.Value.Integer(n.toLong))),
           decode = {
-            case Payload.Json(Structure.Value.Integer(x)) => Right(x.toInt)
-            case _ => Left(CodecError.MalformedPayload(eventType, "bad"))
+            case Payload.Json(Structure.Value.Integer(x)) => Result.succeed(x.toInt)
+            case _ => Result.fail(CodecError.MalformedPayload(eventType, "bad"))
           }
         )
         val codec2 = SnapshotCodec.instance[Int](schemaVersion = v2)(
@@ -112,9 +123,9 @@ class EventStoreContractLaws extends PropertyTest[Any]:
         )
         val snap = codec1
           .encodeSnapshot(streamId, StreamVersion.first, state, Timestamp.zero)
-          .fold(e => throw new AssertionError(e.toString), identity)
-        assert(codec1.decodeSnapshot(snap) == Right(Maybe.Present(state)))
-        assert(codec2.decodeSnapshot(snap) == Right(Maybe.empty))
+          .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
+        assert(codec1.decodeSnapshot(snap) == Result.Success(Maybe.Present(state)))
+        assert(codec2.decodeSnapshot(snap) == Result.Success(Maybe.empty))
       }
     }
   }
@@ -123,10 +134,17 @@ class EventStoreContractLaws extends PropertyTest[Any]:
     "with* updaters modify only the targeted field and leave originals unchanged" - {
       forAll(positiveLongGen, positiveIntGen) { (verRaw, bsRaw) =>
         val ver =
-          StreamVersion.parse(verRaw).fold(e => throw new AssertionError(e.toString), identity)
+          StreamVersion
+            .parse(verRaw)
+            .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
         val pos =
-          GlobalPosition.parse(verRaw).fold(e => throw new AssertionError(e.toString), identity)
-        val bs = BatchSize.parse(bsRaw).fold(e => throw new AssertionError(e.toString), identity)
+          GlobalPosition
+            .parse(verRaw)
+            .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
+        val bs =
+          BatchSize
+            .parse(bsRaw)
+            .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
         val rs0 = ReadStreamOptions.default
         val rs1 = rs0.withFromVersion(Maybe.Present(ver))
@@ -183,20 +201,20 @@ class EventStoreContractLaws extends PropertyTest[Any]:
       forAll(genIntRange(-10, 10)) { cmd =>
         given EventCodec[Int] = EventCodec.instance(
           encode = n =>
-            Right(
+            Result.succeed(
               EncodedEvent(eventType, payload = Payload.Json(Structure.Value.Integer(n.toLong)))
             ),
           decode = (_, p) =>
             p match
-              case Payload.Json(Structure.Value.Integer(v)) => Right(v.toInt)
-              case _ => Left(CodecError.MalformedPayload(eventType, "bad"))
+              case Payload.Json(Structure.Value.Integer(v)) => Result.succeed(v.toInt)
+              case _ => Result.fail(CodecError.MalformedPayload(eventType, "bad"))
         )
         val decider = Decider[Int, Int, Int, String](
           initial = 0,
           decide = (c, _) =>
-            if c < 0 then Left("negative")
-            else if c == 0 then Right(Chunk.empty)
-            else Right(Chunk(c)),
+            if c < 0 then Result.fail("negative")
+            else if c == 0 then Result.succeed(Chunk.empty)
+            else Result.succeed(Chunk(c)),
           evolve = (s, e) => s + e
         )
         val store = new EventStore:
@@ -211,10 +229,9 @@ class EventStoreContractLaws extends PropertyTest[Any]:
                 eventId = p.eventId,
                 streamId = sId,
                 streamType = st,
-                streamVersion =
-                  StreamVersion.parse(i.toLong + 1L).fold(_ => StreamVersion.first, identity),
+                streamVersion = StreamVersion.parse(i.toLong + 1L).getOrElse(StreamVersion.first),
                 globalPosition =
-                  GlobalPosition.parse(i.toLong + 1L).fold(_ => GlobalPosition.first, identity),
+                  GlobalPosition.parse(i.toLong + 1L).getOrElse(GlobalPosition.first),
                 eventType = p.eventType,
                 recordedAt = Timestamp.zero,
                 data = p.payload

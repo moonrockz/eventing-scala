@@ -10,7 +10,7 @@ import moonrockz.eventing.EventId
 
 class SequentialIdGeneratorTest extends Test[Any]:
   private def mustEventId(raw: String): EventId =
-    EventId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    EventId.parse(raw).fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def unwrap[A, E](res: Result[E, A]): A < Abort[Nothing] =
     res.fold[A < Abort[Nothing]](
@@ -56,27 +56,28 @@ class SequentialIdGeneratorTest extends Test[Any]:
         init257 <- Abort.run[SequentialIdGeneratorError](SequentialIdGenerator.init(overlong257))
       yield
         assert(
-          SequentialIdGenerator.parsePrefix("") == Left(SequentialIdGeneratorError.EmptyPrefix(""))
+          SequentialIdGenerator.parsePrefix("") ==
+            Result.Failure(SequentialIdGeneratorError.EmptyPrefix(""))
         )
         assert(
           SequentialIdGenerator.parsePrefix(" \u0085\u3000 ") ==
-            Left(SequentialIdGeneratorError.EmptyPrefix(" \u0085\u3000 "))
+            Result.Failure(SequentialIdGeneratorError.EmptyPrefix(" \u0085\u3000 "))
         )
         assert(
           SequentialIdGenerator.parsePrefix("\u00a0evt") ==
-            Left(SequentialIdGeneratorError.SurroundingWhitespace("\u00a0evt"))
+            Result.Failure(SequentialIdGeneratorError.SurroundingWhitespace("\u00a0evt"))
         )
         assert(
           SequentialIdGenerator.parsePrefix("evt\u3000") ==
-            Left(SequentialIdGeneratorError.SurroundingWhitespace("evt\u3000"))
+            Result.Failure(SequentialIdGeneratorError.SurroundingWhitespace("evt\u3000"))
         )
         assert(
           SequentialIdGenerator.parsePrefix("evt\u0007") ==
-            Left(SequentialIdGeneratorError.ControlCharacter("evt\u0007"))
+            Result.Failure(SequentialIdGeneratorError.ControlCharacter("evt\u0007"))
         )
         assert(
           SequentialIdGenerator.parsePrefix(overlong237) ==
-            Left(
+            Result.Failure(
               SequentialIdGeneratorError.PrefixTooLong(
                 overlong237,
                 SequentialIdGenerator.maxPrefixLength,
@@ -86,7 +87,7 @@ class SequentialIdGeneratorTest extends Test[Any]:
         )
         assert(
           SequentialIdGenerator.parsePrefix(overlong257) ==
-            Left(
+            Result.Failure(
               SequentialIdGeneratorError.PrefixTooLong(
                 overlong257,
                 SequentialIdGenerator.maxPrefixLength,
@@ -97,7 +98,7 @@ class SequentialIdGeneratorTest extends Test[Any]:
         // Precedence: surrounding whitespace + control + overlong -> SurroundingWhitespace first
         assert(
           SequentialIdGenerator.parsePrefix(combo) ==
-            Left(SequentialIdGeneratorError.SurroundingWhitespace(combo))
+            Result.Failure(SequentialIdGeneratorError.SurroundingWhitespace(combo))
         )
         assert(initEmpty == Result.Failure(SequentialIdGeneratorError.EmptyPrefix("")))
         assert(

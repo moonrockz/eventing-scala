@@ -31,19 +31,16 @@ final class PgCheckpointStore private (
       pos <- rowOpt match
         case Maybe.Absent => (Maybe.empty: Maybe[GlobalPosition] < (Async & Abort[EventStoreError]))
         case Maybe.Present(row) =>
-          PgCodec.readRequiredLong(row, 0).flatMap {
-            case Left(err)  => Abort.fail(err)
-            case Right(raw) =>
-              Abort
-                .get(
-                  GlobalPosition
-                    .parse(raw)
-                    .left
-                    .map(e =>
-                      EventStoreError.StorageError(s"corrupt checkpoint last_seq_id $raw: $e")
-                    )
-                )
-                .map(Maybe.Present(_))
+          PgCodec.readRequiredLong(row, 0).flatMap(Abort.get).flatMap { raw =>
+            Abort
+              .get(
+                GlobalPosition
+                  .parse(raw)
+                  .mapFailure(e =>
+                    EventStoreError.StorageError(s"corrupt checkpoint last_seq_id $raw: $e")
+                  )
+              )
+              .map(Maybe.Present(_))
           }
     yield pos
 

@@ -37,43 +37,69 @@ import moonrockz.eventing.testing.FakeClock
 
 class SqliteFileDurabilityAcceptanceTest extends Test:
   private val startTs: Timestamp =
-    Timestamp.parse(1_700_000_000_000L).fold(e => throw new AssertionError(e.toString), identity)
+    Timestamp
+      .parse(1_700_000_000_000L)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustPath(raw: String): SqliteFilePath =
-    SqliteFilePath.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    SqliteFilePath
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustTimeout(ms: Int): BusyTimeout =
-    BusyTimeout.parse(ms).fold(e => throw new AssertionError(e.toString), identity)
+    BusyTimeout
+      .parse(ms)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustStreamId(raw: String): StreamId =
-    StreamId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    StreamId
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustStreamType(raw: String): StreamType =
-    StreamType.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    StreamType
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustEventId(raw: String): EventId =
-    EventId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    EventId
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustEventType(raw: String): EventType =
-    EventType.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    EventType
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustProjectionName(raw: String): ProjectionName =
-    ProjectionName.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    ProjectionName
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustContentType(raw: String): ContentType =
-    ContentType.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    ContentType
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustCorrelationId(raw: String): CorrelationId =
-    CorrelationId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    CorrelationId
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustCausationId(raw: String): CausationId =
-    CausationId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    CausationId
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustVersion(v: Long): StreamVersion =
-    StreamVersion.parse(v).fold(e => throw new AssertionError(e.toString), identity)
+    StreamVersion
+      .parse(v)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustPos(v: Long): GlobalPosition =
-    GlobalPosition.parse(v).fold(e => throw new AssertionError(e.toString), identity)
+    GlobalPosition
+      .parse(v)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def withTempDir[A, S](prefix: String)(body: String => A < (Async & S)): A < (Async & S) =
     Scope.run {
@@ -186,7 +212,9 @@ class SqliteFileDurabilityAcceptanceTest extends Test:
         val binSnap = Snapshot(
           stream,
           mustVersion(20),
-          SchemaVersion.parse(2).fold(e => throw new AssertionError(e.toString), identity),
+          SchemaVersion
+            .parse(2)
+            .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause),
           Payload
             .Binary(Chunk(1.toByte, 2.toByte, 3.toByte), mustContentType("application/x-snap")),
           startTs

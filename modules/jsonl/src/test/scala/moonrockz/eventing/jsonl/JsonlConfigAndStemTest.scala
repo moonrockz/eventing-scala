@@ -1,5 +1,7 @@
 package moonrockz.eventing.jsonl
 
+import JsonlTestSupport.*
+
 import java.nio.charset.StandardCharsets
 import kyo.*
 import kyo.test.*
@@ -14,62 +16,66 @@ class JsonlConfigAndStemTest extends Test[Async]:
 
   "JsonlConfig and JsonlRootDir" - {
     "enforces exact path precedence: empty -> control char -> edge whitespace" in {
-      assert(JsonlRootDir.parse("") == Left(JsonlConfigError.EmptyRootDir))
+      assert(JsonlRootDir.parse("") == Result.Failure(JsonlConfigError.EmptyRootDir))
       assert(
-        JsonlRootDir.parse(" /a\t") == Left(JsonlConfigError.InvalidRootDirControlChar(" /a\t"))
+        JsonlRootDir.parse(" /a\t") == Result.Failure(
+          JsonlConfigError.InvalidRootDirControlChar(" /a\t")
+        )
       )
       assert(
-        JsonlRootDir.parse("/a\u0000b") == Left(
+        JsonlRootDir.parse("/a\u0000b") == Result.Failure(
           JsonlConfigError.InvalidRootDirControlChar("/a\u0000b")
         )
       )
       assert(
-        JsonlRootDir.parse("/a\u007fb") == Left(
+        JsonlRootDir.parse("/a\u007fb") == Result.Failure(
           JsonlConfigError.InvalidRootDirControlChar("/a\u007fb")
         )
       )
       assert(
-        JsonlRootDir.parse(" /store") == Left(
+        JsonlRootDir.parse(" /store") == Result.Failure(
           JsonlConfigError.InvalidRootDirWhitespace(" /store")
         )
       )
       assert(
-        JsonlRootDir.parse("\u0085/store") == Left(
+        JsonlRootDir.parse("\u0085/store") == Result.Failure(
           JsonlConfigError.InvalidRootDirWhitespace("\u0085/store")
         )
       )
       assert(
-        JsonlRootDir.parse("\u00a0/store") == Left(
+        JsonlRootDir.parse("\u00a0/store") == Result.Failure(
           JsonlConfigError.InvalidRootDirWhitespace("\u00a0/store")
         )
       )
       assert(
-        JsonlRootDir.parse("/store\u3000") == Left(
+        JsonlRootDir.parse("/store\u3000") == Result.Failure(
           JsonlConfigError.InvalidRootDirWhitespace("/store\u3000")
         )
       )
       // Non-source whitespace (U+200B) and interior NBSP are accepted matching MoonBit pin.
-      assert(JsonlRootDir.parse("\u200b/store").isRight)
-      assert(JsonlRootDir.parse("/store/a\u00a0b").isRight)
+      assert(JsonlRootDir.parse("\u200b/store").isSuccess)
+      assert(JsonlRootDir.parse("/store/a\u00a0b").isSuccess)
     }
 
     "enforces LockTimeout and StaleLockTtl bounds and explicit layout config" in {
-      assert(LockTimeout.parse(-1) == Left(JsonlConfigError.NegativeLockTimeout(-1)))
-      assert(LockTimeout.parse(0).map(_.millis) == Right(0))
-      assert(LockTimeout.parse(3_600_000).map(_.millis) == Right(3_600_000))
+      assert(LockTimeout.parse(-1) == Result.Failure(JsonlConfigError.NegativeLockTimeout(-1)))
+      assert(LockTimeout.parse(0).map(_.millis) == Result.Success(0))
+      assert(LockTimeout.parse(3_600_000).map(_.millis) == Result.Success(3_600_000))
       assert(
-        LockTimeout.parse(3_600_001) == Left(
+        LockTimeout.parse(3_600_001) == Result.Failure(
           JsonlConfigError.LockTimeoutTooLarge(3_600_001, 3_600_000)
         )
       )
 
       assert(
-        StaleLockTtl.parse(999) == Left(JsonlConfigError.StaleLockTtlTooSmall(999, 1_000))
+        StaleLockTtl.parse(999) == Result.Failure(
+          JsonlConfigError.StaleLockTtlTooSmall(999, 1_000)
+        )
       )
-      assert(StaleLockTtl.parse(1_000).map(_.millis) == Right(1_000))
-      assert(StaleLockTtl.parse(3_600_000).map(_.millis) == Right(3_600_000))
+      assert(StaleLockTtl.parse(1_000).map(_.millis) == Result.Success(1_000))
+      assert(StaleLockTtl.parse(3_600_000).map(_.millis) == Result.Success(3_600_000))
       assert(
-        StaleLockTtl.parse(3_600_001) == Left(
+        StaleLockTtl.parse(3_600_001) == Result.Failure(
           JsonlConfigError.StaleLockTtlTooLarge(3_600_001, 3_600_000)
         )
       )
@@ -79,14 +85,14 @@ class JsonlConfigAndStemTest extends Test[Async]:
       assert(JsonlLayout.parse("other") == Maybe.Absent)
 
       for
-        clock <- FakeClock.init(Timestamp.parse(0L).toOption.get)
-        root = JsonlRootDir.parse("/tmp/store").toOption.get
+        clock <- FakeClock.init(Timestamp.parse(0L).mustOk)
+        root = JsonlRootDir.parse("/tmp/store").mustOk
         cfg = JsonlConfig.directory(root, clock.clock, JsonlLayout.PerStream)
         updated = cfg
           .withSyncPolicy(SyncPolicy.Full)
           .withRecoveryPolicy(RecoveryPolicy.Strict)
-          .withLockTimeout(LockTimeout.parse(250).toOption.get)
-          .withStaleLockTtl(StaleLockTtl.parse(10_000).toOption.get)
+          .withLockTimeout(LockTimeout.parse(250).mustOk)
+          .withStaleLockTtl(StaleLockTtl.parse(10_000).mustOk)
       yield
         assert(cfg.layout == JsonlLayout.PerStream)
         assert(cfg.syncPolicy == SyncPolicy.Data)
@@ -102,91 +108,91 @@ class JsonlConfigAndStemTest extends Test[Async]:
 
   "SafeFileStem" - {
     "matches MoonBit FNV-1a-64 golden digests and exact slug rules" in {
-      val stemA = SafeFileStem.forStream(StreamId.parse("A").toOption.get).toOption.get.value
+      val stemA = SafeFileStem.forStream(StreamId.parse("A").mustOk).mustOk.value
       assert(stemA == "a--af63fc4c860222ec")
 
       val stemUnicode =
-        SafeFileStem.forStream(StreamId.parse("é🌙").toOption.get).toOption.get.value
+        SafeFileStem.forStream(StreamId.parse("é🌙").mustOk).mustOk.value
       assert(stemUnicode == "id--53023fbdce8939a3")
 
       val stemUnderscore =
-        SafeFileStem.forStream(StreamId.parse("A_B").toOption.get).toOption.get.value
+        SafeFileStem.forStream(StreamId.parse("A_B").mustOk).mustOk.value
       assert(stemUnderscore.startsWith("a_b--"))
 
       // 47 'a' chars followed by ".b" caps at 48 ("aaa...a-") BEFORE trimming trailing '-' -> 47 'a's.
-      val boundaryId = StreamId.parse(("a" * 47) + ".b").toOption.get
-      val boundaryStem = SafeFileStem.forStream(boundaryId).toOption.get.value
+      val boundaryId = StreamId.parse(("a" * 47) + ".b").mustOk
+      val boundaryStem = SafeFileStem.forStream(boundaryId).mustOk.value
       val slugPart = boundaryStem.substring(0, boundaryStem.indexOf("--"))
       assert(slugPart == "a" * 47)
 
       // Case-only difference produces distinct stems.
-      val upper = SafeFileStem.forStream(StreamId.parse("Session-A").toOption.get).toOption.get
-      val lower = SafeFileStem.forStream(StreamId.parse("session-a").toOption.get).toOption.get
+      val upper = SafeFileStem.forStream(StreamId.parse("Session-A").mustOk).mustOk
+      val lower = SafeFileStem.forStream(StreamId.parse("session-a").mustOk).mustOk
       assert(upper != lower)
 
       // Unsafe characters and Windows reserved names produce safe stems.
       val samples = Chunk("session/Agent:42", "../CON", "a*b?c<d>e|f", "🌙" * 100)
       samples.foreach { raw =>
-        val sid = StreamId.parse(raw).toOption.get
-        val stem = SafeFileStem.forStream(sid).toOption.get.value
+        val sid = StreamId.parse(raw).mustOk
+        val stem = SafeFileStem.forStream(sid).mustOk.value
         assert(stem.length <= 66)
         assert(stem.matches("^[a-z0-9_-]{1,48}--[0-9a-f]{16}$"))
         assert(stem != "con")
       }
 
       val projStem =
-        SafeFileStem.forProjection(ProjectionName.parse("audit/v1").toOption.get).toOption.get
+        SafeFileStem.forProjection(ProjectionName.parse("audit/v1").mustOk).mustOk
       assert(projStem.value.startsWith("audit-v1--"))
     }
 
     "rejects lone UTF-16 surrogates to prevent silent stem collisions" in {
-      val high = StreamId.parse("\uD800").toOption.get
-      val low = StreamId.parse("\uDC00").toOption.get
-      assert(SafeFileStem.forStream(high).isLeft)
-      assert(SafeFileStem.forStream(low).isLeft)
+      val high = StreamId.parse("\uD800").mustOk
+      val low = StreamId.parse("\uDC00").mustOk
+      assert(SafeFileStem.forStream(high).isFailure)
+      assert(SafeFileStem.forStream(low).isFailure)
 
-      val projHigh = ProjectionName.parse("p\uD800").toOption.get
-      assert(SafeFileStem.forProjection(projHigh).isLeft)
+      val projHigh = ProjectionName.parse("p\uD800").mustOk
+      assert(SafeFileStem.forProjection(projHigh).isFailure)
     }
   }
 
   "FsPath, ByteOffset, and ByteLength" - {
     "enforces strict path parsing and lexical child containment on join" in {
-      assert(FsPath.parse("").isLeft)
-      assert(FsPath.parse(" /a\t").isLeft)
-      assert(FsPath.parse(" /a").isLeft)
-      assert(FsPath.parse("/a\u3000").isLeft)
-      assert(FsPath.parse("/a/b/").map(_.value) == Right("/a/b"))
-      assert(FsPath.parse("a\\b\\").map(_.value) == Right("a/b"))
-      assert(FsPath.parse("/").map(_.value) == Right("/"))
+      assert(FsPath.parse("").isFailure)
+      assert(FsPath.parse(" /a\t").isFailure)
+      assert(FsPath.parse(" /a").isFailure)
+      assert(FsPath.parse("/a\u3000").isFailure)
+      assert(FsPath.parse("/a/b/").map(_.value) == Result.Success("/a/b"))
+      assert(FsPath.parse("a\\b\\").map(_.value) == Result.Success("a/b"))
+      assert(FsPath.parse("/").map(_.value) == Result.Success("/"))
 
-      val base = FsPath.parse("/store/root").toOption.get
-      assert(base.join("manifest.json").map(_.value) == Right("/store/root/manifest.json"))
-      assert(base.join("").isLeft)
-      assert(base.join(" lead").isLeft)
-      assert(base.join("trail ").isLeft)
-      assert(base.join("a\tb").isLeft)
-      assert(base.join("a/b").isLeft)
-      assert(base.join("a\\b").isLeft)
-      assert(base.join(".").isLeft)
-      assert(base.join("..").isLeft)
-      assert(base.join("C:foo").isLeft)
-      assert(base.join("\\\\server").isLeft)
+      val base = FsPath.parse("/store/root").mustOk
+      assert(base.join("manifest.json").map(_.value) == Result.Success("/store/root/manifest.json"))
+      assert(base.join("").isFailure)
+      assert(base.join(" lead").isFailure)
+      assert(base.join("trail ").isFailure)
+      assert(base.join("a\tb").isFailure)
+      assert(base.join("a/b").isFailure)
+      assert(base.join("a\\b").isFailure)
+      assert(base.join(".").isFailure)
+      assert(base.join("..").isFailure)
+      assert(base.join("C:foo").isFailure)
+      assert(base.join("\\\\server").isFailure)
     }
 
     "enforces 64-bit ByteOffset and 32-bit ByteLength bounds and checked overflow" in {
-      assert(ByteOffset.parse(-1L) == Left(JsonlFsError.InvalidOffset(-1L)))
-      assert(ByteOffset.parse(0L).map(_.value) == Right(0L))
-      assert(ByteOffset.parse(1L << 32).map(_.value) == Right(1L << 32))
-      val max = ByteOffset.parse(Long.MaxValue).toOption.get
-      val one = ByteLength.parse(1).toOption.get
-      assert(max.advance(ByteLength.zero) == Right(max))
-      assert(max.advance(one).isLeft)
-      assert(max.advanceLong(1L).isLeft)
-      assert(ByteOffset.zero.advanceLong(-1L).isLeft)
+      assert(ByteOffset.parse(-1L) == Result.Failure(JsonlFsError.InvalidOffset(-1L)))
+      assert(ByteOffset.parse(0L).map(_.value) == Result.Success(0L))
+      assert(ByteOffset.parse(1L << 32).map(_.value) == Result.Success(1L << 32))
+      val max = ByteOffset.parse(Long.MaxValue).mustOk
+      val one = ByteLength.parse(1).mustOk
+      assert(max.advance(ByteLength.zero) == Result.Success(max))
+      assert(max.advance(one).isFailure)
+      assert(max.advanceLong(1L).isFailure)
+      assert(ByteOffset.zero.advanceLong(-1L).isFailure)
 
-      assert(ByteLength.parse(-1) == Left(JsonlFsError.InvalidLength(-1)))
-      assert(ByteLength.parse(Int.MaxValue).map(_.value) == Right(Int.MaxValue))
+      assert(ByteLength.parse(-1) == Result.Failure(JsonlFsError.InvalidLength(-1)))
+      assert(ByteLength.parse(Int.MaxValue).map(_.value) == Result.Success(Int.MaxValue))
     }
   }
 
@@ -194,14 +200,14 @@ class JsonlConfigAndStemTest extends Test[Async]:
     "satisfies filesystem contract edge cases including synthetic 64-bit sizes" in {
       for
         fs <- InMemoryFileSystem.init
-        root = FsPath.parse("/mem/store").toOption.get
-        streamsDir = root.join("streams").toOption.get
-        fileA = streamsDir.join("b.jsonl").toOption.get
-        fileB = streamsDir.join("a.jsonl").toOption.get
-        hidden = streamsDir.join(".tmp").toOption.get
-        nestedDir = streamsDir.join("sub").toOption.get
-        nestedFile = nestedDir.join("nested.jsonl").toOption.get
-        missing = root.join("missing.jsonl").toOption.get
+        root = FsPath.parse("/mem/store").mustOk
+        streamsDir = root.join("streams").mustOk
+        fileA = streamsDir.join("b.jsonl").mustOk
+        fileB = streamsDir.join("a.jsonl").mustOk
+        hidden = streamsDir.join(".tmp").mustOk
+        nestedDir = streamsDir.join("sub").mustOk
+        nestedFile = nestedDir.join("nested.jsonl").mustOk
+        missing = root.join("missing.jsonl").mustOk
         _ <- Abort.run[JsonlFsError](fs.mkdirAll(nestedDir))
         hasRoot <- fs.hasDir(root)
         hasStreams <- fs.hasDir(streamsDir)
@@ -215,12 +221,12 @@ class JsonlConfigAndStemTest extends Test[Async]:
         _ <- Abort.run[JsonlFsError](fs.writeAtomic(hidden, bytes("dot"), SyncPolicy.NoSync))
         _ <- Abort.run[JsonlFsError](fs.writeAtomic(nestedFile, bytes("deep"), SyncPolicy.NoSync))
         listed <- Abort.run[JsonlFsError](fs.listFiles(streamsDir))
-        absentList <- Abort.run[JsonlFsError](fs.listFiles(root.join("nope").toOption.get))
+        absentList <- Abort.run[JsonlFsError](fs.listFiles(root.join("nope").mustOk))
         eofRead <- Abort.run[JsonlFsError](
-          fs.readRange(fileA, ByteOffset.parse(5L).toOption.get, Maybe.empty)
+          fs.readRange(fileA, ByteOffset.parse(5L).mustOk, Maybe.empty)
         )
         oobRead <- Abort.run[JsonlFsError](
-          fs.readRange(fileA, ByteOffset.parse(6L).toOption.get, Maybe.empty)
+          fs.readRange(fileA, ByteOffset.parse(6L).mustOk, Maybe.empty)
         )
         statBefore <- Abort.run[JsonlFsError](fs.fileStat(fileB))
         _ <- Abort.run[JsonlFsError](fs.writeAtomic(fileB, bytes("12345"), SyncPolicy.Data))
@@ -228,29 +234,29 @@ class JsonlConfigAndStemTest extends Test[Async]:
         // repairPrefix success, identity bump, repairCalls increment, and validLength > fileSize rejection.
         sizeBeforeRepair <- Abort.run[JsonlFsError](fs.fileSize(fileB))
         _ <- Abort.run[JsonlFsError](
-          fs.repairPrefix(fileB, ByteOffset.parse(3L).toOption.get, SyncPolicy.Data)
+          fs.repairPrefix(fileB, ByteOffset.parse(3L).mustOk, SyncPolicy.Data)
         )
         statAfterRepair <- Abort.run[JsonlFsError](fs.fileStat(fileB))
         sizeAfterRepair <- Abort.run[JsonlFsError](fs.fileSize(fileB))
         repairedBytes <- fs.rawFile(fileB)
         repairsCount <- fs.repairCalls
         oobRepair <- Abort.run[JsonlFsError](
-          fs.repairPrefix(fileB, ByteOffset.parse(99L).toOption.get, SyncPolicy.Data)
+          fs.repairPrefix(fileB, ByteOffset.parse(99L).mustOk, SyncPolicy.Data)
         )
         // Synthetic 64-bit large files (2^32 and Long.MaxValue) unbounded read & repair guards.
-        hugePath = root.join("huge.jsonl").toOption.get
-        _ <- fs.injectSyntheticLargeFile(hugePath, ByteOffset.parse(1L << 32).toOption.get)
+        hugePath = root.join("huge.jsonl").mustOk
+        _ <- fs.injectSyntheticLargeFile(hugePath, ByteOffset.parse(1L << 32).mustOk)
         hugeUnbounded <- Abort.run[JsonlFsError](
           fs.readRange(hugePath, ByteOffset.zero, Maybe.empty)
         )
         hugeEof <- Abort.run[JsonlFsError](
-          fs.readRange(hugePath, ByteOffset.parse(1L << 32).toOption.get, Maybe.empty)
+          fs.readRange(hugePath, ByteOffset.parse(1L << 32).mustOk, Maybe.empty)
         )
         hugeRepair <- Abort.run[JsonlFsError](
-          fs.repairPrefix(hugePath, ByteOffset.parse(1L << 32).toOption.get, SyncPolicy.Data)
+          fs.repairPrefix(hugePath, ByteOffset.parse(1L << 32).mustOk, SyncPolicy.Data)
         )
-        maxPath = root.join("max.jsonl").toOption.get
-        maxOffset = ByteOffset.parse(Long.MaxValue).toOption.get
+        maxPath = root.join("max.jsonl").mustOk
+        maxOffset = ByteOffset.parse(Long.MaxValue).mustOk
         _ <- fs.injectSyntheticLargeFile(maxPath, maxOffset)
         maxUnbounded <- Abort.run[JsonlFsError](
           fs.readRange(maxPath, ByteOffset.zero, Maybe.empty)
@@ -266,8 +272,8 @@ class JsonlConfigAndStemTest extends Test[Async]:
         assert(eofRead == Result.Success(Chunk.empty))
         assert(oobRead.isFailure)
         assert(statBefore != statAfter)
-        assert(sizeBeforeRepair == Result.Success(Maybe.Present(ByteOffset.parse(5L).toOption.get)))
-        assert(sizeAfterRepair == Result.Success(Maybe.Present(ByteOffset.parse(3L).toOption.get)))
+        assert(sizeBeforeRepair == Result.Success(Maybe.Present(ByteOffset.parse(5L).mustOk)))
+        assert(sizeAfterRepair == Result.Success(Maybe.Present(ByteOffset.parse(3L).mustOk)))
         assert(statAfterRepair != statAfter)
         assert(repairedBytes == Maybe.Present(bytes("123")))
         assert(repairsCount == 1)
@@ -282,7 +288,7 @@ class JsonlConfigAndStemTest extends Test[Async]:
     "serializes fibers, never executes body on forced timeout, and releases on cancellation" in {
       for
         fs <- InMemoryFileSystem.init
-        lockPath = FsPath.parse("/mem/store/store.lock").toOption.get
+        lockPath = FsPath.parse("/mem/store/store.lock").mustOk
         ranOnTimeout <- AtomicBoolean.init(false)
         _ <- fs.setForceLockTimeout(true)
         timedOut <- Abort.run[JsonlFsError](
@@ -314,7 +320,7 @@ class JsonlConfigAndStemTest extends Test[Async]:
           fs.withLock(lockPath, LockMode.Exclusive, LockTimeout.default, StaleLockTtl.default)(42)
         )
         // Concurrent appends under lock lose zero bytes.
-        logPath = FsPath.parse("/mem/store/concurrent.log").toOption.get
+        logPath = FsPath.parse("/mem/store/concurrent.log").mustOk
         _ <- Async.foreach((1 to 20).toSeq) { idx =>
           Abort
             .run[JsonlFsError](

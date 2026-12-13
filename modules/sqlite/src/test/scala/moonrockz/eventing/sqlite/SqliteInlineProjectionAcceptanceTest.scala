@@ -32,28 +32,44 @@ import moonrockz.eventing.testing.FakeClock
 
 class SqliteInlineProjectionAcceptanceTest extends Test:
   private val startTs: Timestamp =
-    Timestamp.parse(1_700_000_000_000L).fold(e => throw new AssertionError(e.toString), identity)
+    Timestamp
+      .parse(1_700_000_000_000L)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustPath(raw: String): SqliteFilePath =
-    SqliteFilePath.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    SqliteFilePath
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustStreamId(raw: String): StreamId =
-    StreamId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    StreamId
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustStreamType(raw: String): StreamType =
-    StreamType.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    StreamType
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustEventId(raw: String): EventId =
-    EventId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    EventId
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustEventType(raw: String): EventType =
-    EventType.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    EventType
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustVersion(v: Long): StreamVersion =
-    StreamVersion.parse(v).fold(e => throw new AssertionError(e.toString), identity)
+    StreamVersion
+      .parse(v)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustBusyTimeout(ms: Int): BusyTimeout =
-    BusyTimeout.parse(ms).fold(e => throw new AssertionError(e.toString), identity)
+    BusyTimeout
+      .parse(ms)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def queryPragmaInt(
       db: SqliteDatabase,

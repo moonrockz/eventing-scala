@@ -7,11 +7,11 @@ Define the cross-target IndexedDB configuration domain types, lossless 8-byte un
 ## Requirements
 
 ### Requirement: Validated IndexedDB configuration and schema domain types
-The system SHALL parse database names (`IndexedDbName`), projection store names (`ObjectStoreName`), schema versions (`IndexedDbSchemaVersion`, `1L..=9_007_199_254_740_991L`), broadcast channel names (`BroadcastChannelName`), durability modes (`IdbDurability`), and `IndexedDbConfig` (with explicit `EventClock`) via smart constructors returning `Either[IndexedDbConfigError, A]`.
+The system SHALL parse database names (`IndexedDbName`), projection store names (`ObjectStoreName`), schema versions (`IndexedDbSchemaVersion`, `1L..=9_007_199_254_740_991L`), broadcast channel names (`BroadcastChannelName`), durability modes (`IdbDurability`), and `IndexedDbConfig` (with explicit `EventClock`) via smart constructors returning `Result[IndexedDbConfigError, A]`.
 
 #### Scenario: Smart constructors enforce bounds and reject reserved or duplicate store names
 - **WHEN** a caller parses `IndexedDbName.parse("")`, `ObjectStoreName.parse("eventing_events")`, `IndexedDbSchemaVersion.parse(0L)`, `IndexedDbSchemaVersion.parse(9_007_199_254_740_992L)`, or `IndexedDbConfig.parse(...)` registering `"account_balances"` twice
-- **THEN** parsing returns `Left` with typed `IndexedDbConfigError` variants (`EmptyName`, `ControlCharacter`, `ReservedStoreName`, `InvalidSchemaVersion`, `DuplicateStoreName`) across JVM, Scala.js, and Scala Native
+- **THEN** parsing returns `Result.Failure` with typed `IndexedDbConfigError` variants (`EmptyName`, `ControlCharacter`, `ReservedStoreName`, `InvalidSchemaVersion`, `DuplicateStoreName`) across JVM, Scala.js, and Scala Native
 
 #### Scenario: Valid configuration defaults durability and carries an explicit Clock
 - **WHEN** a caller builds `IndexedDbConfig.parse(database = ..., clock = ...)` without overriding optional fields
@@ -26,7 +26,7 @@ The system SHALL encode non-negative `Long` coordinates (`GlobalPosition` and `S
 
 #### Scenario: Decoding malformed key byte lengths or negative sign bits fails cleanly
 - **WHEN** `IdbKeys.decodeInt64Key` receives a `Chunk[Byte]` whose length is not 8 or whose top bit (`0x80`) is set
-- **THEN** decoding returns `Left(IndexedDbCodecError.InvalidKeyLength(...))` or `Left(IndexedDbCodecError.NegativeKeyBytes)` without throwing
+- **THEN** decoding returns `Result.Failure(IndexedDbCodecError.InvalidKeyLength(...))` or `Result.Failure(IndexedDbCodecError.NegativeKeyBytes)` without throwing
 
 ### Requirement: Externally tagged record wire DTOs and full metadata fidelity
 The system SHALL validate persistable `Structure.Value` JSON via strict RFC 8259 rules and canonical round-trip (`IdbJsonCodec`), SHALL encode payloads as externally tagged wire variants (`{"json": ...}` and `{"binary": ...}`) with decimal-string `Long` fields, and SHALL preserve all coordinates, optional `StreamType`, `EventMetadata`, and standalone binary bytes losslessly.

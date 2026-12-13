@@ -1,6 +1,7 @@
 package moonrockz.eventing
 
 import kyo.Chunk
+import kyo.Result
 import kyo.Structure
 import kyo.test.*
 
@@ -23,20 +24,20 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
   private def parseCurrency(
       eventType: EventType,
       raw: String
-  ): Either[CodecError, AccCurrency] = raw match
-    case "USD" => Right(AccCurrency.Usd)
-    case "EUR" => Right(AccCurrency.Eur)
-    case _     => Left(CodecError.MalformedPayload(eventType, "unsupported currency"))
+  ): Result[CodecError, AccCurrency] = raw match
+    case "USD" => Result.succeed(AccCurrency.Usd)
+    case "EUR" => Result.succeed(AccCurrency.Eur)
+    case _     => Result.fail(CodecError.MalformedPayload(eventType, "unsupported currency"))
 
   private def requireRecord(
       eventType: EventType,
       payload: Payload
-  ): Either[CodecError, Chunk[(String, Structure.Value)]] = payload match
-    case Payload.Json(Structure.Value.Record(fields)) => Right(fields)
+  ): Result[CodecError, Chunk[(String, Structure.Value)]] = payload match
+    case Payload.Json(Structure.Value.Record(fields)) => Result.succeed(fields)
     case Payload.Json(_)                              =>
-      Left(CodecError.MalformedPayload(eventType, "expected JSON object"))
+      Result.fail(CodecError.MalformedPayload(eventType, "expected JSON object"))
     case Payload.Binary(_, _) =>
-      Left(CodecError.PayloadMismatch(eventType, PayloadKind.Json, payload.kind))
+      Result.fail(CodecError.PayloadMismatch(eventType, PayloadKind.Json, payload.kind))
 
   private def findField(
       fields: Chunk[(String, Structure.Value)],
@@ -48,24 +49,26 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
       eventType: EventType,
       fields: Chunk[(String, Structure.Value)],
       key: String
-  ): Either[CodecError, Int] = findField(fields, key) match
+  ): Result[CodecError, Int] = findField(fields, key) match
     case Some(Structure.Value.Integer(value)) =>
       if value <= 0L || value > Int.MaxValue.toLong then
-        Left(CodecError.MalformedPayload(eventType, s"field $key must be a positive integer"))
-      else Right(value.toInt)
+        Result.fail(
+          CodecError.MalformedPayload(eventType, s"field $key must be a positive integer")
+        )
+      else Result.succeed(value.toInt)
     case _ =>
-      Left(CodecError.MalformedPayload(eventType, s"missing or invalid field $key"))
+      Result.fail(CodecError.MalformedPayload(eventType, s"missing or invalid field $key"))
 
   private def requireString(
       eventType: EventType,
       fields: Chunk[(String, Structure.Value)],
       key: String
-  ): Either[CodecError, String] = findField(fields, key) match
-    case Some(Structure.Value.Str(value)) => Right(value)
+  ): Result[CodecError, String] = findField(fields, key) match
+    case Some(Structure.Value.Str(value)) => Result.succeed(value)
     case _                                =>
-      Left(CodecError.MalformedPayload(eventType, s"missing or invalid field $key"))
+      Result.fail(CodecError.MalformedPayload(eventType, s"missing or invalid field $key"))
 
-  private def makeBankCodec: Either[IdentifierError | NonPositiveError, EventCodec[AccBankEvent]] =
+  private def makeBankCodec: Result[IdentifierError | NonPositiveError, EventCodec[AccBankEvent]] =
     for
       openedT <- EventType.parse("account.opened.v1")
       depositedV2T <- EventType.parse("account.deposited.v2")
@@ -74,7 +77,7 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
     yield EventCodec.instance(
       encode = {
         case AccBankEvent.AccountOpened(owner) =>
-          Right(
+          Result.succeed(
             EncodedEvent(
               eventType = openedT,
               schemaVersion = SchemaVersion.first,
@@ -84,7 +87,7 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
             )
           )
         case AccBankEvent.MoneyDeposited(amount, currency) =>
-          Right(
+          Result.succeed(
             EncodedEvent(
               eventType = depositedV2T,
               schemaVersion = v2,
@@ -99,7 +102,7 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
             )
           )
         case AccBankEvent.AccountClosed =>
-          Right(
+          Result.succeed(
             EncodedEvent(
               eventType = closedT,
               schemaVersion = SchemaVersion.first,
@@ -123,14 +126,14 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
         else if eventType == closedT then
           for _ <- requireRecord(eventType, payload)
           yield AccBankEvent.AccountClosed
-        else Left(CodecError.UnknownEventType(eventType))
+        else Result.fail(CodecError.UnknownEventType(eventType))
     )
 
-  private def makeRenamedLedgerCodec: Either[IdentifierError, EventCodec[AccRenamedLedgerEvent]] =
+  private def makeRenamedLedgerCodec: Result[IdentifierError, EventCodec[AccRenamedLedgerEvent]] =
     for openedT <- EventType.parse("account.opened.v1")
     yield EventCodec.instance(
       encode = { case AccRenamedLedgerEvent.LedgerOpened(holder) =>
-        Right(
+        Result.succeed(
           EncodedEvent(
             eventType = openedT,
             payload = Payload.Json(
@@ -140,7 +143,7 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
         )
       },
       decode = (eventType, payload) =>
-        if eventType != openedT then Left(CodecError.UnknownEventType(eventType))
+        if eventType != openedT then Result.fail(CodecError.UnknownEventType(eventType))
         else
           for
             fields <- requireRecord(eventType, payload)
@@ -148,7 +151,7 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
           yield AccRenamedLedgerEvent.LedgerOpened(holder)
     )
 
-  private def makeV1ToV2Upcaster: Either[IdentifierError, Upcaster] =
+  private def makeV1ToV2Upcaster: Result[IdentifierError, Upcaster] =
     for
       v1 <- EventType.parse("account.deposited.v1")
       v2 <- EventType.parse("account.deposited.v2")
@@ -171,7 +174,7 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
         )
     )
 
-  private def makeV2ToV3Upcaster: Either[IdentifierError, Upcaster] =
+  private def makeV2ToV3Upcaster: Result[IdentifierError, Upcaster] =
     for
       v2 <- EventType.parse("account.deposited.v2")
       v3 <- EventType.parse("account.deposited.v3")
@@ -207,10 +210,10 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
               encoded <- EventCodec[AccBankEvent].encode(event)
               decoded <- EventCodec[AccBankEvent].decode(encoded.eventType, encoded.payload)
             yield decoded
-          assert(roundTrip == Right(event))
+          assert(roundTrip == Result.Success(event))
           true
 
-      assert(result == Right(true))
+      assert(result == Result.Success(true))
     }
 
     "Renamed internal type retains wire compatibility" in {
@@ -223,15 +226,15 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
           given EventCodec[AccBankEvent] = bankCodec
           given EventCodec[AccRenamedLedgerEvent] = renamedCodec
           val encoded = EventCodec[AccBankEvent].encode(AccBankEvent.AccountOpened("Ada"))
-          assert(encoded.map(_.eventType) == Right(expectedType))
+          assert(encoded.map(_.eventType) == Result.Success(expectedType))
           assert(
-            encoded.flatMap(EventCodec[AccRenamedLedgerEvent].decodeEncoded) == Right(
+            encoded.flatMap(EventCodec[AccRenamedLedgerEvent].decodeEncoded) == Result.Success(
               AccRenamedLedgerEvent.LedgerOpened("Ada")
             )
           )
           true
 
-      assert(result == Right(true))
+      assert(result == Result.Success(true))
     }
 
     "Unknown event type fails with typed error" in {
@@ -241,13 +244,14 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
           unknown <- EventType.parse("account.unknown.v9")
         yield
           assert(
-            codec.decode(unknown, Payload.Json(Structure.Value.Record(Chunk.empty))) == Left(
-              CodecError.UnknownEventType(unknown)
-            )
+            codec.decode(unknown, Payload.Json(Structure.Value.Record(Chunk.empty))) ==
+              Result.Failure(
+                CodecError.UnknownEventType(unknown)
+              )
           )
           true
 
-      assert(result == Right(true))
+      assert(result == Result.Success(true))
     }
 
     "Incompatible payload variant fails with typed error" in {
@@ -258,13 +262,13 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
           ct <- ContentType.parse("application/octet-stream")
         yield
           assert(
-            codec.decode(openedType, Payload.Binary(Chunk[Byte](1, 2), ct)) == Left(
+            codec.decode(openedType, Payload.Binary(Chunk[Byte](1, 2), ct)) == Result.Failure(
               CodecError.PayloadMismatch(openedType, PayloadKind.Json, PayloadKind.Binary)
             )
           )
           true
 
-      assert(result == Right(true))
+      assert(result == Result.Success(true))
     }
 
     "Malformed payload fails with typed error" in {
@@ -276,14 +280,14 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
           val badPayload =
             Payload.Json(Structure.Value.Record(Chunk("currency" -> Structure.Value.Str("USD"))))
           codec.decode(depositedType, badPayload) match
-            case Left(CodecError.MalformedPayload(actualType, reason)) =>
+            case Result.Failure(CodecError.MalformedPayload(actualType, reason)) =>
               assert(actualType == depositedType)
               assert(reason.nonEmpty)
             case other =>
               fail(s"expected MalformedPayload, got $other")
           true
 
-      assert(result == Right(true))
+      assert(result == Result.Success(true))
     }
 
     "Unmatched event passes through unchanged" in {
@@ -294,10 +298,10 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
         yield
           val payload =
             Payload.Json(Structure.Value.Record(Chunk("closed" -> Structure.Value.Bool(true))))
-          assert(upcaster(closedType, payload) == Right((closedType, payload)))
+          assert(upcaster(closedType, payload) == Result.Success((closedType, payload)))
           true
 
-      assert(result == Right(true))
+      assert(result == Result.Success(true))
     }
 
     "Multi-step schema evolution chains in order" in {
@@ -319,10 +323,10 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
               )
             )
           )
-          assert(pipeline(v1, input) == Right((v3, expected)))
+          assert(pipeline(v1, input) == Result.Success((v3, expected)))
           true
 
-      assert(result == Right(true))
+      assert(result == Result.Success(true))
     }
 
     "Empty upcaster pipeline acts as identity" in {
@@ -332,10 +336,10 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
           val pipeline = Upcaster.pipeline(Chunk.empty)
           val input =
             Payload.Json(Structure.Value.Record(Chunk("amount" -> Structure.Value.Integer(250L))))
-          assert(pipeline(v1, input) == Right((v1, input)))
+          assert(pipeline(v1, input) == Result.Success((v1, input)))
           true
 
-      assert(result == Right(true))
+      assert(result == Result.Success(true))
     }
 
     "Historical v1 event decodes as current domain event" in {
@@ -363,14 +367,16 @@ class EventCodecUpcastingAcceptance extends Test[Any]:
           )
 
           val decoded = codec.decodeStored(storedV1)
-          assert(decoded.map(_.data) == Right(AccBankEvent.MoneyDeposited(500, AccCurrency.Usd)))
-          assert(decoded.map(_.eventType) == Right(v1))
-          assert(decoded.map(_.schemaVersion) == Right(SchemaVersion.first))
+          assert(
+            decoded.map(_.data) == Result.Success(AccBankEvent.MoneyDeposited(500, AccCurrency.Usd))
+          )
+          assert(decoded.map(_.eventType) == Result.Success(v1))
+          assert(decoded.map(_.schemaVersion) == Result.Success(SchemaVersion.first))
           assert(storedV1.eventType == v1)
           assert(storedV1.data == v1Payload)
           true
 
-      assert(result == Right(true))
+      assert(result == Result.Success(true))
     }
   }
 end EventCodecUpcastingAcceptance

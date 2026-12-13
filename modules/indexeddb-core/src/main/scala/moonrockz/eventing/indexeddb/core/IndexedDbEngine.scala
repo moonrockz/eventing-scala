@@ -4,6 +4,7 @@ import kyo.Abort
 import kyo.Async
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import kyo.Sync
 import kyo.`<`
 import moonrockz.eventing.AppendResult
@@ -148,7 +149,7 @@ final class IndexedDbEngine[B <: IdbBackend] private (
   ): Chunk[StoredEvent[Payload]] < (Async & Abort[EventStoreError]) =
     for
       _ <- ensureOpen
-      rangeEither = options.direction match
+      rangeResult = options.direction match
         case ReadDirection.Forward =>
           val loBytes = options.fromVersion.fold(IdbKeys.minInt64Key)(IdbKeys.streamVersionKey)
           IdbKeyRange.bound(
@@ -162,7 +163,9 @@ final class IndexedDbEngine[B <: IdbBackend] private (
             IdbTxKey.StrBin(streamId.value, hiBytes)
           )
       range <- Abort.get(
-        rangeEither.left.map(err => EventStoreError.StorageError(s"invalid readStream range: $err"))
+        rangeResult.mapFailure(err =>
+          EventStoreError.StorageError(s"invalid readStream range: $err")
+        )
       )
       cursorDir = options.direction match
         case ReadDirection.Forward  => IdbCursorDirection.Next
@@ -192,14 +195,14 @@ final class IndexedDbEngine[B <: IdbBackend] private (
         Chunk.empty[StoredEvent[Payload]]
       else
         val limitOpt = options.batchSize.map(_.toInt)
-        val queryEither: Either[IndexedDbCodecError, (Maybe[String], IdbKeyRange)] =
+        val queryResult: Result[IndexedDbCodecError, (Maybe[String], IdbKeyRange)] =
           options.streamType match
             case Maybe.Absent =>
               val range: IdbKeyRange = options.afterPosition match
                 case Maybe.Absent     => IdbKeyRange.All
                 case Maybe.Present(p) =>
                   IdbKeyRange.LowerBound(IdbTxKey.Bin(IdbKeys.globalPositionKey(p)), open = true)
-              Right((Maybe.empty, range))
+              Result.succeed((Maybe.empty, range))
             case Maybe.Present(st) =>
               options.afterPosition match
                 case Maybe.Absent =>
@@ -222,8 +225,8 @@ final class IndexedDbEngine[B <: IdbBackend] private (
                     .map(r => (Maybe.Present(IdbIndexNames.byStreamTypePos), r))
         Abort
           .get(
-            queryEither.left
-              .map(err => EventStoreError.StorageError(s"invalid readAll range: $err"))
+            queryResult
+              .mapFailure(err => EventStoreError.StorageError(s"invalid readAll range: $err"))
           )
           .flatMap { case (indexOpt, range) =>
             backend.runTx(Chunk(IdbSchemaConstants.eventsStoreName), IdbTxMode.ReadOnly) { () =>
@@ -254,8 +257,7 @@ final class IndexedDbEngine[B <: IdbBackend] private (
             IdbTxKey.StrBin(streamId.value, IdbKeys.minInt64Key),
             IdbTxKey.StrBin(streamId.value, IdbKeys.maxInt64Key)
           )
-          .left
-          .map(err => EventStoreError.StorageError(s"invalid streamVersion range: $err"))
+          .mapFailure(err => EventStoreError.StorageError(s"invalid streamVersion range: $err"))
       )
       ver <- backend.runTx(Chunk(IdbSchemaConstants.eventsStoreName), IdbTxMode.ReadOnly) { () =>
         IdbTxStep.Batch(
@@ -270,8 +272,10 @@ final class IndexedDbEngine[B <: IdbBackend] private (
           ),
           resps =>
             decodeCursorEvents(resps, 0) match
-              case Left(err)  => IdbTxStep.Abort(err)
-              case Right(evs) =>
+              case Result.Failure(err) => IdbTxStep.Abort(err)
+              case panic: Result.Panic =>
+                IdbTxStep.Abort(EventStoreError.StorageError(panicMessage(panic)))
+              case Result.Success(evs) =>
                 if evs.isEmpty then IdbTxStep.Complete(Maybe.empty[StreamVersion])
                 else IdbTxStep.Complete(Maybe.Present(evs(0).streamVersion))
         )
@@ -298,10 +302,16 @@ final class IndexedDbEngine[B <: IdbBackend] private (
                   IdbTxStep.Complete(Maybe.empty[GlobalPosition])
                 case Some(IdbTxResponse.Record(Maybe.Present(IdbRecord.Checkpoint(rec)))) =>
                   rec.toGlobalPosition match
-                    case Right(gp) => IdbTxStep.Complete(Maybe.Present(gp))
-                    case Left(err) =>
+                    case Result.Success(gp)  => IdbTxStep.Complete(Maybe.Present(gp))
+                    case Result.Failure(err) =>
                       IdbTxStep.Abort(
                         EventStoreError.StorageError(s"corrupt checkpoint record: $err")
+                      )
+                    case panic: Result.Panic =>
+                      IdbTxStep.Abort(
+                        EventStoreError.StorageError(
+                          s"corrupt checkpoint record: ${panicMessage(panic)}"
+                        )
                       )
                 case _ =>
                   IdbTxStep.Abort(
@@ -320,8 +330,7 @@ final class IndexedDbEngine[B <: IdbBackend] private (
       _ <- Abort.get(
         IdbJsonCodec
           .checkNoLoneSurrogate("projection_name", projection.value)
-          .left
-          .map(err => EventStoreError.CodecError(CodecError.EncodeFailed(err.toString)))
+          .mapFailure(err => EventStoreError.CodecError(CodecError.EncodeFailed(err.toString)))
       )
       _ <- backend.runTx(
         Chunk(IdbSchemaConstants.checkpointsStoreName),
@@ -360,10 +369,16 @@ final class IndexedDbEngine[B <: IdbBackend] private (
                   IdbTxStep.Complete(Maybe.empty[Snapshot])
                 case Some(IdbTxResponse.Record(Maybe.Present(IdbRecord.Snapshot(rec)))) =>
                   rec.toSnapshot(streamId) match
-                    case Right(s)  => IdbTxStep.Complete(Maybe.Present(s))
-                    case Left(err) =>
+                    case Result.Success(s)   => IdbTxStep.Complete(Maybe.Present(s))
+                    case Result.Failure(err) =>
                       IdbTxStep.Abort(
                         EventStoreError.StorageError(s"corrupt snapshot record: $err")
+                      )
+                    case panic: Result.Panic =>
+                      IdbTxStep.Abort(
+                        EventStoreError.StorageError(
+                          s"corrupt snapshot record: ${panicMessage(panic)}"
+                        )
                       )
                 case _ =>
                   IdbTxStep.Abort(
@@ -379,8 +394,7 @@ final class IndexedDbEngine[B <: IdbBackend] private (
       rec <- Abort.get(
         IdbSnapshotRecord
           .fromSnapshot(snapshot)
-          .left
-          .map(err => EventStoreError.CodecError(CodecError.EncodeFailed(err.toString)))
+          .mapFailure(err => EventStoreError.CodecError(CodecError.EncodeFailed(err.toString)))
       )
       _ <- backend.runTx(
         Chunk(IdbSchemaConstants.snapshotsStoreName),
@@ -409,9 +423,13 @@ final class IndexedDbEngine[B <: IdbBackend] private (
       IdbTxKey.StrBin(streamId.value, IdbKeys.minInt64Key),
       IdbTxKey.StrBin(streamId.value, IdbKeys.maxInt64Key)
     ) match
-      case Left(err) =>
+      case Result.Failure(err) =>
         IdbTxStep.Abort(EventStoreError.StorageError(s"invalid stream head range: $err"))
-      case Right(streamRange) =>
+      case panic: Result.Panic =>
+        IdbTxStep.Abort(
+          EventStoreError.StorageError(s"invalid stream head range: ${panicMessage(panic)}")
+        )
+      case Result.Success(streamRange) =>
         IdbTxStep.Batch(
           Chunk(
             IdbTxRequest.ReadCursor(
@@ -439,10 +457,19 @@ final class IndexedDbEngine[B <: IdbBackend] private (
       streamType: Maybe[StreamType],
       resps: Chunk[IdbTxResponse]
   ): IdbTxStep[IndexedDbEngine.AppendOutcome] =
-    (decodeCursorEvents(resps, 0), decodeCursorEvents(resps, 1)) match
-      case (Left(err), _)                   => IdbTxStep.Abort(err)
-      case (_, Left(err))                   => IdbTxStep.Abort(err)
-      case (Right(headEvs), Right(tailEvs)) =>
+    val decodedHeadAndTail: Result[
+      EventStoreError,
+      (Chunk[StoredEvent[Payload]], Chunk[StoredEvent[Payload]])
+    ] =
+      for
+        headEvs <- decodeCursorEvents(resps, 0)
+        tailEvs <- decodeCursorEvents(resps, 1)
+      yield (headEvs, tailEvs)
+    decodedHeadAndTail match
+      case Result.Failure(err) => IdbTxStep.Abort(err)
+      case panic: Result.Panic =>
+        IdbTxStep.Abort(EventStoreError.StorageError(panicMessage(panic)))
+      case Result.Success((headEvs, tailEvs)) =>
         val actualVersion: Maybe[StreamVersion] =
           if headEvs.isEmpty then Maybe.empty else Maybe.Present(headEvs(0).streamVersion)
         val lastStreamPosition: Maybe[GlobalPosition] =
@@ -468,14 +495,20 @@ final class IndexedDbEngine[B <: IdbBackend] private (
                 if start <= av.toLong && events.length.toLong <= av.toLong - start + 1L =>
               val end = start + (events.length.toLong - 1L)
               (IdbKeys.encodeInt64Key(start), IdbKeys.encodeInt64Key(end)) match
-                case (Right(startBytes), Right(endBytes)) =>
+                case (Result.Success(startBytes), Result.Success(endBytes)) =>
                   IdbKeyRange.bound(
                     IdbTxKey.StrBin(streamId.value, startBytes),
                     IdbTxKey.StrBin(streamId.value, endBytes)
                   ) match
-                    case Left(err) =>
+                    case Result.Failure(err) =>
                       IdbTxStep.Abort(EventStoreError.StorageError(s"invalid retry range: $err"))
-                    case Right(retryRange) =>
+                    case panic: Result.Panic =>
+                      IdbTxStep.Abort(
+                        EventStoreError.StorageError(
+                          s"invalid retry range: ${panicMessage(panic)}"
+                        )
+                      )
+                    case Result.Success(retryRange) =>
                       IdbTxStep.Batch(
                         Chunk(
                           IdbTxRequest.ReadCursor(
@@ -507,8 +540,10 @@ final class IndexedDbEngine[B <: IdbBackend] private (
               )
         else
           resolveStreamType(streamId, actualVersion, existingType, streamType) match
-            case Left(err)           => IdbTxStep.Abort(err)
-            case Right(resolvedType) =>
+            case Result.Failure(err) => IdbTxStep.Abort(err)
+            case panic: Result.Panic =>
+              IdbTxStep.Abort(EventStoreError.StorageError(panicMessage(panic)))
+            case Result.Success(resolvedType) =>
               if events.isEmpty then
                 IdbTxStep.Complete(
                   IndexedDbEngine.AppendOutcome.EmptyBatch(
@@ -551,8 +586,10 @@ final class IndexedDbEngine[B <: IdbBackend] private (
       retryResps: Chunk[IdbTxResponse]
   ): IdbTxStep[IndexedDbEngine.AppendOutcome] =
     decodeCursorEvents(retryResps, 0) match
-      case Left(err)    => IdbTxStep.Abort(err)
-      case Right(slice) =>
+      case Result.Failure(err) => IdbTxStep.Abort(err)
+      case panic: Result.Panic =>
+        IdbTxStep.Abort(EventStoreError.StorageError(panicMessage(panic)))
+      case Result.Success(slice) =>
         val idsMatch =
           slice.length == proposed.length && {
             @tailrec
@@ -568,8 +605,10 @@ final class IndexedDbEngine[B <: IdbBackend] private (
           )
         else
           resolveStreamType(streamId, actualVersion, existingType, suppliedType) match
-            case Left(err) => IdbTxStep.Abort(err)
-            case Right(_)  =>
+            case Result.Failure(err) => IdbTxStep.Abort(err)
+            case panic: Result.Panic =>
+              IdbTxStep.Abort(EventStoreError.StorageError(panicMessage(panic)))
+            case Result.Success(_) =>
               val lastEv = slice(slice.length - 1)
               IdbTxStep.Complete(
                 IndexedDbEngine.AppendOutcome.IdempotentRetry(
@@ -598,24 +637,26 @@ final class IndexedDbEngine[B <: IdbBackend] private (
       )
     else
       @tailrec
-      def inspectIdResponses(idx: Int): Either[EventStoreError, Unit] =
-        if idx >= events.length then Right(())
+      def inspectIdResponses(idx: Int): Result[EventStoreError, Unit] =
+        if idx >= events.length then Result.unit
         else
           idResps(idx) match
             case IdbTxResponse.Record(opt) =>
               if opt.isDefined then
-                Left(EventStoreError.DuplicateEventId(streamId, events(idx).eventId))
+                Result.fail(EventStoreError.DuplicateEventId(streamId, events(idx).eventId))
               else inspectIdResponses(idx + 1)
             case IdbTxResponse.Records(_) | IdbTxResponse.Written =>
-              Left(
+              Result.fail(
                 EventStoreError.StorageError(
                   s"unexpected non-record response during event_id uniqueness check at index $idx"
                 )
               )
 
       inspectIdResponses(0) match
-        case Left(err) => IdbTxStep.Abort(err)
-        case Right(()) =>
+        case Result.Failure(err) => IdbTxStep.Abort(err)
+        case panic: Result.Panic =>
+          IdbTxStep.Abort(EventStoreError.StorageError(panicMessage(panic)))
+        case Result.Success(()) =>
           val baseSv = actualVersion.fold(0L)(_.toLong)
           val count = events.length.toLong
           if Long.MaxValue - baseSv < count then
@@ -657,22 +698,20 @@ final class IndexedDbEngine[B <: IdbBackend] private (
         idx: Int,
         reqsRev: List[IdbTxRequest],
         storedRev: List[StoredEvent[Payload]]
-    ): Either[EventStoreError, (Chunk[IdbTxRequest], Chunk[StoredEvent[Payload]])] =
+    ): Result[EventStoreError, (Chunk[IdbTxRequest], Chunk[StoredEvent[Payload]])] =
       if idx >= events.length then
-        Right((Chunk.from(reqsRev.reverse), Chunk.from(storedRev.reverse)))
+        Result.succeed((Chunk.from(reqsRev.reverse), Chunk.from(storedRev.reverse)))
       else
         val ev = events(idx)
-        val svEither = StreamVersion
+        val svResult = StreamVersion
           .parse(baseSv + idx.toLong + 1L)
-          .left
-          .map(err => EventStoreError.StorageError(s"invalid next stream_version: $err"))
-        val gpEither = GlobalPosition
+          .mapFailure(err => EventStoreError.StorageError(s"invalid next stream_version: $err"))
+        val gpResult = GlobalPosition
           .parse(baseGp + idx.toLong + 1L)
-          .left
-          .map(err => EventStoreError.StorageError(s"invalid next global_position: $err"))
+          .mapFailure(err => EventStoreError.StorageError(s"invalid next global_position: $err"))
         val encoded = for
-          sv <- svEither
-          gp <- gpEither
+          sv <- svResult
+          gp <- gpResult
           stored = StoredEvent[Payload](
             eventId = ev.eventId,
             streamId = streamId,
@@ -687,12 +726,12 @@ final class IndexedDbEngine[B <: IdbBackend] private (
           )
           pair <- IdbEventRecord
             .fromStoredEventCanonical(stored)
-            .left
-            .map(err => EventStoreError.CodecError(CodecError.EncodeFailed(err.toString)))
+            .mapFailure(err => EventStoreError.CodecError(CodecError.EncodeFailed(err.toString)))
         yield pair
         encoded match
-          case Left(err)                         => Left(err)
-          case Right((wireRec, canonicalStored)) =>
+          case Result.Failure(err)                        => Result.fail(err)
+          case panic: Result.Panic                        => panic
+          case Result.Success((wireRec, canonicalStored)) =>
             val addReq = IdbTxRequest.Add(
               store = IdbSchemaConstants.eventsStoreName,
               key = Maybe.empty,
@@ -701,8 +740,10 @@ final class IndexedDbEngine[B <: IdbBackend] private (
             buildRecords(idx + 1, addReq :: reqsRev, canonicalStored :: storedRev)
 
     buildRecords(0, Nil, Nil) match
-      case Left(err)                         => IdbTxStep.Abort(err)
-      case Right((addReqs, canonicalEvents)) =>
+      case Result.Failure(err) => IdbTxStep.Abort(err)
+      case panic: Result.Panic =>
+        IdbTxStep.Abort(EventStoreError.StorageError(panicMessage(panic)))
+      case Result.Success((addReqs, canonicalEvents)) =>
         val firstEv = canonicalEvents(0)
         val lastEv = canonicalEvents(canonicalEvents.length - 1)
         CommitNotification.parse(
@@ -713,9 +754,13 @@ final class IndexedDbEngine[B <: IdbBackend] private (
           lastPosition = lastEv.globalPosition,
           streamVersion = lastEv.streamVersion
         ) match
-          case Left(err) =>
+          case Result.Failure(err) =>
             IdbTxStep.Abort(EventStoreError.StorageError(s"invalid commit notification: $err"))
-          case Right(notification) =>
+          case panic: Result.Panic =>
+            IdbTxStep.Abort(
+              EventStoreError.StorageError(s"invalid commit notification: ${panicMessage(panic)}")
+            )
+          case Result.Success(notification) =>
             val result = AppendResult(
               streamId = streamId,
               nextExpectedVersion = Maybe.Present(lastEv.streamVersion),
@@ -742,8 +787,10 @@ final class IndexedDbEngine[B <: IdbBackend] private (
       val proj = projections(idx)
       val keys = proj.keysToRead(recordedEvents)
       validateProjectionReadKeys(keys) match
-        case Left(err) => IdbTxStep.Abort(err)
-        case Right(()) =>
+        case Result.Failure(err) => IdbTxStep.Abort(err)
+        case panic: Result.Panic =>
+          IdbTxStep.Abort(EventStoreError.StorageError(panicMessage(panic)))
+        case Result.Success(()) =>
           if keys.isEmpty then
             runProjectAndWrite(idx, proj, recordedEvents, IdbProjectionSnapshot.empty, finishStep)
           else
@@ -752,8 +799,10 @@ final class IndexedDbEngine[B <: IdbBackend] private (
               getReqs,
               resps =>
                 buildProjectionSnapshot(keys, resps) match
-                  case Left(err)       => IdbTxStep.Abort(err)
-                  case Right(snapshot) =>
+                  case Result.Failure(err) => IdbTxStep.Abort(err)
+                  case panic: Result.Panic =>
+                    IdbTxStep.Abort(EventStoreError.StorageError(panicMessage(panic)))
+                  case Result.Success(snapshot) =>
                     runProjectAndWrite(idx, proj, recordedEvents, snapshot, finishStep)
             )
 
@@ -765,13 +814,19 @@ final class IndexedDbEngine[B <: IdbBackend] private (
       finishStep: IdbTxStep[IndexedDbEngine.AppendOutcome]
   ): IdbTxStep[IndexedDbEngine.AppendOutcome] =
     proj.project(recordedEvents, snapshot) match
-      case Left(err) =>
+      case Result.Failure(err) =>
         // Preserve the projection's exact EventStoreError and abort the entire transaction.
         IdbTxStep.Abort(err)
-      case Right(ops) =>
+      case panic: Result.Panic =>
+        IdbTxStep.Abort(
+          EventStoreError.StorageError(s"inline projection failed: ${panicMessage(panic)}")
+        )
+      case Result.Success(ops) =>
         encodeProjectionOps(ops) match
-          case Left(err)        => IdbTxStep.Abort(err)
-          case Right(writeReqs) =>
+          case Result.Failure(err) => IdbTxStep.Abort(err)
+          case panic: Result.Panic =>
+            IdbTxStep.Abort(EventStoreError.StorageError(panicMessage(panic)))
+          case Result.Success(writeReqs) =>
             if writeReqs.isEmpty then runInlineProjections(idx + 1, recordedEvents, finishStep)
             else
               IdbTxStep.Batch(
@@ -781,14 +836,14 @@ final class IndexedDbEngine[B <: IdbBackend] private (
 
   private def validateProjectionReadKeys(
       keys: Chunk[IdbProjectionKey]
-  ): Either[EventStoreError, Unit] =
+  ): Result[EventStoreError, Unit] =
     @tailrec
-    def loop(i: Int): Either[EventStoreError, Unit] =
-      if i >= keys.length then Right(())
+    def loop(i: Int): Result[EventStoreError, Unit] =
+      if i >= keys.length then Result.unit
       else
         val store = keys(i).store
         if !config.hasProjectionStore(store) then
-          Left(
+          Result.fail(
             EventStoreError.StorageError(
               s"inline projection keysToRead referenced undeclared store '${store.asString}'"
             )
@@ -799,9 +854,9 @@ final class IndexedDbEngine[B <: IdbBackend] private (
   private def buildProjectionSnapshot(
       keys: Chunk[IdbProjectionKey],
       resps: Chunk[IdbTxResponse]
-  ): Either[EventStoreError, IdbProjectionSnapshot] =
+  ): Result[EventStoreError, IdbProjectionSnapshot] =
     if resps.length != keys.length then
-      Left(
+      Result.fail(
         EventStoreError.StorageError(
           s"unexpected projection pre-fetch response count: expected ${keys.length}, got ${resps.length}"
         )
@@ -811,9 +866,9 @@ final class IndexedDbEngine[B <: IdbBackend] private (
       def loop(
           i: Int,
           accRev: List[(IdbProjectionKey, Maybe[IdbProjectionValue])]
-      ): Either[EventStoreError, IdbProjectionSnapshot] =
+      ): Result[EventStoreError, IdbProjectionSnapshot] =
         if i >= keys.length then
-          Right(IdbProjectionSnapshot.fromEntries(Chunk.from(accRev.reverse)))
+          Result.succeed(IdbProjectionSnapshot.fromEntries(Chunk.from(accRev.reverse)))
         else
           resps(i) match
             case IdbTxResponse.Record(opt) =>
@@ -823,13 +878,13 @@ final class IndexedDbEngine[B <: IdbBackend] private (
                 case Maybe.Present(IdbRecord.Projection(pv)) =>
                   loop(i + 1, (keys(i), Maybe.Present(pv)) :: accRev)
                 case Maybe.Present(_) =>
-                  Left(
+                  Result.fail(
                     EventStoreError.StorageError(
                       s"unexpected non-projection record in store '${keys(i).store.asString}'"
                     )
                   )
             case IdbTxResponse.Records(_) | IdbTxResponse.Written =>
-              Left(
+              Result.fail(
                 EventStoreError.StorageError(
                   s"unexpected non-record response reading projection key '${keys(i).key}'"
                 )
@@ -838,27 +893,28 @@ final class IndexedDbEngine[B <: IdbBackend] private (
 
   private def encodeProjectionOps(
       ops: Chunk[IdbProjectionOp]
-  ): Either[EventStoreError, Chunk[IdbTxRequest]] =
+  ): Result[EventStoreError, Chunk[IdbTxRequest]] =
     @tailrec
     def loop(
         i: Int,
         accRev: List[IdbTxRequest]
-    ): Either[EventStoreError, Chunk[IdbTxRequest]] =
-      if i >= ops.length then Right(Chunk.from(accRev.reverse))
+    ): Result[EventStoreError, Chunk[IdbTxRequest]] =
+      if i >= ops.length then Result.succeed(Chunk.from(accRev.reverse))
       else
         ops(i) match
           case IdbProjectionOp.Put(store, key, value) =>
             if !config.hasProjectionStore(store) then
-              Left(
+              Result.fail(
                 EventStoreError.StorageError(
                   s"inline projection Put targeted undeclared store '${store.asString}'"
                 )
               )
             else
               value.canonicalize match
-                case Left(err) =>
-                  Left(EventStoreError.CodecError(CodecError.EncodeFailed(err.toString)))
-                case Right(canonical) =>
+                case Result.Failure(err) =>
+                  Result.fail(EventStoreError.CodecError(CodecError.EncodeFailed(err.toString)))
+                case panic: Result.Panic       => panic
+                case Result.Success(canonical) =>
                   val req = IdbTxRequest.Put(
                     store = store.asString,
                     key = Maybe.Present(IdbTxKey.Str(key)),
@@ -867,7 +923,7 @@ final class IndexedDbEngine[B <: IdbBackend] private (
                   loop(i + 1, req :: accRev)
           case IdbProjectionOp.Delete(store, key) =>
             if !config.hasProjectionStore(store) then
-              Left(
+              Result.fail(
                 EventStoreError.StorageError(
                   s"inline projection Delete targeted undeclared store '${store.asString}'"
                 )
@@ -882,24 +938,24 @@ final class IndexedDbEngine[B <: IdbBackend] private (
       actualVersion: Maybe[StreamVersion],
       existingType: Maybe[StreamType],
       suppliedType: Maybe[StreamType]
-  ): Either[EventStoreError, Maybe[StreamType]] =
+  ): Result[EventStoreError, Maybe[StreamType]] =
     actualVersion match
-      case Maybe.Absent     => Right(suppliedType)
+      case Maybe.Absent     => Result.succeed(suppliedType)
       case Maybe.Present(_) =>
         suppliedType match
-          case Maybe.Absent            => Right(existingType)
+          case Maybe.Absent            => Result.succeed(existingType)
           case Maybe.Present(supplied) =>
             existingType match
-              case Maybe.Present(existing) if existing == supplied => Right(existingType)
+              case Maybe.Present(existing) if existing == supplied => Result.succeed(existingType)
               case Maybe.Present(existing)                         =>
-                Left(
+                Result.fail(
                   EventStoreError.InvalidStream(
                     streamId,
                     s"stream_type mismatch: stream has '${existing.value}', cannot append with '${supplied.value}'"
                   )
                 )
               case Maybe.Absent =>
-                Left(
+                Result.fail(
                   EventStoreError.InvalidStream(
                     streamId,
                     s"stream_type mismatch: untyped stream cannot append with '${supplied.value}'"
@@ -909,22 +965,23 @@ final class IndexedDbEngine[B <: IdbBackend] private (
   private def checkIntraBatchDuplicateIds(
       streamId: StreamId,
       events: Chunk[ProposedEvent]
-  ): Either[EventStoreError, Unit] =
+  ): Result[EventStoreError, Unit] =
     @tailrec
-    def loop(idx: Int, seen: Set[String]): Either[EventStoreError, Unit] =
-      if idx >= events.length then Right(())
+    def loop(idx: Int, seen: Set[String]): Result[EventStoreError, Unit] =
+      if idx >= events.length then Result.unit
       else
         val eid = events(idx).eventId
-        if seen.contains(eid.value) then Left(EventStoreError.DuplicateEventId(streamId, eid))
+        if seen.contains(eid.value) then
+          Result.fail(EventStoreError.DuplicateEventId(streamId, eid))
         else loop(idx + 1, seen + eid.value)
     loop(0, Set.empty)
 
   private def decodeCursorEvents(
       resps: Chunk[IdbTxResponse],
       idx: Int
-  ): Either[EventStoreError, Chunk[StoredEvent[Payload]]] =
+  ): Result[EventStoreError, Chunk[StoredEvent[Payload]]] =
     if idx < 0 || idx >= resps.length then
-      Left(EventStoreError.StorageError("missing cursor response in transaction batch"))
+      Result.fail(EventStoreError.StorageError("missing cursor response in transaction batch"))
     else
       resps(idx) match
         case IdbTxResponse.Records(recs) =>
@@ -932,32 +989,40 @@ final class IndexedDbEngine[B <: IdbBackend] private (
           def loop(
               i: Int,
               accRev: List[StoredEvent[Payload]]
-          ): Either[EventStoreError, Chunk[StoredEvent[Payload]]] =
-            if i >= recs.length then Right(Chunk.from(accRev.reverse))
+          ): Result[EventStoreError, Chunk[StoredEvent[Payload]]] =
+            if i >= recs.length then Result.succeed(Chunk.from(accRev.reverse))
             else
               recs(i) match
                 case IdbRecord.Event(evRec) =>
                   evRec.toStoredEvent match
-                    case Right(ev) => loop(i + 1, ev :: accRev)
-                    case Left(err) =>
-                      Left(EventStoreError.StorageError(s"corrupt event record: $err"))
+                    case Result.Success(ev)  => loop(i + 1, ev :: accRev)
+                    case Result.Failure(err) =>
+                      Result.fail(EventStoreError.StorageError(s"corrupt event record: $err"))
+                    case panic: Result.Panic => panic
                 case _ =>
-                  Left(
+                  Result.fail(
                     EventStoreError.StorageError(
                       "unexpected non-event record in eventing_events cursor"
                     )
                   )
           loop(0, Nil)
         case _ =>
-          Left(EventStoreError.StorageError("unexpected non-cursor response in transaction batch"))
+          Result.fail(
+            EventStoreError.StorageError("unexpected non-cursor response in transaction batch")
+          )
 
   private def decodeCursorEventsStep(
       resps: Chunk[IdbTxResponse],
       idx: Int
   ): IdbTxStep[Chunk[StoredEvent[Payload]]] =
     decodeCursorEvents(resps, idx) match
-      case Right(evs) => IdbTxStep.Complete(evs)
-      case Left(err)  => IdbTxStep.Abort(err)
+      case Result.Success(evs) => IdbTxStep.Complete(evs)
+      case Result.Failure(err) => IdbTxStep.Abort(err)
+      case panic: Result.Panic =>
+        IdbTxStep.Abort(EventStoreError.StorageError(panicMessage(panic)))
+
+  private def panicMessage(panic: Result.Panic): String =
+    Option(panic.exception.getMessage).getOrElse(panic.exception.toString)
 end IndexedDbEngine
 
 object IndexedDbEngine:

@@ -2,6 +2,7 @@ package moonrockz.eventing.sqlite
 
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import kyo.test.*
 import moonrockz.eventing.EventClock
 import moonrockz.eventing.EventStoreError
@@ -10,7 +11,9 @@ import moonrockz.eventing.Timestamp
 class SqliteConfigTest extends Test:
   private val fixedClock: EventClock =
     EventClock.fixed(
-      Timestamp.parse(1_700_000_000_000L).fold(e => throw new AssertionError(e.toString), identity)
+      Timestamp
+        .parse(1_700_000_000_000L)
+        .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
     )
 
   "SqliteFilePath" - {
@@ -22,32 +25,32 @@ class SqliteConfigTest extends Test:
         "données/compte-🌙.sqlite"
       )
       validPaths.foreach { raw =>
-        assert(SqliteFilePath.parse(raw).map(_.value) == Right(raw))
+        assert(SqliteFilePath.parse(raw).map(_.value) == Result.succeed(raw))
       }
       assert(true)
     }
 
     "rejects empty path, control characters, lone surrogates, edge whitespace, and :memory: in precedence order" in {
-      assert(SqliteFilePath.parse("") == Left(SqliteConfigError.EmptyPath))
+      assert(SqliteFilePath.parse("") == Result.fail(SqliteConfigError.EmptyPath))
       assert(
         SqliteFilePath.parse("bad\u0000.db") ==
-          Left(SqliteConfigError.InvalidPathControlChar("bad\u0000.db"))
+          Result.fail(SqliteConfigError.InvalidPathControlChar("bad\u0000.db"))
       )
       assert(
         SqliteFilePath.parse(" bad\n.db ") ==
-          Left(SqliteConfigError.InvalidPathControlChar(" bad\n.db "))
+          Result.fail(SqliteConfigError.InvalidPathControlChar(" bad\n.db "))
       )
       assert(
         SqliteFilePath.parse("bad\u007f.db") ==
-          Left(SqliteConfigError.InvalidPathControlChar("bad\u007f.db"))
+          Result.fail(SqliteConfigError.InvalidPathControlChar("bad\u007f.db"))
       )
       assert(
         SqliteFilePath.parse(" bad\uD800.db ") ==
-          Left(SqliteConfigError.InvalidPathSurrogate(" bad\uD800.db "))
+          Result.fail(SqliteConfigError.InvalidPathSurrogate(" bad\uD800.db "))
       )
       assert(
         SqliteFilePath.parse("bad\uDC00.db") ==
-          Left(SqliteConfigError.InvalidPathSurrogate("bad\uDC00.db"))
+          Result.fail(SqliteConfigError.InvalidPathSurrogate("bad\uDC00.db"))
       )
       val edgeSpaces = List(
         " ",
@@ -65,36 +68,39 @@ class SqliteConfigTest extends Test:
         val leading = s"${ws}bank.sqlite"
         val trailing = s"bank.sqlite$ws"
         assert(
-          SqliteFilePath.parse(leading) == Left(SqliteConfigError.InvalidPathWhitespace(leading))
+          SqliteFilePath.parse(leading) ==
+            Result.fail(SqliteConfigError.InvalidPathWhitespace(leading))
         )
         assert(
-          SqliteFilePath.parse(trailing) == Left(SqliteConfigError.InvalidPathWhitespace(trailing))
+          SqliteFilePath.parse(trailing) ==
+            Result.fail(SqliteConfigError.InvalidPathWhitespace(trailing))
         )
       }
-      assert(SqliteFilePath.parse(":memory:") == Left(SqliteConfigError.ReservedMemoryPath))
+      assert(SqliteFilePath.parse(":memory:") == Result.fail(SqliteConfigError.ReservedMemoryPath))
     }
   }
 
   "BusyTimeout" - {
     "accepts 0 through 3_600_000 and provides 5000ms default" in {
       assert(BusyTimeout.default.millis == 5_000)
-      assert(BusyTimeout.parse(0).map(_.millis) == Right(0))
-      assert(BusyTimeout.parse(5_000).map(_.millis) == Right(5_000))
-      assert(BusyTimeout.parse(3_600_000).map(_.millis) == Right(3_600_000))
+      assert(BusyTimeout.parse(0).map(_.millis) == Result.succeed(0))
+      assert(BusyTimeout.parse(5_000).map(_.millis) == Result.succeed(5_000))
+      assert(BusyTimeout.parse(3_600_000).map(_.millis) == Result.succeed(3_600_000))
     }
 
     "rejects negative and above-max values" in {
-      assert(BusyTimeout.parse(-1) == Left(SqliteConfigError.NegativeBusyTimeout(-1)))
+      assert(BusyTimeout.parse(-1) == Result.fail(SqliteConfigError.NegativeBusyTimeout(-1)))
       assert(
-        BusyTimeout.parse(Int.MinValue) == Left(SqliteConfigError.NegativeBusyTimeout(Int.MinValue))
+        BusyTimeout.parse(Int.MinValue) ==
+          Result.fail(SqliteConfigError.NegativeBusyTimeout(Int.MinValue))
       )
       assert(
         BusyTimeout.parse(3_600_001) ==
-          Left(SqliteConfigError.BusyTimeoutTooLarge(3_600_001, 3_600_000))
+          Result.fail(SqliteConfigError.BusyTimeoutTooLarge(3_600_001, 3_600_000))
       )
       assert(
         BusyTimeout.parse(Int.MaxValue) ==
-          Left(SqliteConfigError.BusyTimeoutTooLarge(Int.MaxValue, 3_600_000))
+          Result.fail(SqliteConfigError.BusyTimeoutTooLarge(Int.MaxValue, 3_600_000))
       )
     }
   }
@@ -105,15 +111,16 @@ class SqliteConfigTest extends Test:
       assert(mem.storage == SqliteStorage.Memory)
       assert(mem.busyTimeout.millis == 5_000)
 
-      val customTimeout =
-        BusyTimeout.parse(1_200).fold(e => throw new AssertionError(e.toString), identity)
+      val customTimeout = BusyTimeout
+        .parse(1_200)
+        .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
       val updated = mem.withBusyTimeout(customTimeout)
       assert(mem.busyTimeout.millis == 5_000)
       assert(updated.busyTimeout.millis == 1_200)
 
       val path = SqliteFilePath
         .parse("bank.sqlite")
-        .fold(e => throw new AssertionError(e.toString), identity)
+        .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
       val walCfg = SqliteConfig.file(path, fixedClock)
       assert(walCfg.storage == SqliteStorage.File(path, FileJournalMode.Wal))
 
@@ -146,12 +153,12 @@ class SqliteConfigTest extends Test:
           SqliteValue.Blob(Chunk.empty)
         )
       )
-      assert(okBound.map(_.length) == Right(5))
+      assert(okBound.map(_.length) == Result.succeed(5))
 
       val nanBound = SqliteValue.toBoundValues(Chunk(SqliteValue.Real(Double.NaN)))
       assert(nanBound match
-        case Left(EventStoreError.StorageError(_)) => true
-        case _                                     => false)
+        case Result.Failure(EventStoreError.StorageError(_)) => true
+        case _                                               => false)
     }
   }
 end SqliteConfigTest

@@ -2,24 +2,26 @@ package moonrockz.eventing
 
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 
 /** Pure decision function that evaluates a command against a state.
   *
   * Returns one of three outcomes:
-  *   - `Right(events)` with a non-empty `Chunk` when the command is accepted and emits events;
-  *   - `Right(Chunk.empty)` when the command is an accepted idempotent no-op;
-  *   - `Left(rejection)` when the command breaks a domain rule.
+  *   - `Result.Success(events)` with a non-empty `Chunk` when the command is accepted and emits
+  *     events;
+  *   - `Result.Success(Chunk.empty)` when the command is an accepted idempotent no-op;
+  *   - `Result.Failure(rejection)` when the command breaks a domain rule.
   */
-type Decide[C, S, E, R] = (C, S) => Either[R, Chunk[E]]
+type Decide[C, S, E, R] = (C, S) => Result[R, Chunk[E]]
 
 /** Pure state transition function that applies one event to a state to give the next state. */
 type Evolve[S, E] = (S, E) => S
 
 /** Pure functional Decider that models command decisions and state evolution without I/O.
   *
-  * `decide` returns one of three outcomes: `Right(events)` with a non-empty `Chunk` for an accepted
-  * command that emits events, `Right(Chunk.empty)` for an accepted idempotent no-op, or
-  * `Left(rejection)` for a domain rejection.
+  * `decide` returns one of three outcomes: `Result.Success(events)` with a non-empty `Chunk` for an
+  * accepted command that emits events, `Result.Success(Chunk.empty)` for an accepted idempotent
+  * no-op, or `Result.Failure(rejection)` for a domain rejection.
   *
   * `isTerminal` defaults to `false` for every state when omitted.
   */
@@ -42,7 +44,7 @@ object Decider:
 
     /** Folds `events` from `decider.initial` and evaluates `command` against the resulting state.
       */
-    def decideFrom(events: Chunk[E], command: C): Either[R, Chunk[E]] =
+    def decideFrom(events: Chunk[E], command: C): Result[R, Chunk[E]] =
       decider.decide(command, decider.fold(events))
 
     /** Adapts the command type of this `Decider` contravariantly with `f`. */
@@ -72,7 +74,7 @@ object Decider:
     def mapRejection[R2](f: R => R2): Decider[C, S, E, R2] =
       Decider(
         initial = decider.initial,
-        decide = (command, state) => decider.decide(command, state).left.map(f),
+        decide = (command, state) => decider.decide(command, state).mapFailure(f),
         evolve = decider.evolve,
         isTerminal = decider.isTerminal
       )
@@ -95,14 +97,12 @@ object Decider:
             case Left(leftCmd) =>
               decider
                 .decide(leftCmd, leftState)
-                .left
-                .map(Left(_))
+                .mapFailure(Left(_))
                 .map(_.map(Left(_)))
             case Right(rightCmd) =>
               other
                 .decide(rightCmd, rightState)
-                .left
-                .map(Right(_))
+                .mapFailure(Right(_))
                 .map(_.map(Right(_)))
         ,
         evolve = (state, event) =>

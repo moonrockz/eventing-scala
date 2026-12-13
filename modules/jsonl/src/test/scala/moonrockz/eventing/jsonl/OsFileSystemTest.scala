@@ -10,8 +10,8 @@ class OsFileSystemTest extends Test[Async]:
   private def utf8(s: String): Chunk[Byte] =
     Chunk.from(s.getBytes(StandardCharsets.UTF_8))
 
-  private def unwrap[A](either: Either[Any, A]): A < Abort[Throwable] =
-    Abort.get(either.left.map(err => new IllegalStateException(err.toString)))
+  private def unwrap[E, A](result: Result[E, A]): A < Abort[Throwable] =
+    Abort.get(result.mapFailure(err => new IllegalStateException(err.toString)))
 
   private def withTempRoot[A](
       prefix: String

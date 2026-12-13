@@ -36,16 +36,17 @@ class TestingKitAcceptance extends Test[Any]:
       initial = BankState.Empty,
       decide = (cmd, state) =>
         (cmd, state) match
-          case (BankCommand.Open(amt), BankState.Empty)      => Right(Chunk(BankEvent.Opened(amt)))
+          case (BankCommand.Open(amt), BankState.Empty) =>
+            Result.succeed(Chunk(BankEvent.Opened(amt)))
           case (BankCommand.Deposit(amt), BankState.Open(_)) =>
-            Right(Chunk(BankEvent.Deposited(amt)))
+            Result.succeed(Chunk(BankEvent.Deposited(amt)))
           case (BankCommand.Withdraw(amt), BankState.Open(bal)) if amt <= bal =>
-            Right(Chunk(BankEvent.Withdrawn(amt)))
+            Result.succeed(Chunk(BankEvent.Withdrawn(amt)))
           case (BankCommand.Withdraw(amt), BankState.Open(bal)) =>
-            Left(BankRejection.InsufficientFunds(bal, amt))
-          case (BankCommand.Close, BankState.Open(_))   => Right(Chunk(BankEvent.Closed))
-          case (BankCommand.Close, BankState.Closed(_)) => Right(Chunk.empty)
-          case _                                        => Left(BankRejection.NotOpen),
+            Result.fail(BankRejection.InsufficientFunds(bal, amt))
+          case (BankCommand.Close, BankState.Open(_))   => Result.succeed(Chunk(BankEvent.Closed))
+          case (BankCommand.Close, BankState.Closed(_)) => Result.succeed(Chunk.empty)
+          case _                                        => Result.fail(BankRejection.NotOpen),
       evolve = (state, evt) =>
         (state, evt) match
           case (_, BankEvent.Opened(amt))                  => BankState.Open(amt)
@@ -60,15 +61,17 @@ class TestingKitAcceptance extends Test[Any]:
     )
 
   private def mustTimestamp(raw: Long): Timestamp =
-    Timestamp.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    Timestamp
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustEventId(raw: String): EventId =
-    EventId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    EventId.parse(raw).fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   "Pure BDD Given-When-Then Decider specification kit and deterministic test doubles" - {
     "then_events succeeds when emitted events match expected sequence" in {
       val whenRes = Given(bankDecider, Chunk(BankEvent.Opened(100))).when(BankCommand.Deposit(50))
-      assert(whenRes.thenEvents(Chunk(BankEvent.Deposited(50))) == Right(whenRes))
+      assert(whenRes.thenEvents(Chunk(BankEvent.Deposited(50))) == Result.Success(whenRes))
       assert(whenRes.stateBefore == BankState.Open(100))
       assert(whenRes.stateAfter == BankState.Open(150))
     }
@@ -76,23 +79,25 @@ class TestingKitAcceptance extends Test[Any]:
     "then_no_events distinguishes accepted no-op from rejection and non-empty emits" in {
       val whenRes =
         Given(bankDecider, Chunk(BankEvent.Opened(100), BankEvent.Closed)).when(BankCommand.Close)
-      assert(whenRes.thenNoEvents == Right(whenRes))
+      assert(whenRes.thenNoEvents == Result.Success(whenRes))
       assert(whenRes.isTerminal)
     }
 
     "then_no_events fails on rejection and non-empty emits with diagnostic errors" in {
       val whenRes = Given(bankDecider, Chunk.empty).when(BankCommand.Close)
       assert(whenRes.thenNoEvents match
-        case Left(BddAssertionError.UnexpectedRejection(_, _)) => true
-        case _                                                 => false)
+        case Result.Failure(BddAssertionError.UnexpectedRejection(_, _)) => true
+        case _                                                           => false)
     }
 
     "then_rejected verifies exact typed domain rejection" in {
       val whenRes = Given(bankDecider, Chunk(BankEvent.Opened(100))).when(BankCommand.Withdraw(250))
-      assert(whenRes.thenRejected(BankRejection.InsufficientFunds(100, 250)) == Right(whenRes))
+      assert(
+        whenRes.thenRejected(BankRejection.InsufficientFunds(100, 250)) == Result.Success(whenRes)
+      )
       assert(whenRes.thenRejected(BankRejection.NotOpen) match
-        case Left(BddAssertionError.RejectionMismatch(_, _)) => true
-        case _                                               => false)
+        case Result.Failure(BddAssertionError.RejectionMismatch(_, _)) => true
+        case _                                                         => false)
     }
 
     "FakeClock advances only when explicitly stepped" in {

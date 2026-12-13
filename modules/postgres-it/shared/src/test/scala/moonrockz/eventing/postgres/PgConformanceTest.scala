@@ -6,6 +6,7 @@ import kyo.AtomicBoolean
 import kyo.AtomicInt
 import kyo.AtomicRef
 import kyo.Chunk
+import kyo.Result
 import kyo.Scope
 import kyo.Sync
 import kyo.`<`
@@ -69,8 +70,9 @@ class PgConformanceTest extends EventStoreConformanceSuite:
               dropRes <- PgTestSupport.dropSchemaIfExists(connCfg, schema)
               _ <- cleanedCounter.fold((): Unit < Sync)(_.incrementAndGet.unit)
               _ <- dropRes match
-                case Right(()) => ((): Unit < (Async & Abort[EventStoreError]))
-                case Left(err) => Abort.fail(err)
+                case Result.Success(())  => ((): Unit < (Async & Abort[EventStoreError]))
+                case Result.Failure(err) => Abort.fail(err)
+                case Result.Panic(cause) => Abort.panic(cause)
             yield ()
           }
         )

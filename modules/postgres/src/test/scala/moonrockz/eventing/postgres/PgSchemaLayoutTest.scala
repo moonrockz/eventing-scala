@@ -1,12 +1,16 @@
 package moonrockz.eventing.postgres
 
+import kyo.Result
 import kyo.test.*
 import moonrockz.eventing.EventClock
 import moonrockz.eventing.Timestamp
 
 class PgSchemaLayoutTest extends Test:
-  private def unwrap[E, A](either: Either[E, A]): A =
-    either.fold(e => throw new AssertionError(e.toString), identity)
+  private def unwrap[E, A](result: Result[E, A]): A =
+    result match
+      case Result.Success(v)   => v
+      case Result.Failure(err) => throw new AssertionError(err.toString)
+      case Result.Panic(cause) => throw cause
 
   "PgSchemaLayout" - {
     "generates deterministic 7-statement Marten-inspired DDL for default layout" in {

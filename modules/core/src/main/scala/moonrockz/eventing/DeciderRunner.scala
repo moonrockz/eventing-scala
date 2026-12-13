@@ -26,9 +26,9 @@ object RetryPolicy:
   val default: RetryPolicy = 3
 
   /** Parses a positive `maxAttempts` count (`>= 1`) into a `RetryPolicy`. */
-  def parse(maxAttempts: Int): Either[RetryPolicyError, RetryPolicy] =
-    if maxAttempts <= 0 then Left(RetryPolicyError.NonPositiveMaxAttempts(maxAttempts))
-    else Right(maxAttempts)
+  def parse(maxAttempts: Int): Result[RetryPolicyError, RetryPolicy] =
+    if maxAttempts <= 0 then Result.fail(RetryPolicyError.NonPositiveMaxAttempts(maxAttempts))
+    else Result.succeed(maxAttempts)
 
   extension (policy: RetryPolicy)
     /** Returns the validated positive maximum attempt count (`>= 1`). */
@@ -96,21 +96,14 @@ private[eventing] object StreamFolding:
   def decodeEventBatch[E](
       codec: EventCodec[E],
       rawBatch: Chunk[StoredEvent[Payload]]
-  ): Either[EventStoreError, Chunk[StoredEvent[E]]] =
+  ): Result[EventStoreError, Chunk[StoredEvent[E]]] =
     rawBatch
-      .foldLeft[Either[EventStoreError, List[StoredEvent[E]]]](Right(Nil)) { (acc, raw) =>
+      .foldLeft[Result[EventStoreError, List[StoredEvent[E]]]](Result.succeed(Nil)) { (acc, raw) =>
         acc.flatMap { rev =>
-          codec.decodeStored(raw) match
-            case Right(decoded) => Right(decoded :: rev)
-            case Left(err)      => Left(EventStoreError.CodecError(err))
+          codec.decodeStored(raw).map(_ :: rev).mapFailure(EventStoreError.CodecError(_))
         }
       }
       .map(rev => Chunk.from(rev.reverse))
-
-  def liftEither[A](either: Either[EventStoreError, A]): A < Abort[EventStoreError] =
-    either match
-      case Right(value) => value
-      case Left(err)    => Abort.fail(err)
 
   def foldStreamWithStore[S, E](
       store: EventStore,
@@ -127,8 +120,17 @@ private[eventing] object StreamFolding:
       )
 
     restored.flatMap { snap =>
-      val (startState, startLastVersion, loadedSnapVersion, nextFrom, skipRead) =
-        snap.fold(
+      val initSetup: (
+          S,
+          Maybe[StreamVersion],
+          Maybe[StreamVersion],
+          Maybe[StreamVersion],
+          Boolean
+      ) < (Async & Abort[EventStoreError]) =
+        snap.fold[
+          (S, Maybe[StreamVersion], Maybe[StreamVersion], Maybe[StreamVersion], Boolean) <
+            (Async & Abort[EventStoreError])
+        ](
           (
             initialState,
             Maybe.empty[StreamVersion],
@@ -138,7 +140,7 @@ private[eventing] object StreamFolding:
           )
         ) { case (snapState, snapVersion) =>
           snapVersion.next match
-            case Right(afterSnap) =>
+            case Result.Success(afterSnap) =>
               (
                 snapState,
                 Maybe.Present(snapVersion),
@@ -146,7 +148,7 @@ private[eventing] object StreamFolding:
                 Maybe.Present(afterSnap),
                 false
               )
-            case Left(_) =>
+            case Result.Failure(_) =>
               (
                 snapState,
                 Maybe.Present(snapVersion),
@@ -154,50 +156,59 @@ private[eventing] object StreamFolding:
                 Maybe.empty[StreamVersion],
                 true
               )
+            case Result.Panic(cause) =>
+              Abort.panic(cause)
         }
 
-      if skipRead then (startState, startLastVersion, loadedSnapVersion)
-      else
-        batchSize.fold {
-          val options = ReadStreamOptions.default.withFromVersion(nextFrom)
-          for
-            rawEvents <- store.readStream(streamId, options)
-            decoded <- liftEither(decodeEventBatch(codec, rawEvents))
-          yield
-            val (finalState, finalVer) = foldDecoded(startState, startLastVersion, decoded, evolve)
-            (finalState, finalVer, loadedSnapVersion)
-        } { bs =>
-          val pageLimit = bs.toInt
-          def loop(
-              state: S,
-              lastVer: Maybe[StreamVersion],
-              cursor: Maybe[StreamVersion]
-          ): (S, Maybe[StreamVersion], Maybe[StreamVersion]) < (Async & Abort[EventStoreError]) =
-            val options = ReadStreamOptions.default
-              .withFromVersion(cursor)
-              .withBatchSize(Maybe.Present(bs))
-            store.readStream(streamId, options).flatMap { page =>
-              if page.isEmpty then (state, lastVer, loadedSnapVersion)
-              else
-                liftEither(decodeEventBatch(codec, page)).flatMap { decoded =>
-                  val (nextState, nextVer) = foldDecoded(state, lastVer, decoded, evolve)
-                  if page.size < pageLimit then (nextState, nextVer, loadedSnapVersion)
+      initSetup.flatMap {
+        case (startState, startLastVersion, loadedSnapVersion, nextFrom, skipRead) =>
+          if skipRead then (startState, startLastVersion, loadedSnapVersion)
+          else
+            batchSize.fold {
+              val options = ReadStreamOptions.default.withFromVersion(nextFrom)
+              for
+                rawEvents <- store.readStream(streamId, options)
+                decoded <- Abort.get(decodeEventBatch(codec, rawEvents))
+              yield
+                val (finalState, finalVer) =
+                  foldDecoded(startState, startLastVersion, decoded, evolve)
+                (finalState, finalVer, loadedSnapVersion)
+            } { bs =>
+              val pageLimit = bs.toInt
+              def loop(
+                  state: S,
+                  lastVer: Maybe[StreamVersion],
+                  cursor: Maybe[StreamVersion]
+              ): (S, Maybe[StreamVersion], Maybe[StreamVersion]) <
+                (Async & Abort[EventStoreError]) =
+                val options = ReadStreamOptions.default
+                  .withFromVersion(cursor)
+                  .withBatchSize(Maybe.Present(bs))
+                store.readStream(streamId, options).flatMap { page =>
+                  if page.isEmpty then (state, lastVer, loadedSnapVersion)
                   else
-                    nextVer.fold[
-                      (S, Maybe[StreamVersion], Maybe[StreamVersion]) <
-                        (Async & Abort[EventStoreError])
-                    ]((nextState, nextVer, loadedSnapVersion)) { pageLast =>
-                      pageLast.next match
-                        case Right(afterPage) =>
-                          loop(nextState, nextVer, Maybe.Present(afterPage))
-                        case Left(_) =>
-                          (nextState, nextVer, loadedSnapVersion)
+                    Abort.get(decodeEventBatch(codec, page)).flatMap { decoded =>
+                      val (nextState, nextVer) = foldDecoded(state, lastVer, decoded, evolve)
+                      if page.size < pageLimit then (nextState, nextVer, loadedSnapVersion)
+                      else
+                        nextVer.fold[
+                          (S, Maybe[StreamVersion], Maybe[StreamVersion]) <
+                            (Async & Abort[EventStoreError])
+                        ]((nextState, nextVer, loadedSnapVersion)) { pageLast =>
+                          pageLast.next match
+                            case Result.Success(afterPage) =>
+                              loop(nextState, nextVer, Maybe.Present(afterPage))
+                            case Result.Failure(_) =>
+                              (nextState, nextVer, loadedSnapVersion)
+                            case Result.Panic(cause) =>
+                              Abort.panic(cause)
+                        }
                     }
                 }
-            }
 
-          loop(startState, startLastVersion, nextFrom)
-        }
+              loop(startState, startLastVersion, nextFrom)
+            }
+      }
     }
 
   private def foldDecoded[S, E](
@@ -214,9 +225,10 @@ end StreamFolding
 /** Orchestrates command execution for a pure `Decider[C, S, E, R]` against an `EventStore`.
   *
   * Coordinates optional snapshot reload and tail reading, read-time upcasting and decoding, state
-  * folding, command decision, skipping appends on `Right(Chunk.empty)` and `Left(rejection)`,
-  * optimistic-concurrency append with bounded retry on `EventStoreError.ConcurrencyConflict`,
-  * replay-consistent post-append decoding, and optional snapshot persistence after commit.
+  * folding, command decision, skipping appends on `Result.Success(Chunk.empty)` and
+  * `Result.Failure(rejection)`, optimistic-concurrency append with bounded retry on
+  * `EventStoreError.ConcurrencyConflict`, replay-consistent post-append decoding, and optional
+  * snapshot persistence after commit.
   */
 final case class DeciderRunner[C, S, E, R] private (
     store: EventStore,
@@ -256,16 +268,18 @@ final case class DeciderRunner[C, S, E, R] private (
         )
         .flatMap { case (currentState, lastVersion, loadedSnapVersion) =>
           decider.decide(command, currentState) match
-            case Left(rejection) =>
+            case Result.Failure(rejection) =>
               CommandOutcome.Rejected(rejection)
-            case Right(emitted) if emitted.isEmpty =>
+            case Result.Panic(cause) =>
+              Abort.panic(cause)
+            case Result.Success(emitted) if emitted.isEmpty =>
               CommandOutcome.NoOp(currentState)
-            case Right(emitted) =>
+            case Result.Success(emitted) =>
               (for
                 proposed <- Kyo.foreach(emitted) { event =>
                   for
-                    encoded <- StreamFolding.liftEither(
-                      codec.encode(event).left.map(EventStoreError.CodecError(_))
+                    encoded <- Abort.get(
+                      codec.encode(event).mapFailure(EventStoreError.CodecError(_))
                     )
                     eventId <- idGenerator.next
                   yield encoded.toProposedEvent(eventId = eventId, metadata = metadata)
@@ -279,7 +293,7 @@ final case class DeciderRunner[C, S, E, R] private (
               yield appendAttempt).flatMap {
                 case Result.Success(appendResult) =>
                   for
-                    storedEvents <- StreamFolding.liftEither(
+                    storedEvents <- Abort.get(
                       StreamFolding.decodeEventBatch(codec, appendResult.recordedEvents)
                     )
                     newState = decider.foldFrom(currentState, storedEvents.map(_.data))

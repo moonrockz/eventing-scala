@@ -7,7 +7,9 @@ import moonrockz.eventing.Timestamp
 
 class FakeClockTest extends Test[Any]:
   private def mustTimestamp(raw: Long): Timestamp =
-    Timestamp.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    Timestamp
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   "FakeClock" - {
     "advances only when explicitly stepped and exposes an EventClock view" in {

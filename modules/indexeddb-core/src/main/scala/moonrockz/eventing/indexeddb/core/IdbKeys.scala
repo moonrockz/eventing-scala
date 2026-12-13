@@ -1,6 +1,7 @@
 package moonrockz.eventing.indexeddb.core
 
 import kyo.Chunk
+import kyo.Result
 import moonrockz.eventing.GlobalPosition
 import moonrockz.eventing.StreamVersion
 import scala.annotation.tailrec
@@ -39,10 +40,10 @@ object IdbKeys:
     )
 
   /** Encodes a non-negative `Long` into an 8-byte unsigned big-endian `Chunk[Byte]`. */
-  def encodeInt64Key(value: Long): Either[IndexedDbCodecError, Chunk[Byte]] =
-    if value < 0L then Left(IndexedDbCodecError.NegativeKey(value))
+  def encodeInt64Key(value: Long): Result[IndexedDbCodecError, Chunk[Byte]] =
+    if value < 0L then Result.fail(IndexedDbCodecError.NegativeKey(value))
     else
-      Right(
+      Result.succeed(
         Chunk(
           ((value >>> 56) & 0xffL).toByte,
           ((value >>> 48) & 0xffL).toByte,
@@ -56,15 +57,15 @@ object IdbKeys:
       )
 
   /** Decodes an 8-byte unsigned big-endian `Chunk[Byte]` back into a non-negative `Long`. */
-  def decodeInt64Key(bytes: Chunk[Byte]): Either[IndexedDbCodecError, Long] =
-    if bytes.length != 8 then Left(IndexedDbCodecError.InvalidKeyLength(8, bytes.length))
-    else if (bytes(0) & 0xff) >= 0x80 then Left(IndexedDbCodecError.NegativeKeyBytes)
+  def decodeInt64Key(bytes: Chunk[Byte]): Result[IndexedDbCodecError, Long] =
+    if bytes.length != 8 then Result.fail(IndexedDbCodecError.InvalidKeyLength(8, bytes.length))
+    else if (bytes(0) & 0xff) >= 0x80 then Result.fail(IndexedDbCodecError.NegativeKeyBytes)
     else
       @tailrec
       def loop(idx: Int, acc: Long): Long =
         if idx >= 8 then acc
         else loop(idx + 1, (acc << 8) | (bytes(idx) & 0xffL))
-      Right(loop(0, 0L))
+      Result.succeed(loop(0, 0L))
 
   /** Unsigned byte-lexicographical comparison matching W3C IndexedDB binary key ordering. */
   def compareKeyBytes(a: Chunk[Byte], b: Chunk[Byte]): Int =
@@ -85,9 +86,9 @@ object IdbKeys:
 
   /** Encodes a `GlobalPosition` into its canonical 8-byte big-endian IndexedDB key. */
   def globalPositionKey(position: GlobalPosition): Chunk[Byte] =
-    encodeInt64Key(position.toLong).fold(_ => minInt64Key, identity)
+    encodeInt64Key(position.toLong).getOrElse(minInt64Key)
 
   /** Encodes a `StreamVersion` into its canonical 8-byte big-endian IndexedDB key. */
   def streamVersionKey(version: StreamVersion): Chunk[Byte] =
-    encodeInt64Key(version.toLong).fold(_ => minInt64Key, identity)
+    encodeInt64Key(version.toLong).getOrElse(minInt64Key)
 end IdbKeys

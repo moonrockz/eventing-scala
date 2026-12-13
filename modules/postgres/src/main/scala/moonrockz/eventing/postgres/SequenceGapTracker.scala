@@ -2,6 +2,7 @@ package moonrockz.eventing.postgres
 
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import moonrockz.eventing.GlobalPosition
 import moonrockz.eventing.Payload
 import moonrockz.eventing.StoredEvent
@@ -47,37 +48,37 @@ object PgXid8:
   private val maxUnsignedMod10: Int = java.lang.Long.remainderUnsigned(-1L, 10L).toInt
 
   /** Constructs a `PgXid8` from a non-zero unsigned 64-bit bit pattern. */
-  def fromUnsignedLong(bits: Long): Either[PgSnapshotError, PgXid8] =
-    if bits == 0L then Left(PgSnapshotError.ZeroXid8)
-    else Right(new PgXid8(bits))
+  def fromUnsignedLong(bits: Long): Result[PgSnapshotError, PgXid8] =
+    if bits == 0L then Result.fail(PgSnapshotError.ZeroXid8)
+    else Result.succeed(new PgXid8(bits))
 
   /** Parses an unsigned decimal PostgreSQL `xid8::text` string, rejecting `0`, signs, whitespace,
     * non-digits, and overflow past `2^64 - 1` (`18446744073709551615`).
     */
-  def parse(raw: String): Either[PgSnapshotError, PgXid8] =
+  def parse(raw: String): Result[PgSnapshotError, PgXid8] =
     val len = raw.length
-    if len == 0 then Left(PgSnapshotError.InvalidXid8(raw))
+    if len == 0 then Result.fail(PgSnapshotError.InvalidXid8(raw))
     else
       @tailrec
-      def loop(idx: Int, acc: Long): Either[PgSnapshotError, Long] =
-        if idx >= len then Right(acc)
+      def loop(idx: Int, acc: Long): Result[PgSnapshotError, Long] =
+        if idx >= len then Result.succeed(acc)
         else
           val ch = raw.charAt(idx)
-          if ch < '0' || ch > '9' then Left(PgSnapshotError.InvalidXid8(raw))
+          if ch < '0' || ch > '9' then Result.fail(PgSnapshotError.InvalidXid8(raw))
           else
             val digit = ch - '0'
             val cmp = java.lang.Long.compareUnsigned(acc, maxUnsignedDiv10)
             if cmp > 0 || (cmp == 0 && digit > maxUnsignedMod10) then
-              Left(PgSnapshotError.InvalidXid8(raw))
+              Result.fail(PgSnapshotError.InvalidXid8(raw))
             else loop(idx + 1, acc * 10L + digit.toLong)
 
       loop(0, 0L).flatMap { bits =>
-        if bits == 0L then Left(PgSnapshotError.ZeroXid8)
-        else Right(new PgXid8(bits))
+        if bits == 0L then Result.fail(PgSnapshotError.ZeroXid8)
+        else Result.succeed(new PgXid8(bits))
       }
 
   /** Smart constructor alias matching Wave A-D conventions. */
-  def apply(raw: String): Either[PgSnapshotError, PgXid8] = parse(raw)
+  def apply(raw: String): Result[PgSnapshotError, PgXid8] = parse(raw)
 
   given Ordering[PgXid8] = (a, b) => a.compareTo(b)
 end PgXid8
@@ -93,12 +94,12 @@ end PgTxSnapshot
 
 object PgTxSnapshot:
   /** Parses `xmin` and `xmax` enforcing `xmin <= xmax` (unsigned 64-bit). */
-  def parse(xmin: PgXid8, xmax: PgXid8): Either[PgSnapshotError, PgTxSnapshot] =
-    if xmin > xmax then Left(PgSnapshotError.XminExceedsXmax(xmin, xmax))
-    else Right(new PgTxSnapshot(xmin, xmax))
+  def parse(xmin: PgXid8, xmax: PgXid8): Result[PgSnapshotError, PgTxSnapshot] =
+    if xmin > xmax then Result.fail(PgSnapshotError.XminExceedsXmax(xmin, xmax))
+    else Result.succeed(new PgTxSnapshot(xmin, xmax))
 
   /** Smart constructor alias matching Wave A-D conventions. */
-  def apply(xmin: PgXid8, xmax: PgXid8): Either[PgSnapshotError, PgTxSnapshot] =
+  def apply(xmin: PgXid8, xmax: PgXid8): Result[PgSnapshotError, PgTxSnapshot] =
     parse(xmin, xmax)
 end PgTxSnapshot
 
@@ -164,7 +165,7 @@ final case class SequenceGapTracker private (
   def expectedNextPosition: Maybe[GlobalPosition] =
     lastCheckpoint match
       case Maybe.Absent     => Maybe.Present(GlobalPosition.first)
-      case Maybe.Present(p) => p.next.fold(_ => Maybe.empty, Maybe.Present(_))
+      case Maybe.Present(p) => p.next.value
 
   /** Advances the tracker against a batch of global-log events (ordered ascending by
     * `globalPosition`), an MVCC snapshot captured in the same SQL statement, an optional fresh
@@ -243,7 +244,7 @@ final case class SequenceGapTracker private (
                     val (delivered, nextCp, _) = collectContiguous(unread, firstPos)
                     val toPos = GlobalPosition
                       .parse(firstPos.toLong - 1L)
-                      .fold(_ => expected, identity)
+                      .getOrElse(expected)
                     val skippedCount = firstPos.toLong - expected.toLong
                     val skipped = SkippedGap(
                       fromPosition = expected,
@@ -317,7 +318,7 @@ final case class SequenceGapTracker private (
           case Maybe.Present(exp) =>
             val ev = events(idx)
             if ev.globalPosition == exp then
-              val nextExp = exp.next.fold(_ => Maybe.empty, Maybe.Present(_))
+              val nextExp = exp.next.value
               loop(idx + 1, nextExp, exp, ev :: acc)
             else (Chunk.from(acc.reverse), lastMatched, events.drop(idx))
 

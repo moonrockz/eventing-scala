@@ -2,6 +2,7 @@ package moonrockz.eventing.postgres
 
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import kyo.test.*
 import kyo.test.prop.*
 import moonrockz.eventing.EventId
@@ -10,6 +11,12 @@ import moonrockz.eventing.StreamId
 import moonrockz.eventing.StreamVersion
 
 class PgErrorsLaws extends PropertyTest[Any]:
+  private def unwrap[E, A](result: Result[E, A]): A =
+    result match
+      case Result.Success(v)   => v
+      case Result.Failure(err) => throw new AssertionError(err.toString)
+      case Result.Panic(cause) => throw cause
+
   private def genIntRange(min: Int, max: Int): Gen[Int] =
     val span = max.toLong - min.toLong + 1L
     Gen.long.map { raw =>
@@ -27,17 +34,13 @@ class PgErrorsLaws extends PropertyTest[Any]:
   "SqlState and PgErrors laws" - {
     "round-trips every 5-character uppercase [0-9A-Z] SQLSTATE code" - {
       forAll(genValidSqlState) { code =>
-        assert(SqlState.parse(code).map(_.asString) == Right(code))
+        assert(SqlState.parse(code).map(_.asString) == Result.Success(code))
       }
     }
 
     "findDuplicateEventId returns Absent iff all EventIds are distinct" - {
       forAll(Gen.listOfN(6, genIntRange(1, 10))) { rawIds =>
-        val ids = Chunk.from(
-          rawIds.map(n =>
-            EventId.parse(s"ev-$n").fold(e => throw new AssertionError(e.toString), identity)
-          )
-        )
+        val ids = Chunk.from(rawIds.map(n => unwrap(EventId.parse(s"ev-$n"))))
         val hasDup = rawIds.distinct.length < rawIds.length
         assert(PgErrors.findDuplicateEventId(ids).isDefined == hasDup)
       }
@@ -45,11 +48,9 @@ class PgErrorsLaws extends PropertyTest[Any]:
 
     "resolveUniqueViolation under ExpectedVersion.Any retries iff no EventId collided" - {
       forAll(genIntRange(1, 100), Gen.boolean) { (ver, collided) =>
-        val sId =
-          StreamId.parse("stream-1").fold(e => throw new AssertionError(e.toString), identity)
-        val evId = EventId.parse("ev-1").fold(e => throw new AssertionError(e.toString), identity)
-        val sv =
-          StreamVersion.parse(ver.toLong).fold(e => throw new AssertionError(e.toString), identity)
+        val sId = unwrap(StreamId.parse("stream-1"))
+        val evId = unwrap(EventId.parse("ev-1"))
+        val sv = unwrap(StreamVersion.parse(ver.toLong))
         val snap = StreamConflictSnapshot(
           actualVersion = Maybe.Present(sv),
           collidingEventId = if collided then Maybe.Present(evId) else Maybe.empty

@@ -60,8 +60,7 @@ final class SqliteCheckpointStore private[sqlite] (
                       GlobalPosition
                         .parse(rawPos)
                         .map(Maybe.Present(_))
-                        .left
-                        .map(e =>
+                        .mapFailure(e =>
                           EventStoreError.StorageError(
                             s"corrupt global_position in SQLite checkpoint row: $e"
                           )

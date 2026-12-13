@@ -1,6 +1,7 @@
 package moonrockz.eventing.sqlite
 
 import kyo.Chunk
+import kyo.Result
 import kyo.ffi.FfiLoadError
 import scala.annotation.tailrec
 import scala.scalajs.js
@@ -34,21 +35,21 @@ private[sqlite] object PlatformSqliteFiles:
   @js.annotation.JSGlobal("require")
   private def nodeRequire(moduleName: String): NodeFsModule = js.native
 
-  private def loadNodeFs(): Either[SqliteOpenError, NodeFsModule] =
+  private def loadNodeFs(): Result[SqliteOpenError, NodeFsModule] =
     val hasRequire = js.typeOf(js.Dynamic.global.require) == "function"
     val hasProcess = js.typeOf(js.Dynamic.global.process) != "undefined"
     if !hasRequire || !hasProcess then
-      Left(
+      Result.fail(
         SqliteOpenError.UnsupportedTargetStorage(
           target = "js",
           reason = "Node.js filesystem module 'fs' is unavailable in this JavaScript runtime"
         )
       )
     else
-      try Right(nodeRequire("node:fs"))
+      try Result.succeed(nodeRequire("node:fs"))
       catch
         case e: Throwable =>
-          Left(
+          Result.fail(
             SqliteOpenError.UnsupportedTargetStorage(
               target = "js",
               reason =
@@ -63,46 +64,46 @@ private[sqlite] object PlatformSqliteFiles:
       case _ =>
         Option(err.getMessage).exists(_.contains("ENOENT"))
 
-  def resolveRealPath(path: String): Either[SqliteOpenError, Option[String]] =
+  def resolveRealPath(path: String): Result[SqliteOpenError, Option[String]] =
     loadNodeFs().flatMap { fs =>
-      try Right(Some(fs.realpathSync(path)))
+      try Result.succeed(Some(fs.realpathSync(path)))
       catch
-        case e: Throwable if isEnoent(e) => Right(None)
+        case e: Throwable if isEnoent(e) => Result.succeed(None)
         case e: Throwable                =>
-          Left(SqliteOpenError.DriverError(Option(e.getMessage).getOrElse(e.toString)))
+          Result.fail(SqliteOpenError.DriverError(Option(e.getMessage).getOrElse(e.toString)))
     }
 
-  def readPrefix(path: String, maxBytes: Int): Either[SqliteOpenError, FileRead] =
+  def readPrefix(path: String, maxBytes: Int): Result[SqliteOpenError, FileRead] =
     loadNodeFs().flatMap { fs =>
       try
         val stat = fs.statSync(path)
-        if !stat.isFile() then Right(FileRead.NotRegular)
+        if !stat.isFile() then Result.succeed(FileRead.NotRegular)
         else
           val totalSize = stat.size.toLong
           val toRead = math.min(totalSize, maxBytes.toLong).toInt
-          if toRead <= 0 then Right(FileRead.Regular(totalSize, Chunk.empty))
+          if toRead <= 0 then Result.succeed(FileRead.Regular(totalSize, Chunk.empty))
           else
             val fd = fs.openSync(path, "r")
             try
               val buf = new Uint8Array(toRead)
               val bytesRead = fs.readSync(fd, buf, 0, toRead, 0)
-              Right(FileRead.Regular(totalSize, uint8ArrayToChunk(buf, bytesRead)))
+              Result.succeed(FileRead.Regular(totalSize, uint8ArrayToChunk(buf, bytesRead)))
             finally fs.closeSync(fd)
       catch
-        case e: Throwable if isEnoent(e) => Right(FileRead.Missing)
+        case e: Throwable if isEnoent(e) => Result.succeed(FileRead.Missing)
         case e: Throwable                =>
-          Left(SqliteOpenError.DriverError(Option(e.getMessage).getOrElse(e.toString)))
+          Result.fail(SqliteOpenError.DriverError(Option(e.getMessage).getOrElse(e.toString)))
     }
 
-  def readAll(path: String): Either[SqliteOpenError, FileRead] =
+  def readAll(path: String): Result[SqliteOpenError, FileRead] =
     loadNodeFs().flatMap { fs =>
       try
         val stat = fs.statSync(path)
-        if !stat.isFile() then Right(FileRead.NotRegular)
+        if !stat.isFile() then Result.succeed(FileRead.NotRegular)
         else
           val totalSize = stat.size.toLong
           if totalSize > Int.MaxValue.toLong then
-            Left(
+            Result.fail(
               SqliteOpenError.DriverError(
                 s"SQLite companion file '$path' exceeds maximum preflight size"
               )
@@ -110,11 +111,11 @@ private[sqlite] object PlatformSqliteFiles:
           else
             val raw = fs.readFileSync(path)
             val arr = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
-            Right(FileRead.Regular(totalSize, uint8ArrayToChunk(arr, arr.length)))
+            Result.succeed(FileRead.Regular(totalSize, uint8ArrayToChunk(arr, arr.length)))
       catch
-        case e: Throwable if isEnoent(e) => Right(FileRead.Missing)
+        case e: Throwable if isEnoent(e) => Result.succeed(FileRead.Missing)
         case e: Throwable                =>
-          Left(SqliteOpenError.DriverError(Option(e.getMessage).getOrElse(e.toString)))
+          Result.fail(SqliteOpenError.DriverError(Option(e.getMessage).getOrElse(e.toString)))
     }
 
   /** Maps `kyo.ffi.FfiLoadError.Unsupported` (e.g. browser runtime) to

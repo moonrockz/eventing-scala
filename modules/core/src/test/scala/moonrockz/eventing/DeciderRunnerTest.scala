@@ -40,25 +40,25 @@ class DeciderRunnerTest extends Test[Any]:
       decide = (cmd, state) =>
         (cmd, state) match
           case (BankCommand.Open(amt), BankState.Empty) =>
-            Right(Chunk(BankEvent.Opened(amt)))
+            Result.succeed(Chunk(BankEvent.Opened(amt)))
           case (BankCommand.Open(_), _) =>
-            Left(BankRejection.AlreadyOpen)
+            Result.fail(BankRejection.AlreadyOpen)
           case (BankCommand.Deposit(amt), BankState.Open(_)) =>
-            Right(Chunk(BankEvent.Deposited(amt)))
+            Result.succeed(Chunk(BankEvent.Deposited(amt)))
           case (BankCommand.Deposit(_), _) =>
-            Left(BankRejection.NotOpen)
+            Result.fail(BankRejection.NotOpen)
           case (BankCommand.Withdraw(amt), BankState.Open(bal)) if amt <= bal =>
-            Right(Chunk(BankEvent.Withdrawn(amt)))
+            Result.succeed(Chunk(BankEvent.Withdrawn(amt)))
           case (BankCommand.Withdraw(amt), BankState.Open(bal)) =>
-            Left(BankRejection.InsufficientFunds(bal, amt))
+            Result.fail(BankRejection.InsufficientFunds(bal, amt))
           case (BankCommand.Withdraw(_), _) =>
-            Left(BankRejection.NotOpen)
+            Result.fail(BankRejection.NotOpen)
           case (BankCommand.Close, BankState.Open(_)) =>
-            Right(Chunk(BankEvent.Closed))
+            Result.succeed(Chunk(BankEvent.Closed))
           case (BankCommand.Close, BankState.Closed(_)) =>
-            Right(Chunk.empty)
+            Result.succeed(Chunk.empty)
           case (BankCommand.Close, BankState.Empty) =>
-            Left(BankRejection.NotOpen),
+            Result.fail(BankRejection.NotOpen),
       evolve = (state, evt) =>
         (state, evt) match
           case (_, BankEvent.Opened(amt))                  => BankState.Open(amt)
@@ -73,28 +73,42 @@ class DeciderRunnerTest extends Test[Any]:
     )
 
   private def mustEventType(raw: String): EventType =
-    EventType.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    EventType
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustStreamId(raw: String): StreamId =
-    StreamId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    StreamId
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustStreamType(raw: String): StreamType =
-    StreamType.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    StreamType
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustEventId(raw: String): EventId =
-    EventId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    EventId.parse(raw).fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustStreamVersion(raw: Long): StreamVersion =
-    StreamVersion.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    StreamVersion
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustGlobalPosition(raw: Long): GlobalPosition =
-    GlobalPosition.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    GlobalPosition
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustBatchSize(raw: Int): BatchSize =
-    BatchSize.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    BatchSize
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustTimestamp(raw: Long): Timestamp =
-    Timestamp.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    Timestamp
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private val openedType = mustEventType("bank.opened.v1")
   private val depositedV1Type = mustEventType("bank.deposited.v1")
@@ -105,38 +119,40 @@ class DeciderRunnerTest extends Test[Any]:
   private given EventCodec[BankEvent] = EventCodec.instance(
     encode = {
       case BankEvent.Opened(amt) =>
-        Right(EncodedEvent(openedType, payload = Payload.Json(Structure.Value.Integer(amt.toLong))))
+        Result.succeed(
+          EncodedEvent(openedType, payload = Payload.Json(Structure.Value.Integer(amt.toLong)))
+        )
       case BankEvent.Deposited(amt) =>
-        Right(
+        Result.succeed(
           EncodedEvent(depositedV2Type, payload = Payload.Json(Structure.Value.Integer(amt.toLong)))
         )
       case BankEvent.Withdrawn(amt) =>
-        Right(
+        Result.succeed(
           EncodedEvent(withdrawnType, payload = Payload.Json(Structure.Value.Integer(amt.toLong)))
         )
       case BankEvent.Closed =>
-        Right(EncodedEvent(closedType, payload = Payload.Json(Structure.Value.Null)))
+        Result.succeed(EncodedEvent(closedType, payload = Payload.Json(Structure.Value.Null)))
     },
     decode = (et, payload) =>
       (et, payload) match
         case (t, Payload.Json(Structure.Value.Integer(v))) if t == openedType =>
-          Right(BankEvent.Opened(v.toInt))
+          Result.succeed(BankEvent.Opened(v.toInt))
         case (t, Payload.Json(Structure.Value.Integer(v))) if t == depositedV2Type =>
-          Right(BankEvent.Deposited(v.toInt))
+          Result.succeed(BankEvent.Deposited(v.toInt))
         case (t, Payload.Json(Structure.Value.Integer(v))) if t == withdrawnType =>
-          Right(BankEvent.Withdrawn(v.toInt))
+          Result.succeed(BankEvent.Withdrawn(v.toInt))
         case (t, Payload.Json(Structure.Value.Null)) if t == closedType =>
-          Right(BankEvent.Closed)
+          Result.succeed(BankEvent.Closed)
         case (t, _) =>
-          Left(CodecError.UnknownEventType(t))
+          Result.fail(CodecError.UnknownEventType(t))
   )
 
   private given SnapshotCodec[BankState] = SnapshotCodec.instance[BankState]()(
     encode = {
       case BankState.Empty =>
-        Right(Payload.Json(Structure.Value.Str("empty")))
+        Result.succeed(Payload.Json(Structure.Value.Str("empty")))
       case BankState.Open(b) =>
-        Right(
+        Result.succeed(
           Payload.Json(
             Structure.Value.Record(
               Chunk(
@@ -147,7 +163,7 @@ class DeciderRunnerTest extends Test[Any]:
           )
         )
       case BankState.Closed(b) =>
-        Right(
+        Result.succeed(
           Payload.Json(
             Structure.Value.Record(
               Chunk(
@@ -159,13 +175,13 @@ class DeciderRunnerTest extends Test[Any]:
         )
     },
     decode = {
-      case Payload.Json(Structure.Value.Str("empty")) => Right(BankState.Empty)
+      case Payload.Json(Structure.Value.Str("empty")) => Result.succeed(BankState.Empty)
       case Payload.Json(
             Structure.Value.Record(
               Chunk(("kind", Structure.Value.Str("open")), ("balance", Structure.Value.Integer(b)))
             )
           ) =>
-        Right(BankState.Open(b.toInt))
+        Result.succeed(BankState.Open(b.toInt))
       case Payload.Json(
             Structure.Value.Record(
               Chunk(
@@ -174,9 +190,9 @@ class DeciderRunnerTest extends Test[Any]:
               )
             )
           ) =>
-        Right(BankState.Closed(b.toInt))
+        Result.succeed(BankState.Closed(b.toInt))
       case _ =>
-        Left(CodecError.MalformedPayload(openedType, "invalid bank snapshot"))
+        Result.fail(CodecError.MalformedPayload(openedType, "invalid bank snapshot"))
     }
   )
 
@@ -405,7 +421,9 @@ class DeciderRunnerTest extends Test[Any]:
           def readAll(options: ReadAllOptions) = store1.readAll(options)
           def streamVersion(streamId: StreamId) = store1.streamVersion(streamId)
         idGen1 <- makeCounterGen
-        policy2 = RetryPolicy.parse(2).fold(e => throw new AssertionError(e.toString), identity)
+        policy2 = RetryPolicy
+          .parse(2)
+          .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
         runner1 = DeciderRunner(
           store = wrappedStore1,
           decider = bankDecider,
@@ -556,7 +574,7 @@ class DeciderRunnerTest extends Test[Any]:
       val maxVer = mustStreamVersion(Long.MaxValue)
       val upcaster = Upcaster.forEventType(
         depositedV1Type,
-        payload => Right((depositedV2Type, payload))
+        payload => Result.succeed((depositedV2Type, payload))
       )
 
       // 1. Long.MaxValue snapshot triggers 0 tail reads
@@ -571,7 +589,7 @@ class DeciderRunnerTest extends Test[Any]:
                 streamVersion = maxVer,
                 payload = summon[SnapshotCodec[BankState]]
                   .encode(BankState.Open(500))
-                  .fold(e => throw new AssertionError(e.toString), identity),
+                  .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause),
                 recordedAt = mustTimestamp(10L)
               )
             )
@@ -688,11 +706,15 @@ class DeciderRunnerTest extends Test[Any]:
         streamVersion = mustStreamVersion(5L),
         payload = summon[SnapshotCodec[BankState]]
           .encode(BankState.Open(140))
-          .fold(e => throw new AssertionError(e.toString), identity),
+          .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause),
         recordedAt = mustTimestamp(50L)
       )
-      val every4 = SnapshotPolicy.every(4).fold(e => throw new AssertionError(e.toString), identity)
-      val every5 = SnapshotPolicy.every(5).fold(e => throw new AssertionError(e.toString), identity)
+      val every4 = SnapshotPolicy
+        .every(4)
+        .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
+      val every5 = SnapshotPolicy
+        .every(5)
+        .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
       for
         tA <- makeStubStore(initial = initialEvents)
@@ -777,8 +799,8 @@ class DeciderRunnerTest extends Test[Any]:
         data = Payload.Json(Structure.Value.Null)
       )
       val failingEncodeCodec = EventCodec.instance[BankEvent](
-        encode = _ => Left(CodecError.EncodeFailed("encode boom")),
-        decode = (_, _) => Left(CodecError.UnknownEventType(unknownType))
+        encode = _ => Result.fail(CodecError.EncodeFailed("encode boom")),
+        decode = (_, _) => Result.fail(CodecError.UnknownEventType(unknownType))
       )
 
       for

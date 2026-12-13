@@ -144,8 +144,9 @@ final class OsFileSystem private (
       case Result.Panic(cause)                      => Abort.panic(cause)
       case Result.Success(st)                       =>
         ByteOffset.parse(st.sizeBytes) match
-          case Left(err)         => Abort.fail(err)
-          case Right(sizeOffset) =>
+          case Result.Failure(err)        => Abort.fail(err)
+          case Result.Panic(cause)        => Abort.panic(cause)
+          case Result.Success(sizeOffset) =>
             PlatformLock.fileIdentity(path).map { identityOpt =>
               Maybe.Present(
                 FileStat(
@@ -173,23 +174,24 @@ final class OsFileSystem private (
           else if start == total then Chunk.empty
           else
             val available = total - start
-            val wantLongRes: Either[JsonlFsError, Long] = length match
+            val wantLongRes: Result[JsonlFsError, Long] = length match
               case Maybe.Absent =>
                 if available > Int.MaxValue.toLong then
-                  Left(
+                  Result.fail(
                     JsonlFsError.IoFailure(
                       "readRange",
                       path,
                       s"unbounded range ($available bytes) exceeds maximum Chunk size"
                     )
                   )
-                else Right(available)
+                else Result.succeed(available)
               case Maybe.Present(reqLen) =>
-                Right(math.min(reqLen.value.toLong, available))
+                Result.succeed(math.min(reqLen.value.toLong, available))
 
             wantLongRes match
-              case Left(err)       => Abort.fail(err)
-              case Right(wantLong) =>
+              case Result.Failure(err)      => Abort.fail(err)
+              case Result.Panic(cause)      => Abort.panic(cause)
+              case Result.Success(wantLong) =>
                 val wantInt = wantLong.toInt
                 def readLoop(
                     pos: Long,

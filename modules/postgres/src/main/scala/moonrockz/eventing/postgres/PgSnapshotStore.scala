@@ -35,10 +35,7 @@ final class PgSnapshotStore private (
       snap <- rowOpt match
         case Maybe.Absent       => (Maybe.empty: Maybe[Snapshot] < (Async & Abort[EventStoreError]))
         case Maybe.Present(row) =>
-          PgCodec.decodeSnapshotRow(row).flatMap {
-            case Left(err) => Abort.fail(err)
-            case Right(s)  => Maybe.Present(s)
-          }
+          PgCodec.decodeSnapshotRow(row).flatMap(Abort.get).map(Maybe.Present(_))
     yield snap
 
   override def save(snapshot: Snapshot): Unit < (Async & Abort[EventStoreError]) =

@@ -2,6 +2,7 @@ package moonrockz.eventing.postgres
 
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import kyo.Structure
 import kyo.test.*
 import moonrockz.eventing.EventId
@@ -16,8 +17,11 @@ import moonrockz.eventing.StreamVersion
 import moonrockz.eventing.Timestamp
 
 class SequenceGapTrackerTest extends Test:
-  private def unwrap[E, A](either: Either[E, A]): A =
-    either.fold(e => throw new AssertionError(e.toString), identity)
+  private def unwrap[E, A](result: Result[E, A]): A =
+    result match
+      case Result.Success(v)   => v
+      case Result.Failure(err) => throw new AssertionError(err.toString)
+      case Result.Panic(cause) => throw cause
 
   private def mkEvent(seq: Long): StoredEvent[Payload] =
     StoredEvent(
@@ -35,12 +39,12 @@ class SequenceGapTrackerTest extends Test:
 
   "PgXid8 and PgTxSnapshot" - {
     "parses and compares full unsigned 64-bit xid8 values up to 2^64 - 1" in {
-      assert(PgXid8.parse("0") == Left(PgSnapshotError.ZeroXid8))
-      assert(PgXid8.parse("") == Left(PgSnapshotError.InvalidXid8("")))
-      assert(PgXid8.parse("-1") == Left(PgSnapshotError.InvalidXid8("-1")))
-      assert(PgXid8.parse(" 5") == Left(PgSnapshotError.InvalidXid8(" 5")))
+      assert(PgXid8.parse("0") == Result.Failure(PgSnapshotError.ZeroXid8))
+      assert(PgXid8.parse("") == Result.Failure(PgSnapshotError.InvalidXid8("")))
+      assert(PgXid8.parse("-1") == Result.Failure(PgSnapshotError.InvalidXid8("-1")))
+      assert(PgXid8.parse(" 5") == Result.Failure(PgSnapshotError.InvalidXid8(" 5")))
       assert(
-        PgXid8.parse("18446744073709551616") == Left(
+        PgXid8.parse("18446744073709551616") == Result.Failure(
           PgSnapshotError.InvalidXid8("18446744073709551616")
         )
       )
@@ -51,7 +55,7 @@ class SequenceGapTrackerTest extends Test:
       assert(lo < hi && hi < max)
       assert(max.asString == "18446744073709551615")
 
-      assert(PgTxSnapshot.parse(hi, lo) == Left(PgSnapshotError.XminExceedsXmax(hi, lo)))
+      assert(PgTxSnapshot.parse(hi, lo) == Result.Failure(PgSnapshotError.XminExceedsXmax(hi, lo)))
       val snap = unwrap(PgTxSnapshot.parse(lo, max))
       assert(snap.provesCompleted(lo))
       assert(!snap.provesCompleted(hi))

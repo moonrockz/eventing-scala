@@ -28,6 +28,7 @@ Model commands, state, events, and domain rejections as closed Scala 3 ADTs (`en
 
 ```scala
 import kyo.Chunk
+import kyo.Result
 import moonrockz.eventing.Decider
 
 enum CounterCommand:
@@ -47,13 +48,13 @@ val counterDecider: Decider[CounterCommand, Int, CounterEvent, CounterRejection]
     decide = (command, balance) =>
       command match
         case CounterCommand.Increment(delta) if delta <= 0 =>
-          Left(CounterRejection.NonPositiveDelta(delta))
+          Result.fail(CounterRejection.NonPositiveDelta(delta))
         case CounterCommand.Increment(delta) =>
-          Right(Chunk(CounterEvent.Incremented(delta)))
+          Result.succeed(Chunk(CounterEvent.Incremented(delta)))
         case CounterCommand.Reset if balance == 0 =>
-          Right(Chunk.empty)
+          Result.succeed(Chunk.empty)
         case CounterCommand.Reset =>
-          Right(Chunk(CounterEvent.ResetPerformed)),
+          Result.succeed(Chunk(CounterEvent.ResetPerformed)),
     evolve = (balance, event) =>
       event match
         case CounterEvent.Incremented(delta) => balance + delta
@@ -67,6 +68,7 @@ Use `eventing-testkit`'s [[moonrockz.eventing.testing.Given]] helper to verify d
 
 ```scala
 import kyo.Chunk
+import kyo.Result
 import moonrockz.eventing.Decider
 import moonrockz.eventing.testing.Given
 
@@ -90,10 +92,10 @@ val doorDecider: Decider[DoorCmd, DoorState, DoorEvent, DoorRejection] =
     initial = DoorState.Closed,
     decide = (cmd, state) =>
       (cmd, state) match
-        case (DoorCmd.Open, DoorState.Closed)  => Right(Chunk(DoorEvent.Opened))
-        case (DoorCmd.Open, DoorState.Open)    => Right(Chunk.empty)
-        case (DoorCmd.Close, DoorState.Open)   => Right(Chunk(DoorEvent.Closed))
-        case (DoorCmd.Close, DoorState.Closed) => Left(DoorRejection.AlreadyClosed),
+        case (DoorCmd.Open, DoorState.Closed)  => Result.succeed(Chunk(DoorEvent.Opened))
+        case (DoorCmd.Open, DoorState.Open)    => Result.succeed(Chunk.empty)
+        case (DoorCmd.Close, DoorState.Open)   => Result.succeed(Chunk(DoorEvent.Closed))
+        case (DoorCmd.Close, DoorState.Closed) => Result.fail(DoorRejection.AlreadyClosed),
     evolve = (_, event) =>
       event match
         case DoorEvent.Opened => DoorState.Open
@@ -124,9 +126,9 @@ import moonrockz.eventing.memory.InMemoryEventStore
 
 def appendFirstEvent: AppendResult < (Sync & Abort[EventStoreError]) =
   for
-    streamId <- Abort.get(StreamId.parse("order-1").left.map(e => EventStoreError.StorageError(e.toString)))
-    eventId <- Abort.get(EventId.parse("evt-1").left.map(e => EventStoreError.StorageError(e.toString)))
-    eventType <- Abort.get(EventType.parse("order.created").left.map(e => EventStoreError.StorageError(e.toString)))
+    streamId <- Abort.get(StreamId.parse("order-1").mapFailure(e => EventStoreError.StorageError(e.toString)))
+    eventId <- Abort.get(EventId.parse("evt-1").mapFailure(e => EventStoreError.StorageError(e.toString)))
+    eventType <- Abort.get(EventType.parse("order.created").mapFailure(e => EventStoreError.StorageError(e.toString)))
     store <- InMemoryEventStore.init(EventClock.fixed(Timestamp.zero))
     proposed = ProposedEvent(
       eventId = eventId,

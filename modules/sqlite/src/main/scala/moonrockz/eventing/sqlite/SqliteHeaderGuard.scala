@@ -1,6 +1,7 @@
 package moonrockz.eventing.sqlite
 
 import kyo.Chunk
+import kyo.Result
 import scala.annotation.tailrec
 
 /** Pure read-only SQLite 3 database header, WAL (`-wal`), and hot rollback-journal (`-journal`)
@@ -50,24 +51,25 @@ private[sqlite] object SqliteHeaderGuard:
     * Resolves symlink targets before inspecting companion sidecars so preflight checks match
     * SQLite's own canonical database path resolution (`unixFullPathname`).
     */
-  def inspect(path: SqliteFilePath): Either[SqliteOpenError, PreflightOutcome] =
+  def inspect(path: SqliteFilePath): Result[SqliteOpenError, PreflightOutcome] =
     PlatformSqliteFiles.resolveRealPath(path.value).flatMap {
       case None =>
-        Right(PreflightOutcome.Proceed)
+        Result.succeed(PreflightOutcome.Proceed)
       case Some(resolvedPath) =>
         PlatformSqliteFiles.readPrefix(resolvedPath, 100).flatMap {
           case PlatformSqliteFiles.FileRead.Missing =>
-            Right(PreflightOutcome.Proceed)
+            Result.succeed(PreflightOutcome.Proceed)
           case PlatformSqliteFiles.FileRead.NotRegular =>
-            Right(PreflightOutcome.Proceed)
+            Result.succeed(PreflightOutcome.Proceed)
           case PlatformSqliteFiles.FileRead.Regular(totalSize, headerBytes) =>
-            if totalSize == 0L || headerBytes.length < 100 then Right(PreflightOutcome.Proceed)
+            if totalSize == 0L || headerBytes.length < 100 then
+              Result.succeed(PreflightOutcome.Proceed)
             else
               parseMainHeader(totalSize, headerBytes) match
                 case None =>
                   // Not a valid SQLite 3 database header (e.g. corrupt or fake 100-byte file): let
                   // SQLite open and report `DriverError` (`SQLITE_NOTADB`).
-                  Right(PreflightOutcome.Proceed)
+                  Result.succeed(PreflightOutcome.Proceed)
                 case Some((pageSize, mainUserVersion)) =>
                   inspectEffectiveVersion(resolvedPath, pageSize, mainUserVersion).map {
                     effective =>
@@ -82,11 +84,11 @@ private[sqlite] object SqliteHeaderGuard:
       basePath: String,
       pageSize: Int,
       mainUserVersion: Int
-  ): Either[SqliteOpenError, Int] =
+  ): Result[SqliteOpenError, Int] =
     for
       walOpt <- inspectWalUserVersion(s"$basePath-wal", pageSize)
       journalOpt <-
-        if walOpt.isDefined then Right(None)
+        if walOpt.isDefined then Result.succeed(None)
         else inspectJournalUserVersion(s"$basePath-journal", pageSize)
     yield walOpt.orElse(journalOpt).getOrElse(mainUserVersion)
 
@@ -111,7 +113,7 @@ private[sqlite] object SqliteHeaderGuard:
   private[sqlite] def inspectWalUserVersion(
       walPath: String,
       expectedPageSize: Int
-  ): Either[SqliteOpenError, Option[Int]] =
+  ): Result[SqliteOpenError, Option[Int]] =
     PlatformSqliteFiles.readAll(walPath).map {
       case PlatformSqliteFiles.FileRead.Missing | PlatformSqliteFiles.FileRead.NotRegular =>
         None
@@ -194,13 +196,18 @@ private[sqlite] object SqliteHeaderGuard:
   private[sqlite] def inspectJournalUserVersion(
       journalPath: String,
       expectedPageSize: Int
-  ): Either[SqliteOpenError, Option[Int]] =
+  ): Result[SqliteOpenError, Option[Int]] =
     PlatformSqliteFiles.readAll(journalPath).map {
       case PlatformSqliteFiles.FileRead.Missing | PlatformSqliteFiles.FileRead.NotRegular =>
         None
       case PlatformSqliteFiles.FileRead.Regular(_, journalBytes) =>
         extractJournalUserVersion(journalBytes, expectedPageSize)
     }
+
+  private enum JournalScanStep:
+    case Found(userVersion: Int)
+    case SegmentComplete
+    case Stop
 
   private[sqlite] def extractJournalUserVersion(
       journalBytes: Chunk[Byte],
@@ -236,31 +243,29 @@ private[sqlite] object SqliteHeaderGuard:
             else if pageCount == 0 || pageCount == -1 then (remainingRecords, false)
             else (0, false)
 
-          // Returns Right(Some(userVer)) if page 1 was found, Right(None) if segment completed
-          // cleanly without page 1, or Left(()) if a record failed checksum/truncation so scanning
-          // must stop.
           @tailrec
-          def scanRecords(index: Int, offset: Int): Either[Unit, Option[Int]] =
+          def scanRecords(index: Int, offset: Int): JournalScanStep =
             if index >= maxRecords then
-              if pageCount > 0 && maxRecords < pageCount then Left(())
-              else Right(None)
-            else if offset < 0 || totalLen - offset < recordSize then Left(())
+              if pageCount > 0 && maxRecords < pageCount then JournalScanStep.Stop
+              else JournalScanStep.SegmentComplete
+            else if offset < 0 || totalLen - offset < recordSize then JournalScanStep.Stop
             else
               val pageNo = readInt32BE(journalBytes, offset)
               val dataOffset = offset + 4
               val storedCksum = readInt32BE(journalBytes, dataOffset + journalPageSize)
               val computedCksum =
                 journalPageChecksum(journalBytes, dataOffset, journalPageSize, cksumInit)
-              if computedCksum != storedCksum then Left(())
-              else if pageNo == 1 then Right(Some(readInt32BE(journalBytes, dataOffset + 60)))
+              if computedCksum != storedCksum then JournalScanStep.Stop
+              else if pageNo == 1 then
+                JournalScanStep.Found(readInt32BE(journalBytes, dataOffset + 60))
               else scanRecords(index + 1, offset + recordSize)
 
           if maxRecords <= 0 then None
           else
             scanRecords(0, recordsStart) match
-              case Right(found @ Some(_)) => found
-              case Left(_)                => None
-              case Right(None)            =>
+              case JournalScanStep.Found(userVer)  => Some(userVer)
+              case JournalScanStep.Stop            => None
+              case JournalScanStep.SegmentComplete =>
                 if !hasNextSegment then None
                 else
                   val afterRecords = recordsStartLong + pageCount.toLong * recordSize.toLong

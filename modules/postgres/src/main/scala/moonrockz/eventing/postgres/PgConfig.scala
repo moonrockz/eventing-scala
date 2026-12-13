@@ -4,6 +4,7 @@ import java.nio.charset.StandardCharsets
 import kyo.Chunk
 import kyo.Duration
 import kyo.Maybe
+import kyo.Result
 import kyo.SqlConfig
 import kyo.millis
 import moonrockz.eventing.BatchSize
@@ -92,54 +93,55 @@ private[postgres] object PgConfigValidation:
       field: PgIdentifierField,
       text: String,
       maxBytes: Int
-  ): Either[PgConfigError, String] =
-    if text.isEmpty then Left(PgConfigError.EmptyIdentifier(field, text))
+  ): Result[PgConfigError, String] =
+    if text.isEmpty then Result.fail(PgConfigError.EmptyIdentifier(field, text))
     else
       val len = text.length
       @tailrec
-      def checkChars(idx: Int): Either[PgConfigError, Unit] =
-        if idx >= len then Right(())
+      def checkChars(idx: Int): Result[PgConfigError, Unit] =
+        if idx >= len then Result.unit
         else
           val ch = text.charAt(idx)
           if !isPgIdentifierChar(ch) then
-            Left(PgConfigError.InvalidIdentifierCharacter(field, text, ch))
+            Result.fail(PgConfigError.InvalidIdentifierCharacter(field, text, ch))
           else checkChars(idx + 1)
 
       checkChars(0).flatMap { _ =>
         if !isAsciiAlphaOrUnderscore(text.charAt(0)) then
-          Left(PgConfigError.InvalidIdentifierStart(field, text))
+          Result.fail(PgConfigError.InvalidIdentifierStart(field, text))
         else if len > maxBytes then
-          Left(PgConfigError.IdentifierTooLong(field, text, maxBytes, len))
-        else Right(text)
+          Result.fail(PgConfigError.IdentifierTooLong(field, text, maxBytes, len))
+        else Result.succeed(text)
       }
   end parsePgIdentifier
 
   def parseConnectionField(
       field: PgConnectionField,
       text: String
-  ): Either[PgConnectionConfigError, String] =
-    if text.isEmpty then Left(PgConnectionConfigError.EmptyField(field, text))
+  ): Result[PgConnectionConfigError, String] =
+    if text.isEmpty then Result.fail(PgConnectionConfigError.EmptyField(field, text))
     else
       val len = text.length
       @tailrec
-      def checkChars(idx: Int): Either[PgConnectionConfigError, Unit] =
-        if idx >= len then Right(())
+      def checkChars(idx: Int): Result[PgConnectionConfigError, Unit] =
+        if idx >= len then Result.unit
         else
           val ch = text.charAt(idx)
           if isAsciiControlChar(ch) then
-            Left(PgConnectionConfigError.ControlCharacter(field, text, ch))
+            Result.fail(PgConnectionConfigError.ControlCharacter(field, text, ch))
           else checkChars(idx + 1)
 
       checkChars(0).flatMap { _ =>
         if isAsciiWhitespaceChar(text.charAt(0)) || isAsciiWhitespaceChar(text.charAt(len - 1))
-        then Left(PgConnectionConfigError.SurroundingWhitespace(field, text))
-        else Right(text)
+        then Result.fail(PgConnectionConfigError.SurroundingWhitespace(field, text))
+        else Result.succeed(text)
       }
   end parseConnectionField
 
-  def parsePort(port: Int): Either[PgConnectionConfigError, Int] =
-    if port < minPgPort || port > maxPgPort then Left(PgConnectionConfigError.InvalidPort(port))
-    else Right(port)
+  def parsePort(port: Int): Result[PgConnectionConfigError, Int] =
+    if port < minPgPort || port > maxPgPort then
+      Result.fail(PgConnectionConfigError.InvalidPort(port))
+    else Result.succeed(port)
 
   def fnv1aUpdateBytes(hash: Long, bytes: Array[Byte]): Long =
     val len = bytes.length
@@ -168,13 +170,13 @@ object DurationMillis:
   val maxMillis: Long = PgConfigValidation.maxFiniteDurationMillis
 
   /** Parses a strictly positive finite millisecond count into a `DurationMillis`. */
-  def parse(millis: Long): Either[PgConfigError, DurationMillis] =
-    if millis <= 0L then Left(PgConfigError.NonPositiveDuration(millis))
-    else if millis > maxMillis then Left(PgConfigError.DurationTooLarge(millis, maxMillis))
-    else Right(new DurationMillis(millis))
+  def parse(millis: Long): Result[PgConfigError, DurationMillis] =
+    if millis <= 0L then Result.fail(PgConfigError.NonPositiveDuration(millis))
+    else if millis > maxMillis then Result.fail(PgConfigError.DurationTooLarge(millis, maxMillis))
+    else Result.succeed(new DurationMillis(millis))
 
   /** Smart constructor alias matching Wave A-D conventions. */
-  def apply(millis: Long): Either[PgConfigError, DurationMillis] = parse(millis)
+  def apply(millis: Long): Result[PgConfigError, DurationMillis] = parse(millis)
 
   private[postgres] def unsafeValidated(millis: Long): DurationMillis = new DurationMillis(millis)
 
@@ -200,13 +202,13 @@ object PgSchemaName:
   val default: PgSchemaName = publicSchema
 
   /** Parses raw text into a `PgSchemaName`. */
-  def parse(text: String): Either[PgConfigError, PgSchemaName] =
+  def parse(text: String): Result[PgConfigError, PgSchemaName] =
     PgConfigValidation
       .parsePgIdentifier(PgIdentifierField.Schema, text, PgConfigValidation.maxPgIdentifierBytes)
       .map(new PgSchemaName(_))
 
   /** Smart constructor alias matching Wave A-D conventions. */
-  def apply(text: String): Either[PgConfigError, PgSchemaName] = parse(text)
+  def apply(text: String): Result[PgConfigError, PgSchemaName] = parse(text)
 
   given Ordering[PgSchemaName] = Ordering.by(_.value)
 end PgSchemaName
@@ -238,13 +240,13 @@ object TablePrefix:
   val default: TablePrefix = defaultPrefix
 
   /** Parses non-empty raw text into a `TablePrefix`. Use `TablePrefix.none` for an empty prefix. */
-  def parse(text: String): Either[PgConfigError, TablePrefix] =
+  def parse(text: String): Result[PgConfigError, TablePrefix] =
     PgConfigValidation
       .parsePgIdentifier(PgIdentifierField.Prefix, text, PgConfigValidation.maxTablePrefixBytes)
       .map(new TablePrefix(_))
 
   /** Smart constructor alias matching Wave A-D conventions. */
-  def apply(text: String): Either[PgConfigError, TablePrefix] = parse(text)
+  def apply(text: String): Result[PgConfigError, TablePrefix] = parse(text)
 
   given Ordering[TablePrefix] = Ordering.by(_.value)
 end TablePrefix
@@ -264,13 +266,13 @@ end PgChannelName
 
 object PgChannelName:
   /** Parses raw text into a `PgChannelName`. */
-  def parse(text: String): Either[PgConfigError, PgChannelName] =
+  def parse(text: String): Result[PgConfigError, PgChannelName] =
     PgConfigValidation
       .parsePgIdentifier(PgIdentifierField.Channel, text, PgConfigValidation.maxPgIdentifierBytes)
       .map(new PgChannelName(_))
 
   /** Smart constructor alias matching Wave A-D conventions. */
-  def apply(text: String): Either[PgConfigError, PgChannelName] = parse(text)
+  def apply(text: String): Result[PgConfigError, PgChannelName] = parse(text)
 
   given Ordering[PgChannelName] = Ordering.by(_.value)
 end PgChannelName
@@ -364,19 +366,20 @@ object PoolConfig:
       minConnections: Int = defaultMinConnections,
       maxConnections: Int = defaultMaxConnections,
       acquireTimeout: DurationMillis = defaultAcquireTimeout
-  ): Either[PgConfigError, PoolConfig] =
-    if minConnections < 0 then Left(PgConfigError.NegativeMinConnections(minConnections))
-    else if maxConnections <= 0 then Left(PgConfigError.NonPositiveMaxConnections(maxConnections))
+  ): Result[PgConfigError, PoolConfig] =
+    if minConnections < 0 then Result.fail(PgConfigError.NegativeMinConnections(minConnections))
+    else if maxConnections <= 0 then
+      Result.fail(PgConfigError.NonPositiveMaxConnections(maxConnections))
     else if minConnections > maxConnections then
-      Left(PgConfigError.MinExceedsMaxConnections(minConnections, maxConnections))
-    else Right(new PoolConfig(minConnections, maxConnections, acquireTimeout))
+      Result.fail(PgConfigError.MinExceedsMaxConnections(minConnections, maxConnections))
+    else Result.succeed(new PoolConfig(minConnections, maxConnections, acquireTimeout))
 
   /** Smart constructor alias matching Wave A-D conventions. */
   def apply(
       minConnections: Int = defaultMinConnections,
       maxConnections: Int = defaultMaxConnections,
       acquireTimeout: DurationMillis = defaultAcquireTimeout
-  ): Either[PgConfigError, PoolConfig] =
+  ): Result[PgConfigError, PoolConfig] =
     parse(minConnections, maxConnections, acquireTimeout)
 end PoolConfig
 
@@ -401,7 +404,7 @@ object GapPolicy:
   val defaultStallWarningThreshold: DurationMillis = DurationMillis.unsafeValidated(5_000L)
   val defaultMaxGapSpan: BatchSize = BatchSize
     .parse(1024)
-    .fold(_ => BatchSize.first, identity)
+    .getOrElse(BatchSize.first)
 
   /** Default gap policy (`stallWarningThreshold = 5_000ms`, `maxGapSpan = 1024`). */
   val default: GapPolicy = new GapPolicy(defaultStallWarningThreshold, defaultMaxGapSpan)
@@ -433,17 +436,17 @@ final case class PgConnectionConfig private (
     searchPath: Chunk[String]
 ) derives CanEqual:
   /** Returns a new `PgConnectionConfig` with `host` validated and replaced. */
-  def withHost(newHost: String): Either[PgConnectionConfigError, PgConnectionConfig] =
+  def withHost(newHost: String): Result[PgConnectionConfigError, PgConnectionConfig] =
     PgConfigValidation
       .parseConnectionField(PgConnectionField.Host, newHost)
       .map(valid => copy(host = valid))
 
   /** Returns a new `PgConnectionConfig` with `port` validated and replaced. */
-  def withPort(newPort: Int): Either[PgConnectionConfigError, PgConnectionConfig] =
+  def withPort(newPort: Int): Result[PgConnectionConfigError, PgConnectionConfig] =
     PgConfigValidation.parsePort(newPort).map(valid => copy(port = valid))
 
   /** Returns a new `PgConnectionConfig` with `user` validated and replaced. */
-  def withUser(newUser: String): Either[PgConnectionConfigError, PgConnectionConfig] =
+  def withUser(newUser: String): Result[PgConnectionConfigError, PgConnectionConfig] =
     PgConfigValidation
       .parseConnectionField(PgConnectionField.User, newUser)
       .map(valid => copy(user = valid))
@@ -453,7 +456,7 @@ final case class PgConnectionConfig private (
     copy(password = newPassword)
 
   /** Returns a new `PgConnectionConfig` with `database` validated and replaced. */
-  def withDatabase(newDatabase: String): Either[PgConnectionConfigError, PgConnectionConfig] =
+  def withDatabase(newDatabase: String): Result[PgConnectionConfigError, PgConnectionConfig] =
     PgConfigValidation
       .parseConnectionField(PgConnectionField.Database, newDatabase)
       .map(valid => copy(database = valid))
@@ -463,9 +466,9 @@ final case class PgConnectionConfig private (
     copy(tlsMode = mode)
 
   /** Returns a new `PgConnectionConfig` with `caCertPath` validated and replaced. */
-  def withCaCertPath(path: Maybe[String]): Either[PgConnectionConfigError, PgConnectionConfig] =
+  def withCaCertPath(path: Maybe[String]): Result[PgConnectionConfigError, PgConnectionConfig] =
     path match
-      case Maybe.Absent       => Right(copy(caCertPath = Maybe.empty))
+      case Maybe.Absent       => Result.succeed(copy(caCertPath = Maybe.empty))
       case Maybe.Present(raw) =>
         PgConfigValidation
           .parseConnectionField(PgConnectionField.CaCertPath, raw)
@@ -482,17 +485,18 @@ final case class PgConnectionConfig private (
   /** Returns a new `PgConnectionConfig` with `searchPath` entries validated and replaced. */
   def withSearchPath(
       schemas: Chunk[String]
-  ): Either[PgConnectionConfigError, PgConnectionConfig] =
+  ): Result[PgConnectionConfigError, PgConnectionConfig] =
     @tailrec
-    def validate(idx: Int, acc: List[String]): Either[PgConnectionConfigError, Chunk[String]] =
-      if idx >= schemas.length then Right(Chunk.from(acc.reverse))
+    def validate(idx: Int, acc: List[String]): Result[PgConnectionConfigError, Chunk[String]] =
+      if idx >= schemas.length then Result.succeed(Chunk.from(acc.reverse))
       else
         PgConfigValidation.parseConnectionField(
           PgConnectionField.SearchPathEntry,
           schemas(idx)
         ) match
-          case Left(err)    => Left(err)
-          case Right(valid) => validate(idx + 1, valid :: acc)
+          case Result.Failure(err)   => Result.fail(err)
+          case panic: Result.Panic   => panic
+          case Result.Success(valid) => validate(idx + 1, valid :: acc)
 
     validate(0, Nil).map(valid => copy(searchPath = valid))
 
@@ -514,7 +518,7 @@ object PgConnectionConfig:
       connectTimeout: Maybe[DurationMillis] = Maybe.empty,
       queryTimeout: Maybe[DurationMillis] = Maybe.empty,
       searchPath: Chunk[String] = Chunk.empty
-  ): Either[PgConnectionConfigError, PgConnectionConfig] =
+  ): Result[PgConnectionConfigError, PgConnectionConfig] =
     for
       validHost <- PgConfigValidation.parseConnectionField(PgConnectionField.Host, host)
       validPort <- PgConfigValidation.parsePort(port)
@@ -551,7 +555,7 @@ object PgConnectionConfig:
       connectTimeout: Maybe[DurationMillis] = Maybe.empty,
       queryTimeout: Maybe[DurationMillis] = Maybe.empty,
       searchPath: Chunk[String] = Chunk.empty
-  ): Either[PgConnectionConfigError, PgConnectionConfig] =
+  ): Result[PgConnectionConfigError, PgConnectionConfig] =
     parse(
       host = host,
       port = port,

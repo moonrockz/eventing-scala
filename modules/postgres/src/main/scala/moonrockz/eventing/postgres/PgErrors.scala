@@ -2,6 +2,7 @@ package moonrockz.eventing.postgres
 
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import kyo.SqlConnectionAcquireTimeoutException
 import kyo.SqlConnectionAuthenticationFailedException
 import kyo.SqlConnectionClosedException
@@ -62,29 +63,29 @@ object SqlState:
     (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z')
 
   /** Parses raw text into a validated 5-character uppercase ASCII `[0-9A-Z]{5}` `SqlState`. */
-  def parse(code: String): Either[SqlStateError, SqlState] =
+  def parse(code: String): Result[SqlStateError, SqlState] =
     val len = code.length
     @tailrec
-    def checkChars(idx: Int): Either[SqlStateError, Unit] =
-      if idx >= len then Right(())
+    def checkChars(idx: Int): Result[SqlStateError, Unit] =
+      if idx >= len then Result.unit
       else
         val ch = code.charAt(idx)
-        if !isSqlStateChar(ch) then Left(SqlStateError.InvalidCharacter(code, ch))
+        if !isSqlStateChar(ch) then Result.fail(SqlStateError.InvalidCharacter(code, ch))
         else checkChars(idx + 1)
 
     checkChars(0).flatMap { _ =>
-      if len != 5 then Left(SqlStateError.InvalidLength(code, len))
-      else Right(new SqlState(code))
+      if len != 5 then Result.fail(SqlStateError.InvalidLength(code, len))
+      else Result.succeed(new SqlState(code))
     }
 
   /** Smart constructor alias matching Wave A-D conventions. */
-  def apply(code: String): Either[SqlStateError, SqlState] = parse(code)
+  def apply(code: String): Result[SqlStateError, SqlState] = parse(code)
 
   /** Parses an optional raw SQLSTATE string, returning `Maybe.empty` when absent or invalid. */
   def parseOptional(raw: Maybe[String]): Maybe[SqlState] =
     raw match
       case Maybe.Absent     => Maybe.empty
-      case Maybe.Present(s) => parse(s).fold(_ => Maybe.empty, Maybe.Present(_))
+      case Maybe.Present(s) => parse(s).value
 
   given Ordering[SqlState] = Ordering.by(_.code)
 end SqlState
@@ -151,16 +152,16 @@ end PgAppendStatus
 
 object PgAppendStatus:
   /** Parses a SQL `status` string returned by `append_events`. */
-  def parse(raw: String): Either[EventStoreError, PgAppendStatus] =
+  def parse(raw: String): Result[EventStoreError, PgAppendStatus] =
     raw match
-      case "ok"                  => Right(PgAppendStatus.Ok)
-      case "idempotent"          => Right(PgAppendStatus.Idempotent)
-      case "conflict"            => Right(PgAppendStatus.Conflict)
-      case "archived"            => Right(PgAppendStatus.Archived)
-      case "invalid_stream_type" => Right(PgAppendStatus.InvalidStreamType)
-      case "duplicate_event_id"  => Right(PgAppendStatus.DuplicateEventId)
+      case "ok"                  => Result.succeed(PgAppendStatus.Ok)
+      case "idempotent"          => Result.succeed(PgAppendStatus.Idempotent)
+      case "conflict"            => Result.succeed(PgAppendStatus.Conflict)
+      case "archived"            => Result.succeed(PgAppendStatus.Archived)
+      case "invalid_stream_type" => Result.succeed(PgAppendStatus.InvalidStreamType)
+      case "duplicate_event_id"  => Result.succeed(PgAppendStatus.DuplicateEventId)
       case _                     =>
-        Left(EventStoreError.StorageError(s"unknown append_events status '$raw'"))
+        Result.fail(EventStoreError.StorageError(s"unknown append_events status '$raw'"))
 end PgAppendStatus
 
 /** Observed committed stream state inspected after recovering from a `SQLSTATE 23505` violation. */

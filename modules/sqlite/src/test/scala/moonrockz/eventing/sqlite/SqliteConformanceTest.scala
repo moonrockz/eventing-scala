@@ -20,7 +20,9 @@ import moonrockz.eventing.testing.FakeClock
 
 class SqliteConformanceTest extends EventStoreConformanceSuite:
   private val startTimestamp: Timestamp =
-    Timestamp.parse(1_700_000_000_000L).fold(e => throw new AssertionError(e.toString), identity)
+    Timestamp
+      .parse(1_700_000_000_000L)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private val inMemoryHarness
       : ConformanceHarness[SqliteEventStore, SqliteCheckpointStore, SqliteSnapshotStore] =
@@ -59,8 +61,7 @@ class SqliteConformanceTest extends EventStoreConformanceSuite:
           path <- Abort.get(
             SqliteFilePath
               .parse(SqliteTestFs.join(dir, "conformance.sqlite"))
-              .left
-              .map(e => EventStoreError.StorageError(e.toString))
+              .mapFailure(e => EventStoreError.StorageError(e.toString))
           )
           clock <- FakeClock.init(startTimestamp)
           openRes <- Abort.run[SqliteOpenError](

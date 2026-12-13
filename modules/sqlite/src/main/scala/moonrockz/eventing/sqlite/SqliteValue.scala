@@ -2,6 +2,7 @@ package moonrockz.eventing.sqlite
 
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import kyo.Span
 import kyo.Sql
 import kyo.SqlSchema
@@ -66,13 +67,13 @@ object SqliteValue:
 
   private[sqlite] def toBoundValues(
       params: Chunk[SqliteValue]
-  ): Either[EventStoreError, Chunk[Sql.BoundValue[?]]] =
+  ): Result[EventStoreError, Chunk[Sql.BoundValue[?]]] =
     @tailrec
     def loop(
         idx: Int,
         acc: List[Sql.BoundValue[?]]
-    ): Either[EventStoreError, Chunk[Sql.BoundValue[?]]] =
-      if idx >= params.length then Right(Chunk.from(acc.reverse))
+    ): Result[EventStoreError, Chunk[Sql.BoundValue[?]]] =
+      if idx >= params.length then Result.succeed(Chunk.from(acc.reverse))
       else
         params(idx) match
           case SqliteValue.Null =>
@@ -81,7 +82,7 @@ object SqliteValue:
             loop(idx + 1, Sql.BoundValue(v, SqlSchema.long, "INTEGER") :: acc)
           case SqliteValue.Real(v) =>
             if v.isNaN then
-              Left(
+              Result.fail(
                 EventStoreError.StorageError("SQLite REAL parameter cannot be NaN")
               )
             else loop(idx + 1, Sql.BoundValue(v, SqlSchema.double, "REAL") :: acc)

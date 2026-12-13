@@ -29,14 +29,20 @@ import scala.annotation.tailrec
 class SqliteDatabaseTest extends Test:
   private val fixedClock: EventClock =
     EventClock.fixed(
-      Timestamp.parse(1_700_000_000_000L).fold(e => throw new AssertionError(e.toString), identity)
+      Timestamp
+        .parse(1_700_000_000_000L)
+        .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
     )
 
   private def mustPath(raw: String): SqliteFilePath =
-    SqliteFilePath.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    SqliteFilePath
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustTimeout(ms: Int): BusyTimeout =
-    BusyTimeout.parse(ms).fold(e => throw new AssertionError(e.toString), identity)
+    BusyTimeout
+      .parse(ms)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def withTempDir[A, S](prefix: String)(body: String => A < (Async & S)): A < (Async & S) =
     Scope.run {

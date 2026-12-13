@@ -2,6 +2,7 @@ package moonrockz.eventing.testing
 
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import moonrockz.eventing.Decider
 
 /** Diagnostic failure returned by pure BDD `WhenResult` assertions when a `Decider` outcome does
@@ -11,7 +12,8 @@ enum BddAssertionError:
   /** The `Decider` emitted events that did not equal the expected sequence. */
   case EventsMismatch(expected: String, actual: String)
 
-  /** Expected an accepted no-op (`Right(Chunk.empty)`), but the `Decider` emitted events. */
+  /** Expected an accepted no-op (`Result.Success(Chunk.empty)`), but the `Decider` emitted events.
+    */
   case UnexpectedEvents(actual: String)
 
   /** Expected accepted events, but the `Decider` returned a domain rejection. */
@@ -40,8 +42,8 @@ object GivenContext:
     def when(command: C): WhenResult[S, E, R] =
       val outcome = context.decider.decide(command, context.state)
       val stateAfter = outcome match
-        case Right(emitted) => context.decider.foldFrom(context.state, emitted)
-        case Left(_)        => context.state
+        case Result.Success(emitted)             => context.decider.foldFrom(context.state, emitted)
+        case Result.Failure(_) | Result.Panic(_) => context.state
       val isTerminalAfter = context.decider.isTerminal(stateAfter)
       WhenResult(
         stateBefore = context.state,
@@ -69,12 +71,12 @@ end Given
 
 /** Immutable result of evaluating a command against a `GivenContext`, exposing both inspectable
   * accessors and pure `then*` assertions returning
-  * `Either[BddAssertionError, WhenResult[S, E, R]]`.
+  * `Result[BddAssertionError, WhenResult[S, E, R]]`.
   */
 final case class WhenResult[S, E, R] private[testing] (
     stateBefore: S,
     stateAfter: S,
-    outcome: Either[R, Chunk[E]],
+    outcome: Result[R, Chunk[E]],
     isTerminal: Boolean
 )
 
@@ -83,53 +85,58 @@ object WhenResult:
     /** Returns `Maybe.Present(events)` when the command was accepted (including `Chunk.empty` for
       * an idempotent no-op), or `Maybe.empty` when rejected.
       */
-    def emittedEvents: Maybe[Chunk[E]] = result.outcome match
-      case Right(events) => Maybe.Present(events)
-      case Left(_)       => Maybe.empty
+    def emittedEvents: Maybe[Chunk[E]] = result.outcome.value
 
     /** Returns `Maybe.Present(rejection)` when the command was rejected, or `Maybe.empty` when
       * accepted.
       */
-    def rejection: Maybe[R] = result.outcome match
-      case Left(rej) => Maybe.Present(rej)
-      case Right(_)  => Maybe.empty
+    def rejection: Maybe[R] = result.outcome.failure
 
     /** Checks that the command was accepted and emitted events equal to `expected`.
       *
-      * Returns `Right(result)` on match, `Left(BddAssertionError.EventsMismatch)` when different
-      * events were emitted, or `Left(BddAssertionError.UnexpectedRejection)` when rejected.
+      * Returns `Result.Success(result)` on match,
+      * `Result.Failure(BddAssertionError.EventsMismatch)` when different events were emitted, or
+      * `Result.Failure(BddAssertionError.UnexpectedRejection)` when rejected.
       */
-    def thenEvents(expected: Chunk[E]): Either[BddAssertionError, WhenResult[S, E, R]] =
+    def thenEvents(expected: Chunk[E]): Result[BddAssertionError, WhenResult[S, E, R]] =
       result.outcome match
-        case Right(actual) =>
-          if actual == expected then Right(result)
-          else Left(BddAssertionError.EventsMismatch(expected.toString, actual.toString))
-        case Left(actual) =>
-          Left(BddAssertionError.UnexpectedRejection(expected.toString, actual.toString))
+        case Result.Success(actual) =>
+          if actual == expected then Result.succeed(result)
+          else Result.fail(BddAssertionError.EventsMismatch(expected.toString, actual.toString))
+        case Result.Failure(actual) =>
+          Result.fail(BddAssertionError.UnexpectedRejection(expected.toString, actual.toString))
+        case panic: Result.Panic => panic
 
-    /** Checks that the command succeeded as an accepted idempotent no-op (`Right(Chunk.empty)`).
+    /** Checks that the command succeeded as an accepted idempotent no-op
+      * (`Result.Success(Chunk.empty)`).
       *
-      * Returns `Right(result)` on no-op, `Left(BddAssertionError.UnexpectedEvents)` when non-empty
-      * events were emitted, or `Left(BddAssertionError.UnexpectedRejection)` when rejected.
+      * Returns `Result.Success(result)` on no-op,
+      * `Result.Failure(BddAssertionError.UnexpectedEvents)` when non-empty events were emitted, or
+      * `Result.Failure(BddAssertionError.UnexpectedRejection)` when rejected.
       */
-    def thenNoEvents: Either[BddAssertionError, WhenResult[S, E, R]] =
+    def thenNoEvents: Result[BddAssertionError, WhenResult[S, E, R]] =
       result.outcome match
-        case Right(actual) =>
-          if actual.isEmpty then Right(result)
-          else Left(BddAssertionError.UnexpectedEvents(actual.toString))
-        case Left(actual) =>
-          Left(BddAssertionError.UnexpectedRejection(Chunk.empty.toString, actual.toString))
+        case Result.Success(actual) =>
+          if actual.isEmpty then Result.succeed(result)
+          else Result.fail(BddAssertionError.UnexpectedEvents(actual.toString))
+        case Result.Failure(actual) =>
+          Result.fail(
+            BddAssertionError.UnexpectedRejection(Chunk.empty.toString, actual.toString)
+          )
+        case panic: Result.Panic => panic
 
     /** Checks that the command was rejected with a domain rejection equal to `expected`.
       *
-      * Returns `Right(result)` on match, `Left(BddAssertionError.RejectionMismatch)` when rejected
-      * with a different value, or `Left(BddAssertionError.ExpectedRejection)` when accepted.
+      * Returns `Result.Success(result)` on match,
+      * `Result.Failure(BddAssertionError.RejectionMismatch)` when rejected with a different value,
+      * or `Result.Failure(BddAssertionError.ExpectedRejection)` when accepted.
       */
-    def thenRejected(expected: R): Either[BddAssertionError, WhenResult[S, E, R]] =
+    def thenRejected(expected: R): Result[BddAssertionError, WhenResult[S, E, R]] =
       result.outcome match
-        case Left(actual) =>
-          if actual == expected then Right(result)
-          else Left(BddAssertionError.RejectionMismatch(expected.toString, actual.toString))
-        case Right(actual) =>
-          Left(BddAssertionError.ExpectedRejection(expected.toString, actual.toString))
+        case Result.Failure(actual) =>
+          if actual == expected then Result.succeed(result)
+          else Result.fail(BddAssertionError.RejectionMismatch(expected.toString, actual.toString))
+        case Result.Success(actual) =>
+          Result.fail(BddAssertionError.ExpectedRejection(expected.toString, actual.toString))
+        case panic: Result.Panic => panic
 end WhenResult

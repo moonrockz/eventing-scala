@@ -106,17 +106,17 @@ final class JsonlStore[FS <: JsonlFileSystem] private[jsonl] (
       action: LogIndex => A < (Async & Abort[EventStoreError])
   ): A < (Async & Abort[EventStoreError]) =
     ensureOpen.map { _ =>
-      withStoreLock[Either[Unit, A]](LockMode.Shared) {
+      withStoreLock[SharedReadOutcome[A]](LockMode.Shared) {
         ensureOpen.map { _ =>
           syncIndexLocked(fs, config, paths, indexRef, allowRepair = false)
             .map {
-              case SyncOutcome.Synced(index)        => action(index).map(Right(_))
-              case SyncOutcome.NeedsExclusiveRepair => Left(())
+              case SyncOutcome.Synced(index) => action(index).map(SharedReadOutcome.Completed(_))
+              case SyncOutcome.NeedsExclusiveRepair => SharedReadOutcome.NeedsExclusiveRepair
             }
         }
       }.map {
-        case Right(value) => value
-        case Left(())     =>
+        case SharedReadOutcome.Completed(value)     => value
+        case SharedReadOutcome.NeedsExclusiveRepair =>
           withStoreLock[A](LockMode.Exclusive) {
             ensureOpen.map { _ =>
               syncIndexLocked(fs, config, paths, indexRef, allowRepair = true)
@@ -151,13 +151,14 @@ final class JsonlStore[FS <: JsonlFileSystem] private[jsonl] (
               parsed <- JsonlCodec.decodeEventLine(line)
             yield parsed.event
           decoded match
-            case Left(err) =>
+            case Result.Failure(err) =>
               Abort.fail(
                 EventStoreError.StorageError(
                   s"failed to decode indexed record at ${rec.filePath.value}@${rec.byteOffset.value}: $err"
                 )
               )
-            case Right(evt) =>
+            case Result.Panic(cause) => Abort.panic(cause)
+            case Result.Success(evt) =>
               if evt.eventId != rec.eventId ||
                 evt.streamId != rec.streamId ||
                 evt.streamType != rec.streamType ||
@@ -186,6 +187,14 @@ object JsonlStore:
       snapshotsDir: FsPath
   )
 
+  private[jsonl] enum SharedReadOutcome[+A]:
+    case Completed(value: A)
+    case NeedsExclusiveRepair
+
+  private[jsonl] enum ScanBatchOutcome:
+    case Staged(updates: Chunk[StagedFileUpdate])
+    case NeedsExclusiveRepair
+
   private[jsonl] enum SyncOutcome:
     case Synced(index: LogIndex)
     case NeedsExclusiveRepair
@@ -194,7 +203,7 @@ object JsonlStore:
     case CorruptLog(path: FsPath, reason: String)
     case FsFailure(error: JsonlFsError)
 
-  private[jsonl] def deriveStorePaths(rootDir: JsonlRootDir): Either[JsonlOpenError, StorePaths] =
+  private[jsonl] def deriveStorePaths(rootDir: JsonlRootDir): Result[JsonlOpenError, StorePaths] =
     val root = FsPath.fromRootDir(rootDir)
     val built =
       for
@@ -213,7 +222,7 @@ object JsonlStore:
         checkpointsDir = checkpointsDir,
         snapshotsDir = snapshotsDir
       )
-    built.left.map(err => JsonlOpenError.IoError(s"invalid store path: $err"))
+    built.mapFailure(err => JsonlOpenError.IoError(s"invalid store path: $err"))
 
   private[jsonl] def fsErrorToStoreError(err: JsonlFsError): EventStoreError =
     err match
@@ -281,8 +290,9 @@ object JsonlStore:
             Kyo
               .foreach(jsonlNames) { name =>
                 paths.streamsDir.join(name) match
-                  case Left(err)   => Abort.fail(InternalSyncError.FsFailure(err))
-                  case Right(path) =>
+                  case Result.Failure(err)  => Abort.fail(InternalSyncError.FsFailure(err))
+                  case Result.Panic(cause)  => Abort.panic(cause)
+                  case Result.Success(path) =>
                     Abort.run[JsonlFsError](fs.fileStat(path)).map {
                       case Result.Failure(err) => Abort.fail(InternalSyncError.FsFailure(err))
                       case Result.Panic(cause) => Abort.panic(cause)
@@ -360,15 +370,17 @@ object JsonlStore:
                     if chunk.isEmpty then scanner.finish()
                     else
                       scanner.feed(chunk) match
-                        case Left(terminal)     => terminal
-                        case Right(nextScanner) =>
+                        case Result.Failure(terminal)    => terminal
+                        case Result.Panic(cause)         => Abort.panic(cause)
+                        case Result.Success(nextScanner) =>
                           cursor.advanceLong(chunk.size.toLong) match
-                            case Left(_) =>
+                            case Result.Failure(_) =>
                               LogScanOutcome.OffsetOverflow(
                                 0,
                                 s"byte offset overflow advancing cursor from ${cursor.value} by ${chunk.size}"
                               )
-                            case Right(nextCursor) =>
+                            case Result.Panic(cause)        => Abort.panic(cause)
+                            case Result.Success(nextCursor) =>
                               loop(nextCursor, nextScanner)
                 }
             loop(startOffset, LogScanner.Incremental.init(startOffset))
@@ -376,8 +388,8 @@ object JsonlStore:
           def scanAll(
               idx: Int,
               staged: Vector[StagedFileUpdate]
-          ): Either[Unit, Chunk[StagedFileUpdate]] < (Async & Abort[InternalSyncError]) =
-            if idx >= toScan.size then Right(Chunk.from(staged))
+          ): ScanBatchOutcome < (Async & Abort[InternalSyncError]) =
+            if idx >= toScan.size then ScanBatchOutcome.Staged(Chunk.from(staged))
             else
               val (path, stat) = toScan(idx)
               val startOffset =
@@ -397,7 +409,7 @@ object JsonlStore:
                     case RecoveryPolicy.Strict =>
                       Abort.fail(InternalSyncError.CorruptLog(path, reason))
                     case RecoveryPolicy.RepairTornTail =>
-                      if !allowRepair then Left(())
+                      if !allowRepair then ScanBatchOutcome.NeedsExclusiveRepair
                       else
                         val nextUpdate = StagedFileUpdate(
                           path = path,
@@ -420,8 +432,8 @@ object JsonlStore:
               }
 
           scanAll(0, Vector.empty).map {
-            case Left(())             => SyncOutcome.NeedsExclusiveRepair
-            case Right(stagedUpdates) =>
+            case ScanBatchOutcome.NeedsExclusiveRepair  => SyncOutcome.NeedsExclusiveRepair
+            case ScanBatchOutcome.Staged(stagedUpdates) =>
               // Phase 2: validate complete candidate LogIndex BEFORE invoking ANY repairPrefix (P1-2).
               currentIndex.applyStagedUpdates(
                 stagedUpdates,
@@ -429,9 +441,10 @@ object JsonlStore:
                 config.layout,
                 paths.streamsDir
               ) match
-                case Left((badPath, errMsg)) =>
+                case Result.Failure((badPath, errMsg)) =>
                   Abort.fail(InternalSyncError.CorruptLog(badPath, errMsg))
-                case Right(candidateIndex) =>
+                case Result.Panic(cause)            => Abort.panic(cause)
+                case Result.Success(candidateIndex) =>
                   // Phase 3: execute repairs ONLY after candidate index validated cleanly;
                   // refresh repaired file watermarks and publish indexRef ONLY if ALL repairs succeed.
                   val repairs = stagedUpdates.collect {
@@ -545,8 +558,9 @@ object JsonlStore:
       config: JsonlConfig
   ): JsonlStore[FS] < (Async & Abort[JsonlOpenError]) =
     deriveStorePaths(config.rootDir) match
-      case Left(err)    => Abort.fail(err)
-      case Right(paths) =>
+      case Result.Failure(err)   => Abort.fail(err)
+      case Result.Panic(cause)   => Abort.panic(cause)
+      case Result.Success(paths) =>
         for
           _ <- mapFsOpen(fs.mkdirAll(paths.root))
           indexRef <- AtomicRef.init(LogIndex.empty)
@@ -557,9 +571,10 @@ object JsonlStore:
               _ <- manifestStat match
                 case Maybe.Absent =>
                   StoreManifest.parse(config.layout, currentFormatVersion) match
-                    case Left(err) =>
+                    case Result.Failure(err) =>
                       Abort.fail(JsonlOpenError.CorruptManifest(err.toString))
-                    case Right(manifest) =>
+                    case Result.Panic(cause)      => Abort.panic(cause)
+                    case Result.Success(manifest) =>
                       val encoded =
                         Chunk.from(
                           JsonlCodec.encodeManifest(manifest).getBytes(StandardCharsets.UTF_8)
@@ -578,14 +593,17 @@ object JsonlStore:
                 case Maybe.Present(_) =>
                   for
                     raw <- mapFsOpen(fs.readRange(paths.manifestPath, ByteOffset.zero, Maybe.empty))
-                    decoded <- (JsonlCodec
+                    decodedRes = JsonlCodec
                       .decodeUtf8Strict(raw)
-                      .flatMap(JsonlCodec.decodeManifest) match
-                      case Right(m)                                                    => m
-                      case Left(JsonlFormatError.UnsupportedRecordVersion(found, max)) =>
+                      .flatMap(JsonlCodec.decodeManifest): Result[JsonlFormatError, StoreManifest]
+                    decoded <- (decodedRes match
+                      case Result.Success(m) => m
+                      case Result.Failure(JsonlFormatError.UnsupportedRecordVersion(found, max)) =>
                         Abort.fail(JsonlOpenError.UnsupportedFormatVersion(found, max))
-                      case Left(err) =>
+                      case Result.Failure(err) =>
                         Abort.fail(JsonlOpenError.CorruptManifest(err.toString))
+                      case Result.Panic(cause) =>
+                        Abort.panic(cause)
                     ): StoreManifest < Abort[JsonlOpenError]
                     _ <- (
                       if decoded.layout != config.layout then
@@ -636,13 +654,13 @@ final class JsonlEventStore[FS <: JsonlFileSystem] private[jsonl] (
   private def checkIntraBatchDuplicates(
       streamId: StreamId,
       events: Chunk[ProposedEvent]
-  ): Either[EventStoreError, Unit] =
+  ): Result[EventStoreError, Unit] =
     @tailrec
-    def loop(i: Int, seen: Set[EventId]): Either[EventStoreError, Unit] =
-      if i >= events.size then Right(())
+    def loop(i: Int, seen: Set[EventId]): Result[EventStoreError, Unit] =
+      if i >= events.size then Result.unit
       else
         val eid = events(i).eventId
-        if seen.contains(eid) then Left(EventStoreError.DuplicateEventId(streamId, eid))
+        if seen.contains(eid) then Result.fail(EventStoreError.DuplicateEventId(streamId, eid))
         else loop(i + 1, seen + eid)
     loop(0, Set.empty)
 
@@ -650,40 +668,39 @@ final class JsonlEventStore[FS <: JsonlFileSystem] private[jsonl] (
       streamId: StreamId,
       streamType: Maybe[StreamType],
       events: Chunk[ProposedEvent]
-  ): Either[EventStoreError, SafeFileStem] =
+  ): Result[EventStoreError, SafeFileStem] =
     for
       stem <- SafeFileStem
         .forStream(streamId)
-        .left
-        .map(err => EventStoreError.InvalidStream(streamId, err.toString))
+        .mapFailure(err => EventStoreError.InvalidStream(streamId, err.toString))
       _ <- streamType match
         case Maybe.Present(st) if SafeFileStem.hasLoneSurrogate(st.value) =>
-          Left(
+          Result.fail(
             EventStoreError.InvalidStream(
               streamId,
               "stream_type contains an unpaired UTF-16 surrogate"
             )
           )
-        case _ => Right(())
+        case _ => Result.unit
       _ <- checkIntraBatchDuplicates(streamId, events)
       _ <-
         @tailrec
-        def loop(i: Int): Either[EventStoreError, Unit] =
-          if i >= events.size then Right(())
+        def loop(i: Int): Result[EventStoreError, Unit] =
+          if i >= events.size then Result.unit
           else
             val proposed = events(i)
-            val errOpt: Either[JsonlFormatError, Unit] =
+            val errOpt: Result[JsonlFormatError, Unit] =
               for
                 _ <-
                   if SafeFileStem.hasLoneSurrogate(proposed.eventId.value) then
-                    Left(
+                    Result.fail(
                       JsonlFormatError.InvalidField("event_id", "unpaired UTF-16 surrogate")
                     )
                   else if SafeFileStem.hasLoneSurrogate(proposed.eventType.value) then
-                    Left(
+                    Result.fail(
                       JsonlFormatError.InvalidField("event_type", "unpaired UTF-16 surrogate")
                     )
-                  else Right(())
+                  else Result.unit
                 _ <- JsonlCodec.validateMetadataForEncode(proposed.metadata)
                 _ <- proposed.payload match
                   case Payload.Json(value) =>
@@ -694,18 +711,19 @@ final class JsonlEventStore[FS <: JsonlFileSystem] private[jsonl] (
                     )
                   case Payload.Binary(_, ct) =>
                     if SafeFileStem.hasLoneSurrogate(ct.value) then
-                      Left(
+                      Result.fail(
                         JsonlFormatError.InvalidField(
                           "payload.binary.content_type",
                           "unpaired UTF-16 surrogate"
                         )
                       )
-                    else Right(())
+                    else Result.unit
               yield ()
             errOpt match
-              case Left(fmtErr) =>
-                Left(EventStoreError.CodecError(CodecError.EncodeFailed(fmtErr.toString)))
-              case Right(()) => loop(i + 1)
+              case Result.Failure(fmtErr) =>
+                Result.fail(EventStoreError.CodecError(CodecError.EncodeFailed(fmtErr.toString)))
+              case panic: Result.Panic => panic
+              case Result.Success(())  => loop(i + 1)
         loop(0)
     yield stem
 
@@ -714,25 +732,25 @@ final class JsonlEventStore[FS <: JsonlFileSystem] private[jsonl] (
       actualVersion: Maybe[StreamVersion],
       existingType: Maybe[StreamType],
       requestedType: Maybe[StreamType]
-  ): Either[EventStoreError, Maybe[StreamType]] =
+  ): Result[EventStoreError, Maybe[StreamType]] =
     actualVersion match
-      case Maybe.Absent     => Right(requestedType)
+      case Maybe.Absent     => Result.succeed(requestedType)
       case Maybe.Present(_) =>
         requestedType match
-          case Maybe.Absent            => Right(existingType)
+          case Maybe.Absent            => Result.succeed(existingType)
           case Maybe.Present(supplied) =>
             existingType match
               case Maybe.Present(existing) =>
-                if existing == supplied then Right(Maybe.Present(existing))
+                if existing == supplied then Result.succeed(Maybe.Present(existing))
                 else
-                  Left(
+                  Result.fail(
                     EventStoreError.InvalidStream(
                       streamId,
                       s"stream already exists with a different StreamType: existing=${existing.value}, requested=${supplied.value}"
                     )
                   )
               case Maybe.Absent =>
-                Left(
+                Result.fail(
                   EventStoreError.InvalidStream(
                     streamId,
                     "stream already exists without a StreamType"
@@ -743,13 +761,14 @@ final class JsonlEventStore[FS <: JsonlFileSystem] private[jsonl] (
       streamId: StreamId,
       knownEventIds: Set[EventId],
       events: Chunk[ProposedEvent]
-  ): Either[EventStoreError, Unit] =
+  ): Result[EventStoreError, Unit] =
     @tailrec
-    def loop(i: Int): Either[EventStoreError, Unit] =
-      if i >= events.size then Right(())
+    def loop(i: Int): Result[EventStoreError, Unit] =
+      if i >= events.size then Result.unit
       else
         val eid = events(i).eventId
-        if knownEventIds.contains(eid) then Left(EventStoreError.DuplicateEventId(streamId, eid))
+        if knownEventIds.contains(eid) then
+          Result.fail(EventStoreError.DuplicateEventId(streamId, eid))
         else loop(i + 1)
     loop(0)
 
@@ -757,50 +776,55 @@ final class JsonlEventStore[FS <: JsonlFileSystem] private[jsonl] (
       actualVersion: Maybe[StreamVersion],
       maxGlobalPos: Maybe[GlobalPosition],
       count: Int
-  ): Either[EventStoreError, Vector[(StreamVersion, GlobalPosition)]] =
+  ): Result[EventStoreError, Vector[(StreamVersion, GlobalPosition)]] =
     @tailrec
     def loop(
         i: Int,
         curSv: Maybe[StreamVersion],
         curGp: Maybe[GlobalPosition],
         acc: Vector[(StreamVersion, GlobalPosition)]
-    ): Either[EventStoreError, Vector[(StreamVersion, GlobalPosition)]] =
-      if i >= count then Right(acc)
+    ): Result[EventStoreError, Vector[(StreamVersion, GlobalPosition)]] =
+      if i >= count then Result.succeed(acc)
       else
         val nextSvRes = curSv match
-          case Maybe.Absent     => Right(StreamVersion.first)
+          case Maybe.Absent     => Result.succeed(StreamVersion.first)
           case Maybe.Present(v) => v.next
-        val nextGpRes = curGp match
-          case Maybe.Absent     => Right(GlobalPosition.first)
-          case Maybe.Present(p) => p.next
-        (nextSvRes, nextGpRes) match
-          case (Left(err), _) =>
-            Left(EventStoreError.StorageError(s"StreamVersion overflow: $err"))
-          case (_, Left(err)) =>
-            Left(EventStoreError.StorageError(s"GlobalPosition overflow: $err"))
-          case (Right(nextSv), Right(nextGp)) =>
-            loop(i + 1, Maybe.Present(nextSv), Maybe.Present(nextGp), acc :+ (nextSv, nextGp))
+        nextSvRes match
+          case Result.Failure(err) =>
+            Result.fail(EventStoreError.StorageError(s"StreamVersion overflow: $err"))
+          case panic: Result.Panic    => panic
+          case Result.Success(nextSv) =>
+            val nextGpRes = curGp match
+              case Maybe.Absent     => Result.succeed(GlobalPosition.first)
+              case Maybe.Present(p) => p.next
+            nextGpRes match
+              case Result.Failure(err) =>
+                Result.fail(EventStoreError.StorageError(s"GlobalPosition overflow: $err"))
+              case panic: Result.Panic    => panic
+              case Result.Success(nextGp) =>
+                loop(i + 1, Maybe.Present(nextSv), Maybe.Present(nextGp), acc :+ (nextSv, nextGp))
     loop(0, actualVersion, maxGlobalPos, Vector.empty)
 
   private def computeLineLocations(
       batchBytes: Chunk[Byte],
       startOffset: ByteOffset,
       expectedLines: Int
-  ): Either[EventStoreError, (Vector[(ByteOffset, ByteLength)], ByteOffset)] =
+  ): Result[EventStoreError, (Vector[(ByteOffset, ByteLength)], ByteOffset)] =
     val totalLen = batchBytes.size
     startOffset.advanceLong(totalLen.toLong) match
-      case Left(err) =>
-        Left(EventStoreError.StorageError(s"log file byte offset overflow: $err"))
-      case Right(endOffset) =>
+      case Result.Failure(err) =>
+        Result.fail(EventStoreError.StorageError(s"log file byte offset overflow: $err"))
+      case panic: Result.Panic       => panic
+      case Result.Success(endOffset) =>
         @tailrec
         def loop(
             pos: Int,
             acc: Vector[(ByteOffset, ByteLength)]
-        ): Either[EventStoreError, (Vector[(ByteOffset, ByteLength)], ByteOffset)] =
+        ): Result[EventStoreError, (Vector[(ByteOffset, ByteLength)], ByteOffset)] =
           if pos >= totalLen then
-            if acc.size == expectedLines then Right((acc, endOffset))
+            if acc.size == expectedLines then Result.succeed((acc, endOffset))
             else
-              Left(
+              Result.fail(
                 EventStoreError.StorageError(
                   s"encoded line count mismatch: expected $expectedLines, found ${acc.size}"
                 )
@@ -813,13 +837,23 @@ final class JsonlEventStore[FS <: JsonlFileSystem] private[jsonl] (
               else findLf(i + 1)
             val lfPos = findLf(pos)
             if lfPos < 0 then
-              Left(EventStoreError.StorageError("encoded batch missing terminating LF"))
+              Result.fail(EventStoreError.StorageError("encoded batch missing terminating LF"))
             else
-              (startOffset.advanceLong(pos.toLong), ByteLength.parse(lfPos - pos)) match
-                case (Right(lineOff), Right(lineLen)) =>
-                  loop(lfPos + 1, acc :+ (lineOff, lineLen))
-                case _ =>
-                  Left(EventStoreError.StorageError("byte offset or length overflow in batch"))
+              startOffset.advanceLong(pos.toLong) match
+                case Result.Failure(_) =>
+                  Result.fail(
+                    EventStoreError.StorageError("byte offset or length overflow in batch")
+                  )
+                case panic: Result.Panic     => panic
+                case Result.Success(lineOff) =>
+                  ByteLength.parse(lfPos - pos) match
+                    case Result.Failure(_) =>
+                      Result.fail(
+                        EventStoreError.StorageError("byte offset or length overflow in batch")
+                      )
+                    case panic: Result.Panic     => panic
+                    case Result.Success(lineLen) =>
+                      loop(lfPos + 1, acc :+ (lineOff, lineLen))
         loop(0, Vector.empty)
 
   override def append(
@@ -830,8 +864,9 @@ final class JsonlEventStore[FS <: JsonlFileSystem] private[jsonl] (
   ): AppendResult < (Async & Abort[EventStoreError]) =
     store.ensureOpen.map { _ =>
       prevalidateProposedEvents(streamId, streamType, events) match
-        case Left(err)   => Abort.fail(err)
-        case Right(stem) =>
+        case Result.Failure(err)  => Abort.fail(err)
+        case Result.Panic(cause)  => Abort.panic(cause)
+        case Result.Success(stem) =>
           store.withStoreLock(LockMode.Exclusive) {
             store.ensureOpen.map { _ =>
               JsonlStore
@@ -868,8 +903,9 @@ final class JsonlEventStore[FS <: JsonlFileSystem] private[jsonl] (
                             existingType,
                             streamType
                           ) match
-                            case Left(err) => Abort.fail(err)
-                            case Right(_)  =>
+                            case Result.Failure(err) => Abort.fail(err)
+                            case Result.Panic(cause) => Abort.panic(cause)
+                            case Result.Success(_)   =>
                               Kyo
                                 .foreach(Chunk.from(matchedPtrs))(store.readIndexedRecord)
                                 .map { recorded =>
@@ -888,8 +924,9 @@ final class JsonlEventStore[FS <: JsonlFileSystem] private[jsonl] (
                         existingType,
                         streamType
                       ) match
-                        case Left(err)                  => Abort.fail(err)
-                        case Right(effectiveStreamType) =>
+                        case Result.Failure(err)                 => Abort.fail(err)
+                        case Result.Panic(cause)                 => Abort.panic(cause)
+                        case Result.Success(effectiveStreamType) =>
                           if events.isEmpty then
                             AppendResult(
                               streamId = streamId,
@@ -907,28 +944,29 @@ final class JsonlEventStore[FS <: JsonlFileSystem] private[jsonl] (
                                   events.size
                                 )
                                 targetPath <- store.config.layout match
-                                  case JsonlLayout.SingleLog => Right(store.paths.singleLogPath)
+                                  case JsonlLayout.SingleLog =>
+                                    Result.succeed(store.paths.singleLogPath)
                                   case JsonlLayout.PerStream =>
                                     store.paths.streamsDir
                                       .join(s"${stem.value}.jsonl")
-                                      .left
-                                      .map(JsonlStore.fsErrorToStoreError)
+                                      .mapFailure(JsonlStore.fsErrorToStoreError)
                                 _ <- store.config.layout match
-                                  case JsonlLayout.SingleLog => Right(())
+                                  case JsonlLayout.SingleLog => Result.unit
                                   case JsonlLayout.PerStream =>
                                     index.streamPaths.get(targetPath) match
                                       case Some(owner) if owner != streamId =>
-                                        Left(
+                                        Result.fail(
                                           EventStoreError.StorageError(
                                             s"SafeFileStem collision at '${targetPath.value}': owned by '${owner.value}', cannot append '${streamId.value}'"
                                           )
                                         )
-                                      case _ => Right(())
+                                      case _ => Result.unit
                               yield (coords, targetPath)
 
                             preflightRes match
-                              case Left(err)                   => Abort.fail(err)
-                              case Right((coords, targetPath)) =>
+                              case Result.Failure(err)                  => Abort.fail(err)
+                              case Result.Panic(cause)                  => Abort.panic(cause)
+                              case Result.Success((coords, targetPath)) =>
                                 store.config.clock.now.map { recordedAt =>
                                   val storedEvents = Chunk.from(
                                     (0 until events.size).map { idx =>
@@ -960,8 +998,7 @@ final class JsonlEventStore[FS <: JsonlFileSystem] private[jsonl] (
                                     for
                                       batchBytes <- JsonlCodec
                                         .encodeEventBatch(storedEvents)
-                                        .left
-                                        .map(err =>
+                                        .mapFailure(err =>
                                           EventStoreError.CodecError(
                                             CodecError.EncodeFailed(err.toString)
                                           )
@@ -977,8 +1014,8 @@ final class JsonlEventStore[FS <: JsonlFileSystem] private[jsonl] (
                                         def foldIndex(
                                             i: Int,
                                             acc: LogIndex
-                                        ): Either[EventStoreError, LogIndex] =
-                                          if i >= storedEvents.size then Right(acc)
+                                        ): Result[EventStoreError, LogIndex] =
+                                          if i >= storedEvents.size then Result.succeed(acc)
                                           else
                                             val se = storedEvents(i)
                                             val (off, len) = locs(i)
@@ -997,16 +1034,18 @@ final class JsonlEventStore[FS <: JsonlFileSystem] private[jsonl] (
                                               store.config.layout,
                                               expectedStreamPath
                                             ) match
-                                              case Left(msg) =>
-                                                Left(EventStoreError.StorageError(msg))
-                                              case Right(updated) =>
+                                              case Result.Failure(msg) =>
+                                                Result.fail(EventStoreError.StorageError(msg))
+                                              case panic: Result.Panic     => panic
+                                              case Result.Success(updated) =>
                                                 foldIndex(i + 1, updated)
                                         foldIndex(0, index)
                                     yield (batchBytes, endOffset, nextIndex)
 
                                   stagedCandidate match
-                                    case Left(err) => Abort.fail(err)
-                                    case Right((batchBytes, endOffset, candidateIndex)) =>
+                                    case Result.Failure(err) => Abort.fail(err)
+                                    case Result.Panic(cause) => Abort.panic(cause)
+                                    case Result.Success((batchBytes, endOffset, candidateIndex)) =>
                                       Abort
                                         .run[JsonlFsError](
                                           store.fs.appendBytes(
@@ -1105,16 +1144,14 @@ final class JsonlCheckpointStore[FS <: JsonlFileSystem] private[jsonl] (
 ) extends CheckpointStore:
   private def checkpointPath(
       projection: ProjectionName
-  ): Either[EventStoreError, FsPath] =
+  ): Result[EventStoreError, FsPath] =
     for
       stem <- SafeFileStem
         .forProjection(projection)
-        .left
-        .map(err => EventStoreError.StorageError(s"invalid projection name for stem: $err"))
+        .mapFailure(err => EventStoreError.StorageError(s"invalid projection name for stem: $err"))
       path <- store.paths.checkpointsDir
         .join(s"${stem.value}.json")
-        .left
-        .map(JsonlStore.fsErrorToStoreError)
+        .mapFailure(JsonlStore.fsErrorToStoreError)
     yield path
 
   private def readExistingCheckpoint(
@@ -1130,12 +1167,15 @@ final class JsonlCheckpointStore[FS <: JsonlFileSystem] private[jsonl] (
           case Result.Failure(err) => Abort.fail(JsonlStore.fsErrorToStoreError(err))
           case Result.Panic(cause) => Abort.panic(cause)
           case Result.Success(raw) =>
-            JsonlCodec.decodeUtf8Strict(raw).flatMap(JsonlCodec.decodeCheckpoint) match
-              case Left(err) =>
+            val decodedRes: Result[JsonlFormatError, CheckpointRecord] =
+              JsonlCodec.decodeUtf8Strict(raw).flatMap(JsonlCodec.decodeCheckpoint)
+            decodedRes match
+              case Result.Failure(err) =>
                 Abort.fail(
                   EventStoreError.StorageError(s"corrupt checkpoint '${path.value}': $err")
                 )
-              case Right(rec) => Maybe.Present(rec)
+              case Result.Panic(cause) => Abort.panic(cause)
+              case Result.Success(rec) => Maybe.Present(rec)
         }
     }
 
@@ -1144,8 +1184,9 @@ final class JsonlCheckpointStore[FS <: JsonlFileSystem] private[jsonl] (
   ): Maybe[GlobalPosition] < (Async & Abort[EventStoreError]) =
     store.ensureOpen.map { _ =>
       checkpointPath(projection) match
-        case Left(err)   => Abort.fail(err)
-        case Right(path) =>
+        case Result.Failure(err)  => Abort.fail(err)
+        case Result.Panic(cause)  => Abort.panic(cause)
+        case Result.Success(path) =>
           store.withStoreLock(LockMode.Shared) {
             store.ensureOpen.map { _ =>
               readExistingCheckpoint(path).map {
@@ -1169,8 +1210,9 @@ final class JsonlCheckpointStore[FS <: JsonlFileSystem] private[jsonl] (
   ): Unit < (Async & Abort[EventStoreError]) =
     store.ensureOpen.map { _ =>
       checkpointPath(projection) match
-        case Left(err)   => Abort.fail(err)
-        case Right(path) =>
+        case Result.Failure(err)  => Abort.fail(err)
+        case Result.Panic(cause)  => Abort.panic(cause)
+        case Result.Success(path) =>
           store.withStoreLock(LockMode.Exclusive) {
             store.ensureOpen.map { _ =>
               readExistingCheckpoint(path).map { existingOpt =>
@@ -1185,9 +1227,10 @@ final class JsonlCheckpointStore[FS <: JsonlFileSystem] private[jsonl] (
                     store.config.clock.now.map { now =>
                       val record = CheckpointRecord(projection, position, now)
                       JsonlCodec.encodeCheckpoint(record) match
-                        case Left(err) =>
+                        case Result.Failure(err) =>
                           Abort.fail(EventStoreError.StorageError(err.toString))
-                        case Right(jsonText) =>
+                        case Result.Panic(cause)      => Abort.panic(cause)
+                        case Result.Success(jsonText) =>
                           val data = Chunk.from(jsonText.getBytes(StandardCharsets.UTF_8))
                           Abort
                             .run[JsonlFsError](
@@ -1210,16 +1253,14 @@ end JsonlCheckpointStore
 final class JsonlSnapshotStore[FS <: JsonlFileSystem] private[jsonl] (
     private val store: JsonlStore[FS]
 ) extends SnapshotStore:
-  private def snapshotPath(streamId: StreamId): Either[EventStoreError, FsPath] =
+  private def snapshotPath(streamId: StreamId): Result[EventStoreError, FsPath] =
     for
       stem <- SafeFileStem
         .forStream(streamId)
-        .left
-        .map(err => EventStoreError.InvalidStream(streamId, err.toString))
+        .mapFailure(err => EventStoreError.InvalidStream(streamId, err.toString))
       path <- store.paths.snapshotsDir
         .join(s"${stem.value}.json")
-        .left
-        .map(JsonlStore.fsErrorToStoreError)
+        .mapFailure(JsonlStore.fsErrorToStoreError)
     yield path
 
   private def readExistingSnapshot(
@@ -1235,20 +1276,24 @@ final class JsonlSnapshotStore[FS <: JsonlFileSystem] private[jsonl] (
           case Result.Failure(err) => Abort.fail(JsonlStore.fsErrorToStoreError(err))
           case Result.Panic(cause) => Abort.panic(cause)
           case Result.Success(raw) =>
-            JsonlCodec.decodeUtf8Strict(raw).flatMap(JsonlCodec.decodeSnapshot) match
-              case Left(err) =>
+            val decodedRes: Result[JsonlFormatError, Snapshot] =
+              JsonlCodec.decodeUtf8Strict(raw).flatMap(JsonlCodec.decodeSnapshot)
+            decodedRes match
+              case Result.Failure(err) =>
                 Abort.fail(
                   EventStoreError.StorageError(s"corrupt snapshot '${path.value}': $err")
                 )
-              case Right(snap) => Maybe.Present(snap)
+              case Result.Panic(cause)  => Abort.panic(cause)
+              case Result.Success(snap) => Maybe.Present(snap)
         }
     }
 
   override def load(streamId: StreamId): Maybe[Snapshot] < (Async & Abort[EventStoreError]) =
     store.ensureOpen.map { _ =>
       snapshotPath(streamId) match
-        case Left(err)   => Abort.fail(err)
-        case Right(path) =>
+        case Result.Failure(err)  => Abort.fail(err)
+        case Result.Panic(cause)  => Abort.panic(cause)
+        case Result.Success(path) =>
           store.withStoreLock(LockMode.Shared) {
             store.ensureOpen.map { _ =>
               readExistingSnapshot(path).map {
@@ -1273,13 +1318,13 @@ final class JsonlSnapshotStore[FS <: JsonlFileSystem] private[jsonl] (
           path <- snapshotPath(snapshot.streamId)
           jsonText <- JsonlCodec
             .encodeSnapshot(snapshot)
-            .left
-            .map(err => EventStoreError.CodecError(CodecError.EncodeFailed(err.toString)))
+            .mapFailure(err => EventStoreError.CodecError(CodecError.EncodeFailed(err.toString)))
         yield (path, Chunk.from(jsonText.getBytes(StandardCharsets.UTF_8)))
 
       encodedAndPath match
-        case Left(err)           => Abort.fail(err)
-        case Right((path, data)) =>
+        case Result.Failure(err)          => Abort.fail(err)
+        case Result.Panic(cause)          => Abort.panic(cause)
+        case Result.Success((path, data)) =>
           store.withStoreLock(LockMode.Exclusive) {
             store.ensureOpen.map { _ =>
               readExistingSnapshot(path).map {

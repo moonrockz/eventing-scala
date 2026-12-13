@@ -32,8 +32,10 @@ class PgListenAndGapsAcceptanceTest extends Test:
   private val rawPayloadCodec: EventCodec[Payload] =
     EventCodec.instance(
       encode = p =>
-        Right(EncodedEvent(eventType = PgTestSupport.must(EventType.parse("Raw")), payload = p)),
-      decode = (_, p) => Right(p)
+        Result.succeed(
+          EncodedEvent(eventType = PgTestSupport.must(EventType.parse("Raw")), payload = p)
+        ),
+      decode = (_, p) => Result.succeed(p)
     )
 
   private def collectNotifications(

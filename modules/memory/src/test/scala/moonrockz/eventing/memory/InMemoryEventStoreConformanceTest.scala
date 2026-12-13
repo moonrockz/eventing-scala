@@ -11,7 +11,9 @@ import moonrockz.eventing.testing.FakeClock
 
 class InMemoryEventStoreConformanceTest extends EventStoreConformanceSuite:
   private val startTimestamp: Timestamp =
-    Timestamp.parse(1_700_000_000_000L).fold(e => throw new AssertionError(e.toString), identity)
+    Timestamp
+      .parse(1_700_000_000_000L)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private val harness
       : ConformanceHarness[InMemoryEventStore, InMemoryCheckpointStore, InMemorySnapshotStore] =

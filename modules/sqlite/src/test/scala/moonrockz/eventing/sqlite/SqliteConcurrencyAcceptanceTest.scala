@@ -31,25 +31,39 @@ import moonrockz.eventing.testing.FakeClock
 
 class SqliteConcurrencyAcceptanceTest extends Test:
   private val startTs: Timestamp =
-    Timestamp.parse(1_700_000_000_000L).fold(e => throw new AssertionError(e.toString), identity)
+    Timestamp
+      .parse(1_700_000_000_000L)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustStreamId(raw: String): StreamId =
-    StreamId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    StreamId
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustEventId(raw: String): EventId =
-    EventId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    EventId
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustEventType(raw: String): EventType =
-    EventType.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    EventType
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustProjectionName(raw: String): ProjectionName =
-    ProjectionName.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    ProjectionName
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustVersion(v: Long): StreamVersion =
-    StreamVersion.parse(v).fold(e => throw new AssertionError(e.toString), identity)
+    StreamVersion
+      .parse(v)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustPos(v: Long): GlobalPosition =
-    GlobalPosition.parse(v).fold(e => throw new AssertionError(e.toString), identity)
+    GlobalPosition
+      .parse(v)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def amountEvent(id: String, amount: Long): ProposedEvent =
     ProposedEvent(

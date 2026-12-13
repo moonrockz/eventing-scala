@@ -2,6 +2,7 @@ package moonrockz.eventing.postgres
 
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import moonrockz.eventing.CodecError
 import moonrockz.eventing.EventStoreError
 import scala.annotation.tailrec
@@ -58,21 +59,21 @@ object PgArrayLiteral:
     loop(0)
 
   /** Encodes a `Chunk[String]` into a PostgreSQL `text[]` literal, rejecting `\u0000`. */
-  def encodeTextArray(values: Chunk[String]): Either[EventStoreError, String] =
+  def encodeTextArray(values: Chunk[String]): Result[EventStoreError, String] =
     encodeOptionalTextArray(values.map(Maybe.Present(_)))
 
   /** Encodes a `Chunk[Maybe[String]]` into a `NULL`-preserving PostgreSQL `text[]` literal,
     * rejecting `\u0000` in any present element.
     */
-  def encodeOptionalTextArray(values: Chunk[Maybe[String]]): Either[EventStoreError, String] =
+  def encodeOptionalTextArray(values: Chunk[Maybe[String]]): Result[EventStoreError, String] =
     val n = values.length
     // Local StringBuilder for O(n) array literal encoding; never escapes this method.
     val sb = new java.lang.StringBuilder("{")
     @tailrec
-    def loop(idx: Int): Either[EventStoreError, String] =
+    def loop(idx: Int): Result[EventStoreError, String] =
       if idx >= n then
         sb.append('}')
-        Right(sb.toString)
+        Result.succeed(sb.toString)
       else
         if idx > 0 then sb.append(',')
         values(idx) match
@@ -81,7 +82,7 @@ object PgArrayLiteral:
             loop(idx + 1)
           case Maybe.Present(v) =>
             if containsNul(v) then
-              Left(
+              Result.fail(
                 EventStoreError.CodecError(
                   CodecError.EncodeFailed(
                     "PostgreSQL text[] array element cannot contain NUL (\\u0000)"
@@ -112,15 +113,15 @@ object PgArrayLiteral:
   /** Encodes a `Chunk[Maybe[String]]` of JSON documents into a `NULL`-preserving PostgreSQL
     * `jsonb[]` literal, rejecting `\u0000` in any present JSON string.
     */
-  def encodeOptionalJsonbArray(values: Chunk[Maybe[String]]): Either[EventStoreError, String] =
+  def encodeOptionalJsonbArray(values: Chunk[Maybe[String]]): Result[EventStoreError, String] =
     val n = values.length
     // Local StringBuilder for O(n) array literal encoding; never escapes this method.
     val sb = new java.lang.StringBuilder("{")
     @tailrec
-    def loop(idx: Int): Either[EventStoreError, String] =
+    def loop(idx: Int): Result[EventStoreError, String] =
       if idx >= n then
         sb.append('}')
-        Right(sb.toString)
+        Result.succeed(sb.toString)
       else
         if idx > 0 then sb.append(',')
         values(idx) match
@@ -129,7 +130,7 @@ object PgArrayLiteral:
             loop(idx + 1)
           case Maybe.Present(v) =>
             if containsNul(v) then
-              Left(
+              Result.fail(
                 EventStoreError.CodecError(
                   CodecError.EncodeFailed(
                     "PostgreSQL jsonb[] array element cannot contain NUL (\\u0000)"
@@ -185,15 +186,15 @@ object PgArrayLiteral:
     */
   private[postgres] def encodeOptionalTextJsonArray(
       values: Chunk[Maybe[String]]
-  ): Either[EventStoreError, String] =
+  ): Result[EventStoreError, String] =
     val n = values.length
     // Local StringBuilder for O(n) JSON array encoding; never escapes this method.
     val sb = new java.lang.StringBuilder("[")
     @tailrec
-    def loop(idx: Int): Either[EventStoreError, String] =
+    def loop(idx: Int): Result[EventStoreError, String] =
       if idx >= n then
         sb.append(']')
-        Right(sb.toString)
+        Result.succeed(sb.toString)
       else
         if idx > 0 then sb.append(',')
         values(idx) match
@@ -202,7 +203,7 @@ object PgArrayLiteral:
             loop(idx + 1)
           case Maybe.Present(v) =>
             if containsNul(v) then
-              Left(
+              Result.fail(
                 EventStoreError.CodecError(
                   CodecError.EncodeFailed(
                     "PostgreSQL text[] array element cannot contain NUL (\\u0000)"
@@ -247,15 +248,15 @@ object PgArrayLiteral:
     */
   private[postgres] def encodeWrappedOptionalJsonbJsonArray(
       values: Chunk[Maybe[String]]
-  ): Either[EventStoreError, String] =
+  ): Result[EventStoreError, String] =
     val n = values.length
     // Local StringBuilder for O(n) wrapped JSON array encoding; never escapes this method.
     val sb = new java.lang.StringBuilder("[")
     @tailrec
-    def loop(idx: Int): Either[EventStoreError, String] =
+    def loop(idx: Int): Result[EventStoreError, String] =
       if idx >= n then
         sb.append(']')
-        Right(sb.toString)
+        Result.succeed(sb.toString)
       else
         if idx > 0 then sb.append(',')
         values(idx) match
@@ -264,7 +265,7 @@ object PgArrayLiteral:
             loop(idx + 1)
           case Maybe.Present(doc) =>
             if containsNul(doc) then
-              Left(
+              Result.fail(
                 EventStoreError.CodecError(
                   CodecError.EncodeFailed(
                     "PostgreSQL jsonb[] array element cannot contain NUL (\\u0000)"

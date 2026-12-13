@@ -2,6 +2,7 @@ package moonrockz.eventing.jsonl
 
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import moonrockz.eventing.Payload
 import moonrockz.eventing.StoredEvent
 import moonrockz.eventing.StreamId
@@ -74,17 +75,17 @@ object LogScanner:
   ):
     /** Feeds the next bounded chunk of bytes into the scanner.
       *
-      * Returns `Left(outcome)` immediately on fatal `MidFileCorruption` or `OffsetOverflow` so
-      * callers can abort scanning without reading remaining chunks; otherwise returns
-      * `Right(next)`.
+      * Returns `Result.Failure(outcome)` immediately on fatal `MidFileCorruption` or
+      * `OffsetOverflow` so callers can abort scanning without reading remaining chunks; otherwise
+      * returns `Result.Success(next)`.
       */
-    def feed(chunk: Chunk[Byte]): Either[LogScanOutcome, Incremental] =
-      if chunk.isEmpty then Right(this)
+    def feed(chunk: Chunk[Byte]): Result[LogScanOutcome, Incremental] =
+      if chunk.isEmpty then Result.succeed(this)
       else
         deferredTorn match
           case Maybe.Present(deferred) =>
             // A previous line had a repairable-at-EOF error, but additional bytes followed -> fatal!
-            Left(
+            Result.fail(
               LogScanOutcome.MidFileCorruption(
                 lineNumber = deferred.lineNumber,
                 byteOffset = deferred.byteOffset,
@@ -94,7 +95,7 @@ object LogScanner:
           case Maybe.Absent =>
             val combinedLen = carry.size.toLong + chunk.size.toLong
             if combinedLen > Int.MaxValue.toLong then
-              Left(
+              Result.fail(
                 LogScanOutcome.MidFileCorruption(
                   lineNumber = lineNumber + 1,
                   byteOffset = lineStartOffset,
@@ -112,18 +113,19 @@ object LogScanner:
                   curCommitted: Vector[ScannedEventRecord],
                   curLastCommittedOffset: ByteOffset,
                   curPending: Maybe[PendingBatch]
-              ): Either[LogScanOutcome, Incremental] =
+              ): Result[LogScanOutcome, Incremental] =
                 if pos >= totalLen then
                   lineStartOffset.advanceLong(totalLen.toLong) match
-                    case Left(_) =>
-                      Left(
+                    case Result.Failure(_) =>
+                      Result.fail(
                         LogScanOutcome.OffsetOverflow(
                           curLineNumber + 1,
                           s"byte offset overflow after line $curLineNumber"
                         )
                       )
-                    case Right(nextBase) =>
-                      Right(
+                    case panic: Result.Panic      => panic
+                    case Result.Success(nextBase) =>
+                      Result.succeed(
                         new Incremental(
                           lineStartOffset = nextBase,
                           carry = Chunk.empty,
@@ -140,29 +142,37 @@ object LogScanner:
                   if lfPos < 0 then
                     // Incomplete line at the end of this chunk; carry it to the next chunk or EOF.
                     val rem = buf.slice(pos, totalLen)
-                    (
-                      lineStartOffset.advanceLong(pos.toLong),
-                      lineStartOffset.advanceLong(totalLen.toLong)
-                    ) match
-                      case (Left(_), _) | (_, Left(_)) =>
-                        Left(
+                    lineStartOffset.advanceLong(pos.toLong) match
+                      case Result.Failure(_) =>
+                        Result.fail(
                           LogScanOutcome.OffsetOverflow(
                             nextLine,
                             s"byte offset overflow at unterminated line $nextLine"
                           )
                         )
-                      case (Right(remStart), Right(_)) =>
-                        Right(
-                          new Incremental(
-                            lineStartOffset = remStart,
-                            carry = rem,
-                            lineNumber = curLineNumber,
-                            committed = curCommitted,
-                            lastCommittedOffset = curLastCommittedOffset,
-                            pending = curPending,
-                            deferredTorn = Maybe.empty
-                          )
-                        )
+                      case panic: Result.Panic      => panic
+                      case Result.Success(remStart) =>
+                        lineStartOffset.advanceLong(totalLen.toLong) match
+                          case Result.Failure(_) =>
+                            Result.fail(
+                              LogScanOutcome.OffsetOverflow(
+                                nextLine,
+                                s"byte offset overflow at unterminated line $nextLine"
+                              )
+                            )
+                          case panic: Result.Panic => panic
+                          case Result.Success(_)   =>
+                            Result.succeed(
+                              new Incremental(
+                                lineStartOffset = remStart,
+                                carry = rem,
+                                lineNumber = curLineNumber,
+                                committed = curCommitted,
+                                lastCommittedOffset = curLastCommittedOffset,
+                                pending = curPending,
+                                deferredTorn = Maybe.empty
+                              )
+                            )
                   else
                     val nextPos = lfPos + 1
                     val atEndOfChunk = nextPos == totalLen
@@ -170,167 +180,183 @@ object LogScanner:
                       if lfPos > pos && buf(lfPos - 1) == '\r'.toByte then lfPos - 1
                       else lfPos
 
-                    (
-                      lineStartOffset.advanceLong(pos.toLong),
-                      lineStartOffset.advanceLong(nextPos.toLong)
-                    ) match
-                      case (Left(_), _) | (_, Left(_)) =>
-                        Left(
+                    lineStartOffset.advanceLong(pos.toLong) match
+                      case Result.Failure(_) =>
+                        Result.fail(
                           LogScanOutcome.OffsetOverflow(
                             nextLine,
                             s"byte offset overflow on line $nextLine (baseOffset=${lineStartOffset.value}, endDelta=$nextPos)"
                           )
                         )
-                      case (Right(lineStartAbs), Right(lineEndAbs)) =>
-                        def handleRepairableError(
-                            eofReason: String,
-                            midFileReason: String
-                        ): Either[LogScanOutcome, Incremental] =
-                          if atEndOfChunk then
-                            Right(
-                              new Incremental(
-                                lineStartOffset = lineEndAbs,
-                                carry = Chunk.empty,
-                                lineNumber = nextLine,
-                                committed = curCommitted,
-                                lastCommittedOffset = curLastCommittedOffset,
-                                pending = curPending,
-                                deferredTorn = Maybe.Present(
-                                  DeferredTornLine(nextLine, lineStartAbs, eofReason, midFileReason)
-                                )
+                      case panic: Result.Panic          => panic
+                      case Result.Success(lineStartAbs) =>
+                        lineStartOffset.advanceLong(nextPos.toLong) match
+                          case Result.Failure(_) =>
+                            Result.fail(
+                              LogScanOutcome.OffsetOverflow(
+                                nextLine,
+                                s"byte offset overflow on line $nextLine (baseOffset=${lineStartOffset.value}, endDelta=$nextPos)"
                               )
                             )
-                          else
-                            Left(
-                              LogScanOutcome.MidFileCorruption(
-                                lineNumber = nextLine,
-                                byteOffset = lineStartAbs,
-                                reason = midFileReason
-                              )
-                            )
-
-                        val lineSlice = buf.slice(pos, contentEnd)
-                        if lineSlice.isEmpty then
-                          handleRepairableError(
-                            eofReason = s"empty trailing line at EOF on line $nextLine",
-                            midFileReason = s"empty line on line $nextLine"
-                          )
-                        else
-                          JsonlCodec.decodeUtf8Strict(lineSlice) match
-                            case Left(err) =>
-                              val msg = s"invalid UTF-8 on line $nextLine: $err"
-                              handleRepairableError(msg, msg)
-                            case Right(lineText) =>
-                              JsonlCodec.decodeEventLine(lineText) match
-                                case Left(err) =>
-                                  val reason = s"malformed JSONL record on line $nextLine: $err"
-                                  if isRepairableEofFormatError(err) then
-                                    handleRepairableError(reason, reason)
-                                  else
-                                    Left(
-                                      LogScanOutcome.MidFileCorruption(
-                                        lineNumber = nextLine,
-                                        byteOffset = lineStartAbs,
-                                        reason = reason
+                          case panic: Result.Panic        => panic
+                          case Result.Success(lineEndAbs) =>
+                            def handleRepairableError(
+                                eofReason: String,
+                                midFileReason: String
+                            ): Result[LogScanOutcome, Incremental] =
+                              if atEndOfChunk then
+                                Result.succeed(
+                                  new Incremental(
+                                    lineStartOffset = lineEndAbs,
+                                    carry = Chunk.empty,
+                                    lineNumber = nextLine,
+                                    committed = curCommitted,
+                                    lastCommittedOffset = curLastCommittedOffset,
+                                    pending = curPending,
+                                    deferredTorn = Maybe.Present(
+                                      DeferredTornLine(
+                                        nextLine,
+                                        lineStartAbs,
+                                        eofReason,
+                                        midFileReason
                                       )
                                     )
-                                case Right(decoded) =>
-                                  ByteLength.parse(contentEnd - pos) match
-                                    case Left(err) =>
-                                      Left(
-                                        LogScanOutcome.MidFileCorruption(
-                                          lineNumber = nextLine,
-                                          byteOffset = lineStartAbs,
-                                          reason =
-                                            s"invalid line byte length on line $nextLine: $err"
+                                  )
+                                )
+                              else
+                                Result.fail(
+                                  LogScanOutcome.MidFileCorruption(
+                                    lineNumber = nextLine,
+                                    byteOffset = lineStartAbs,
+                                    reason = midFileReason
+                                  )
+                                )
+
+                            val lineSlice = buf.slice(pos, contentEnd)
+                            if lineSlice.isEmpty then
+                              handleRepairableError(
+                                eofReason = s"empty trailing line at EOF on line $nextLine",
+                                midFileReason = s"empty line on line $nextLine"
+                              )
+                            else
+                              JsonlCodec.decodeUtf8Strict(lineSlice) match
+                                case Result.Failure(err) =>
+                                  val msg = s"invalid UTF-8 on line $nextLine: $err"
+                                  handleRepairableError(msg, msg)
+                                case panic: Result.Panic      => panic
+                                case Result.Success(lineText) =>
+                                  JsonlCodec.decodeEventLine(lineText) match
+                                    case Result.Failure(err) =>
+                                      val reason = s"malformed JSONL record on line $nextLine: $err"
+                                      if isRepairableEofFormatError(err) then
+                                        handleRepairableError(reason, reason)
+                                      else
+                                        Result.fail(
+                                          LogScanOutcome.MidFileCorruption(
+                                            lineNumber = nextLine,
+                                            byteOffset = lineStartAbs,
+                                            reason = reason
+                                          )
                                         )
-                                      )
-                                    case Right(byteLen) =>
-                                      val rec =
-                                        ScannedEventRecord(decoded.event, lineStartAbs, byteLen)
-                                      curPending match
-                                        case Maybe.Absent =>
-                                          decoded.batch match
+                                    case panic: Result.Panic     => panic
+                                    case Result.Success(decoded) =>
+                                      ByteLength.parse(contentEnd - pos) match
+                                        case Result.Failure(err) =>
+                                          Result.fail(
+                                            LogScanOutcome.MidFileCorruption(
+                                              lineNumber = nextLine,
+                                              byteOffset = lineStartAbs,
+                                              reason =
+                                                s"invalid line byte length on line $nextLine: $err"
+                                            )
+                                          )
+                                        case panic: Result.Panic     => panic
+                                        case Result.Success(byteLen) =>
+                                          val rec =
+                                            ScannedEventRecord(decoded.event, lineStartAbs, byteLen)
+                                          curPending match
                                             case Maybe.Absent =>
-                                              loop(
-                                                nextPos,
-                                                nextLine,
-                                                curCommitted :+ rec,
-                                                lineEndAbs,
-                                                Maybe.empty
-                                              )
-                                            case Maybe.Present(bp) =>
-                                              if bp.index != 0 then
-                                                Left(
-                                                  LogScanOutcome.MidFileCorruption(
-                                                    lineNumber = nextLine,
-                                                    byteOffset = lineStartAbs,
-                                                    reason =
-                                                      s"unexpected batch index ${bp.index} without starting index 0"
-                                                  )
-                                                )
-                                              else
-                                                val nextPending = PendingBatch(
-                                                  streamId = rec.event.streamId,
-                                                  expectedSize = bp.size,
-                                                  nextIndex = 1,
-                                                  records = Vector(rec)
-                                                )
-                                                loop(
-                                                  nextPos,
-                                                  nextLine,
-                                                  curCommitted,
-                                                  curLastCommittedOffset,
-                                                  Maybe.Present(nextPending)
-                                                )
-                                        case Maybe.Present(state) =>
-                                          decoded.batch match
-                                            case Maybe.Absent =>
-                                              Left(
-                                                LogScanOutcome.MidFileCorruption(
-                                                  lineNumber = nextLine,
-                                                  byteOffset = lineStartAbs,
-                                                  reason =
-                                                    "incomplete multi-event batch followed by another event record"
-                                                )
-                                              )
-                                            case Maybe.Present(bp) =>
-                                              if bp.size != state.expectedSize ||
-                                                bp.index != state.nextIndex ||
-                                                rec.event.streamId != state.streamId
-                                              then
-                                                Left(
-                                                  LogScanOutcome.MidFileCorruption(
-                                                    lineNumber = nextLine,
-                                                    byteOffset = lineStartAbs,
-                                                    reason =
-                                                      s"broken multi-event batch progression (expected index ${state.nextIndex} of ${state.expectedSize})"
-                                                  )
-                                                )
-                                              else
-                                                val nextRecs = state.records :+ rec
-                                                val nextIdx = state.nextIndex + 1
-                                                if nextIdx == state.expectedSize then
+                                              decoded.batch match
+                                                case Maybe.Absent =>
                                                   loop(
                                                     nextPos,
                                                     nextLine,
-                                                    curCommitted ++ nextRecs,
+                                                    curCommitted :+ rec,
                                                     lineEndAbs,
                                                     Maybe.empty
                                                   )
-                                                else
-                                                  loop(
-                                                    nextPos,
-                                                    nextLine,
-                                                    curCommitted,
-                                                    curLastCommittedOffset,
-                                                    Maybe.Present(
-                                                      state.copy(
-                                                        nextIndex = nextIdx,
-                                                        records = nextRecs
+                                                case Maybe.Present(bp) =>
+                                                  if bp.index != 0 then
+                                                    Result.fail(
+                                                      LogScanOutcome.MidFileCorruption(
+                                                        lineNumber = nextLine,
+                                                        byteOffset = lineStartAbs,
+                                                        reason =
+                                                          s"unexpected batch index ${bp.index} without starting index 0"
                                                       )
                                                     )
+                                                  else
+                                                    val nextPending = PendingBatch(
+                                                      streamId = rec.event.streamId,
+                                                      expectedSize = bp.size,
+                                                      nextIndex = 1,
+                                                      records = Vector(rec)
+                                                    )
+                                                    loop(
+                                                      nextPos,
+                                                      nextLine,
+                                                      curCommitted,
+                                                      curLastCommittedOffset,
+                                                      Maybe.Present(nextPending)
+                                                    )
+                                            case Maybe.Present(state) =>
+                                              decoded.batch match
+                                                case Maybe.Absent =>
+                                                  Result.fail(
+                                                    LogScanOutcome.MidFileCorruption(
+                                                      lineNumber = nextLine,
+                                                      byteOffset = lineStartAbs,
+                                                      reason =
+                                                        "incomplete multi-event batch followed by another event record"
+                                                    )
                                                   )
+                                                case Maybe.Present(bp) =>
+                                                  if bp.size != state.expectedSize ||
+                                                    bp.index != state.nextIndex ||
+                                                    rec.event.streamId != state.streamId
+                                                  then
+                                                    Result.fail(
+                                                      LogScanOutcome.MidFileCorruption(
+                                                        lineNumber = nextLine,
+                                                        byteOffset = lineStartAbs,
+                                                        reason =
+                                                          s"broken multi-event batch progression (expected index ${state.nextIndex} of ${state.expectedSize})"
+                                                      )
+                                                    )
+                                                  else
+                                                    val nextRecs = state.records :+ rec
+                                                    val nextIdx = state.nextIndex + 1
+                                                    if nextIdx == state.expectedSize then
+                                                      loop(
+                                                        nextPos,
+                                                        nextLine,
+                                                        curCommitted ++ nextRecs,
+                                                        lineEndAbs,
+                                                        Maybe.empty
+                                                      )
+                                                    else
+                                                      loop(
+                                                        nextPos,
+                                                        nextLine,
+                                                        curCommitted,
+                                                        curLastCommittedOffset,
+                                                        Maybe.Present(
+                                                          state.copy(
+                                                            nextIndex = nextIdx,
+                                                            records = nextRecs
+                                                          )
+                                                        )
+                                                      )
 
               loop(0, lineNumber, committed, lastCommittedOffset, pending)
 
@@ -345,18 +371,17 @@ object LogScanner:
           )
         case Maybe.Absent =>
           if carry.nonEmpty then
-            lineStartOffset.advanceLong(carry.size.toLong) match
-              case Left(_) =>
-                LogScanOutcome.OffsetOverflow(
-                  lineNumber + 1,
-                  s"byte offset overflow at unterminated line ${lineNumber + 1}"
-                )
-              case Right(_) =>
-                LogScanOutcome.TornTail(
-                  records = Chunk.from(committed),
-                  validPrefixBytes = lastCommittedOffset,
-                  reason = "unterminated trailing line at EOF"
-                )
+            if carry.size.toLong > Long.MaxValue - lineStartOffset.value then
+              LogScanOutcome.OffsetOverflow(
+                lineNumber + 1,
+                s"byte offset overflow at unterminated line ${lineNumber + 1}"
+              )
+            else
+              LogScanOutcome.TornTail(
+                records = Chunk.from(committed),
+                validPrefixBytes = lastCommittedOffset,
+                reason = "unterminated trailing line at EOF"
+              )
           else
             pending match
               case Maybe.Present(state) =>
@@ -418,6 +443,13 @@ object LogScanner:
     if bytes.isEmpty then LogScanOutcome.Complete(Chunk.empty, baseOffset)
     else
       Incremental.init(baseOffset).feed(bytes) match
-        case Left(outcome)   => outcome
-        case Right(finished) => finished.finish()
+        case Result.Failure(outcome)  => outcome
+        case Result.Success(finished) => finished.finish()
+        case Result.Panic(cause)      =>
+          LogScanOutcome.MidFileCorruption(
+            lineNumber = 1,
+            byteOffset = baseOffset,
+            reason =
+              s"unexpected scanner failure: ${Option(cause.getMessage).getOrElse(cause.toString)}"
+          )
 end LogScanner

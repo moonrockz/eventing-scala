@@ -37,12 +37,14 @@ For a Kyo API that this guide does not show, read the module README at the pinne
 ## Domain types
 
 ```scala
+import kyo.Result
+
 opaque type StreamId = String
 
 object StreamId:
-  def parse(text: String): Either[StreamIdError, StreamId] =
-    if text.isEmpty then Left(StreamIdError.Empty)
-    else Right(text)
+  def parse(text: String): Result[StreamIdError, StreamId] =
+    if text.isEmpty then Result.fail(StreamIdError.Empty)
+    else Result.succeed(text)
 
   extension (id: StreamId) def value: String = id
 
@@ -154,7 +156,7 @@ end EventingTest
 
 | MoonBit | Scala |
 | --- | --- |
-| `fn Foo::Foo(...) -> Foo raise FooError` (smart constructor) | `object Foo: def parse(...): Either[FooError, Foo]` (core) |
+| `fn Foo::Foo(...) -> Foo raise FooError` (smart constructor) | `object Foo: def parse(...): Result[FooError, Foo]` (core) |
 | Private struct fields | `opaque type` or `final case class Foo private (...)` |
 | `enum` with payloads | `enum` with parameters (a sum type) |
 | `struct` | `final case class` (a product type) |
@@ -163,7 +165,7 @@ end EventingTest
 | `pub(open) trait` | `trait` |
 | `ReadOnlyArray[T]` | `Vector[T]`, `List[T]` or `Chunk[T]` |
 | `snake_case` names | `camelCase` names (see [CONTEXT.md](../../../CONTEXT.md)) |
-| `raise` in a pure function | Return `Either[E, A]` or `Result[E, A]`; no `throw` |
+| `raise` in a pure function | Return `Result[E, A]`; no `throw` |
 | `let mut`, `for` and `while` loops that change state | `foldLeft`, `map`, `collect` or `@tailrec` recursion |
 | `mut` struct fields, `Array[T]` that changes | A new immutable value from a transition function; `Chunk[T]` |
 | `abort` or `panic` on a programming error | `assert` or `require` only for a programming error; a typed error for an input |

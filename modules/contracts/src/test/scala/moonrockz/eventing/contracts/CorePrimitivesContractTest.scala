@@ -1,6 +1,7 @@
 package moonrockz.eventing.contracts
 
 import kyo.Chunk
+import kyo.Result
 import kyo.Structure
 import kyo.test.*
 import moonrockz.eventing.*
@@ -14,7 +15,7 @@ class CorePrimitivesContractTest extends Test:
   private lazy val rootObj: Map[String, Structure.Value] =
     asObj(parseJson(ContractFixtures.corePrimitivesJson, "core/v1/primitives.json"), "root")
 
-  private def parseIdentifierByKind(kind: String, input: String): Either[IdentifierError, String] =
+  private def parseIdentifierByKind(kind: String, input: String): Result[IdentifierError, String] =
     kind match
       case "streamId"       => StreamId.parse(input).map(_.value)
       case "streamType"     => StreamType.parse(input).map(_.value)
@@ -39,11 +40,11 @@ class CorePrimitivesContractTest extends Test:
   private def encodeIdentifierOutcome(
       expectedKind: IdentifierKind,
       rawInput: String,
-      res: Either[IdentifierError, String]
+      res: Result[IdentifierError, String]
   ): Structure.Value =
     res match
-      case Right(value)                             => obj("ok" -> str(value))
-      case Left(IdentifierError(kind, input, rule)) =>
+      case Result.Success(value)                              => obj("ok" -> str(value))
+      case Result.Failure(IdentifierError(kind, input, rule)) =>
         if kind != expectedKind || input != rawInput then
           throw new AssertionError(
             s"IdentifierError metadata mismatch: expected ($expectedKind, '$rawInput'), got ($kind, '$input')"
@@ -56,6 +57,7 @@ class CorePrimitivesContractTest extends Test:
           case IdentifierRule.TooLong(max, actual)     =>
             wireTag("tooLong", obj("maxLength" -> intVal(max), "actualLength" -> intVal(actual)))
         obj("err" -> ruleJson)
+      case Result.Panic(cause) => throw cause
 
   "contracts/core/v1/primitives.json" - {
     "verifies contract metadata and all 7 identifier kinds x 37 boundary samples (259 vectors)" in {
@@ -132,13 +134,14 @@ class CorePrimitivesContractTest extends Test:
             (NumericKind.SnapshotVersion, SnapshotVersion.parse(raw).map(_.toLong))
           case other => throw new AssertionError(s"Unknown positiveInt64Kind: $other")
         actual = parsed match
-          case Right(v)                                => obj("ok" -> longStr(v))
-          case Left(NonPositiveError(errKind, errVal)) =>
+          case Result.Success(v)                                 => obj("ok" -> longStr(v))
+          case Result.Failure(NonPositiveError(errKind, errVal)) =>
             if errKind != expectedKind || errVal != raw then
               throw new AssertionError(
                 s"NonPositiveError mismatch for $kind/$name: ($errKind, $errVal)"
               )
             obj("err" -> unitVariant("nonPositive"))
+          case Result.Panic(cause) => throw cause
         if !jsonEquals(actual, expected)
       yield s"$kind/$name: expected=$expected actual=$actual"
 
@@ -151,15 +154,16 @@ class CorePrimitivesContractTest extends Test:
         val raw = asDecimalLong(field(sObj, "input", name), s"$name.input")
         val expected = field(sObj, "expected", name)
         val actual = Timestamp.parse(raw) match
-          case Right(ts)                         => obj("ok" -> longStr(ts.epochMillis))
-          case Left(TimestampError.Negative(ms)) =>
+          case Result.Success(ts)                          => obj("ok" -> longStr(ts.epochMillis))
+          case Result.Failure(TimestampError.Negative(ms)) =>
             if ms != raw then
               throw new AssertionError(s"TimestampError.Negative mismatch for $name: $ms != $raw")
             obj("err" -> unitVariant("negative"))
-          case Left(TimestampError.Overflow(base, delta)) =>
+          case Result.Failure(TimestampError.Overflow(base, delta)) =>
             obj(
               "err" -> wireTag("overflow", obj("base" -> longStr(base), "delta" -> longStr(delta)))
             )
+          case Result.Panic(cause) => throw cause
         if jsonEquals(actual, expected) then None
         else Some(s"timestamp/$name: expected=$expected actual=$actual")
       }
@@ -189,13 +193,14 @@ class CorePrimitivesContractTest extends Test:
           case "batchSize"     => (NumericKind.BatchSize, BatchSize.parse(raw).map(_.toInt))
           case other           => throw new AssertionError(s"Unknown positiveInt32Kind: $other")
         actual = parsed match
-          case Right(v)                                => obj("ok" -> intVal(v))
-          case Left(NonPositiveError(errKind, errVal)) =>
+          case Result.Success(v)                                 => obj("ok" -> intVal(v))
+          case Result.Failure(NonPositiveError(errKind, errVal)) =>
             if errKind != expectedKind || errVal != raw.toLong then
               throw new AssertionError(
                 s"NonPositiveError mismatch for $kind/$name: ($errKind, $errVal)"
               )
             obj("err" -> unitVariant("nonPositive"))
+          case Result.Panic(cause) => throw cause
         if !jsonEquals(actual, expected)
       yield s"$kind/$name: expected=$expected actual=$actual"
 
@@ -208,13 +213,14 @@ class CorePrimitivesContractTest extends Test:
         val raw = asInt(field(sObj, "input", name), s"$name.input")
         val expected = field(sObj, "expected", name)
         val actual = RetryPolicy.parse(raw) match
-          case Right(rp) => obj("ok" -> intVal(rp.maxAttempts))
-          case Left(RetryPolicyError.NonPositiveMaxAttempts(actualAttempts)) =>
+          case Result.Success(rp) => obj("ok" -> intVal(rp.maxAttempts))
+          case Result.Failure(RetryPolicyError.NonPositiveMaxAttempts(actualAttempts)) =>
             if actualAttempts != raw then
               throw new AssertionError(
                 s"RetryPolicyError mismatch for $name: $actualAttempts != $raw"
               )
             obj("err" -> unitVariant("nonPositiveMaxAttempts"))
+          case Result.Panic(cause) => throw cause
         if jsonEquals(actual, expected) then None
         else Some(s"retryPolicy/$name: expected=$expected actual=$actual")
       }

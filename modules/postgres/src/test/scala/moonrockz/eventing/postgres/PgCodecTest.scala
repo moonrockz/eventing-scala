@@ -2,6 +2,7 @@ package moonrockz.eventing.postgres
 
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import kyo.Structure
 import kyo.test.*
 import moonrockz.eventing.CausationId
@@ -15,15 +16,18 @@ import moonrockz.eventing.StreamVersion
 import moonrockz.eventing.Timestamp
 
 class PgCodecTest extends Test:
-  private def unwrap[E, A](either: Either[E, A]): A =
-    either.fold(e => throw new AssertionError(e.toString), identity)
+  private def unwrap[E, A](result: Result[E, A]): A =
+    result match
+      case Result.Success(v)   => v
+      case Result.Failure(err) => throw new AssertionError(err.toString)
+      case Result.Panic(cause) => throw cause
 
   "PgPayloadKind and PgEncodedPayload" - {
     "round-trips Jsonb, JsonRaw (with NUL), and Binary payloads losslessly" in {
-      assert(PgPayloadKind.parse("jsonb") == Right(PgPayloadKind.Jsonb))
-      assert(PgPayloadKind.parse("json_raw") == Right(PgPayloadKind.JsonRaw))
-      assert(PgPayloadKind.parse("binary") == Right(PgPayloadKind.Binary))
-      assert(PgPayloadKind.parse("xml").isLeft)
+      assert(PgPayloadKind.parse("jsonb") == Result.Success(PgPayloadKind.Jsonb))
+      assert(PgPayloadKind.parse("json_raw") == Result.Success(PgPayloadKind.JsonRaw))
+      assert(PgPayloadKind.parse("binary") == Result.Success(PgPayloadKind.Binary))
+      assert(PgPayloadKind.parse("xml").isFailure)
 
       val normalJson = Payload.Json(
         Structure.Value.Record(
@@ -118,27 +122,27 @@ class PgCodecTest extends Test:
       assert(
         PgEncodedPayload
           .fromPayload(Payload.Json(Structure.Value.Decimal(Double.NaN)))
-          .isLeft
+          .isFailure
       )
       assert(
         PgEncodedPayload
           .fromPayload(Payload.Json(Structure.Value.Decimal(Double.PositiveInfinity)))
-          .isLeft
+          .isFailure
       )
       assert(
         PgEncodedPayload
           .fromPayload(Payload.Json(Structure.Value.Decimal(Double.NegativeInfinity)))
-          .isLeft
+          .isFailure
       )
       assert(
         PgEncodedPayload
           .fromPayload(Payload.Json(Structure.Value.BigNum(BigDecimal("1e400"))))
-          .isLeft
+          .isFailure
       )
       assert(
         PgEncodedPayload
           .fromPayload(Payload.Json(Structure.Value.Str("bad\uD800surrogate")))
-          .isLeft
+          .isFailure
       )
       assert(
         PgEncodedPayload
@@ -149,35 +153,35 @@ class PgCodecTest extends Test:
               )
             )
           )
-          .isLeft
+          .isFailure
       )
-      assert(PgCodec.validateStrictJsonText("01").isLeft)
-      assert(PgCodec.validateStrictJsonText("{\"a\":1,\"a\":2}").isLeft)
-      assert(PgCodec.validateStrictJsonText("{\"a\":1} trailing").isLeft)
+      assert(PgCodec.validateStrictJsonText("01").isFailure)
+      assert(PgCodec.validateStrictJsonText("{\"a\":1,\"a\":2}").isFailure)
+      assert(PgCodec.validateStrictJsonText("{\"a\":1} trailing").isFailure)
 
       // Corrupt stored row shapes fail with StorageError.
       assert(
         PgCodec
           .decodePgPayload("jsonb", Maybe.empty, Maybe.empty, Maybe.empty)
-          .left
+          .failure
           .exists(_.isInstanceOf[EventStoreError.StorageError])
       )
       assert(
         PgCodec
           .decodePgPayload("json_raw", Maybe.empty, Maybe.Present(Chunk[Byte](-1, -2)), Maybe.empty)
-          .left
+          .failure
           .exists(_.isInstanceOf[EventStoreError.StorageError])
       )
       assert(
         PgCodec
           .decodePgPayload("binary", Maybe.empty, Maybe.Present(Chunk[Byte](1)), Maybe.empty)
-          .left
+          .failure
           .exists(_.isInstanceOf[EventStoreError.StorageError])
       )
       assert(
         PgCodec
           .decodePgPayload("bogus", Maybe.empty, Maybe.empty, Maybe.empty)
-          .left
+          .failure
           .exists(_.isInstanceOf[EventStoreError.StorageError])
       )
     }
@@ -218,29 +222,29 @@ class PgCodecTest extends Test:
       )
       assert(decNul == nulMeta)
 
-      assert(CorrelationId.parse("bad\u0000corr").isLeft)
-      assert(PgCodec.validatePgText("correlation_id", "bad\u0000corr").isLeft)
+      assert(CorrelationId.parse("bad\u0000corr").isFailure)
+      assert(PgCodec.validatePgText("correlation_id", "bad\u0000corr").isFailure)
       // Corrupt metadata shapes (non-object JSON or non-string custom value) fail with StorageError.
       assert(
         PgCodec
           .decodePgMetadata(Maybe.empty, Maybe.empty, "[1,2]", Maybe.empty)
-          .left
+          .failure
           .exists(_.isInstanceOf[EventStoreError.StorageError])
       )
       assert(
         PgCodec
           .decodePgMetadata(Maybe.empty, Maybe.empty, "{\"count\":42}", Maybe.empty)
-          .left
+          .failure
           .exists(_.isInstanceOf[EventStoreError.StorageError])
       )
     }
 
     "enforces finite PostgreSQL TIMESTAMPTZ bounds and encodes all ExpectedVersion variants" in {
-      assert(PgCodec.validatePgTimestamp(Timestamp.zero) == Right(0L))
+      assert(PgCodec.validatePgTimestamp(Timestamp.zero) == Result.Success(0L))
       val maxTs = unwrap(Timestamp.parse(PgCodec.maxPgTimestampMillis))
-      assert(PgCodec.validatePgTimestamp(maxTs) == Right(PgCodec.maxPgTimestampMillis))
+      assert(PgCodec.validatePgTimestamp(maxTs) == Result.Success(PgCodec.maxPgTimestampMillis))
       val overTs = unwrap(Timestamp.parse(PgCodec.maxPgTimestampMillis + 1L))
-      assert(PgCodec.validatePgTimestamp(overTs).isLeft)
+      assert(PgCodec.validatePgTimestamp(overTs).isFailure)
       assert(PgCodec.finiteEpochMillisSql("e.timestamp").contains("isfinite(e.timestamp)"))
 
       assert(PgCodec.encodeExpectedVersion(ExpectedVersion.Any) == ("any", Maybe.empty))

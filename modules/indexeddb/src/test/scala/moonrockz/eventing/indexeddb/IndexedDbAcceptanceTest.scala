@@ -20,49 +20,37 @@ import scala.scalajs.js as sjs
   */
 class IndexedDbAcceptanceTest extends Test:
 
-  private def mustDbName(s: String): IndexedDbName =
-    IndexedDbName.parse(s) match
-      case Right(v) => v
-      case Left(e)  => throw new AssertionError(e.toString)
+  private def mustOk[E, A](res: Result[E, A]): A =
+    res match
+      case Result.Success(v) => v
+      case Result.Failure(e) => throw new AssertionError(e.toString)
+      case Result.Panic(ex)  => throw new AssertionError(ex.toString, ex)
 
-  private def mustStoreName(s: String): ObjectStoreName =
-    ObjectStoreName.parse(s) match
-      case Right(v) => v
-      case Left(e)  => throw new AssertionError(e.toString)
+  private def mustDbName(s: String): IndexedDbName = mustOk(IndexedDbName.parse(s))
 
-  private def mustChannel(s: String): BroadcastChannelName =
-    BroadcastChannelName.parse(s) match
-      case Right(v) => v
-      case Left(e)  => throw new AssertionError(e.toString)
+  private def mustStoreName(s: String): ObjectStoreName = mustOk(ObjectStoreName.parse(s))
 
-  private def mustSchemaVer(v: Long): IndexedDbSchemaVersion =
-    IndexedDbSchemaVersion.parse(v) match
-      case Right(ok) => ok
-      case Left(e)   => throw new AssertionError(e.toString)
+  private def mustChannel(s: String): BroadcastChannelName = mustOk(BroadcastChannelName.parse(s))
 
-  private def mustStreamId(s: String): StreamId =
-    StreamId.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustSchemaVer(v: Long): IndexedDbSchemaVersion = mustOk(
+    IndexedDbSchemaVersion.parse(v)
+  )
 
-  private def mustStreamType(s: String): StreamType =
-    StreamType.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustStreamId(s: String): StreamId = mustOk(StreamId.parse(s))
 
-  private def mustEventId(s: String): EventId =
-    EventId.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustStreamType(s: String): StreamType = mustOk(StreamType.parse(s))
 
-  private def mustEventType(s: String): EventType =
-    EventType.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustEventId(s: String): EventId = mustOk(EventId.parse(s))
 
-  private def mustContentType(s: String): ContentType =
-    ContentType.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustEventType(s: String): EventType = mustOk(EventType.parse(s))
 
-  private def mustGlobalPos(v: Long): GlobalPosition =
-    GlobalPosition.parse(v).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustContentType(s: String): ContentType = mustOk(ContentType.parse(s))
 
-  private def mustStreamVer(v: Long): StreamVersion =
-    StreamVersion.parse(v).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustGlobalPos(v: Long): GlobalPosition = mustOk(GlobalPosition.parse(v))
 
-  private def mustProjName(s: String): ProjectionName =
-    ProjectionName.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustStreamVer(v: Long): StreamVersion = mustOk(StreamVersion.parse(v))
+
+  private def mustProjName(s: String): ProjectionName = mustOk(ProjectionName.parse(s))
 
   private def ev(id: String, amount: Long): ProposedEvent =
     ProposedEvent(
@@ -83,21 +71,17 @@ class IndexedDbAcceptanceTest extends Test:
       val balStore = mustStoreName("account_balances")
       for
         env <- FakeIdbTestSupport.freshEnv
-        clock <- FakeClock.init(
-          Timestamp
-            .parse(1_700_000_000_000L)
-            .fold(e => throw new AssertionError(e.toString), identity)
-        )
-        cfg = IndexedDbConfig
-          .parse(
+        clock <- FakeClock.init(mustOk(Timestamp.parse(1_700_000_000_000L)))
+        cfg = mustOk(
+          IndexedDbConfig.parse(
             database = mustDbName("acc-reopen"),
             clock = clock.clock,
             projectionStores = Chunk(ProjectionStoreSpec(balStore))
           )
-          .fold(e => throw new AssertionError(e.toString), identity)
+        )
         proj = IndexedDbInlineProjection(
           project = (_, _) =>
-            Right(
+            Result.succeed(
               Chunk(
                 IdbProjectionOp.Put(
                   balStore,
@@ -113,12 +97,8 @@ class IndexedDbAcceptanceTest extends Test:
             )
         )
         meta = EventMetadata(
-          correlationId = Maybe.Present(
-            CorrelationId.parse("c-1").fold(e => throw new AssertionError(e.toString), identity)
-          ),
-          causationId = Maybe.Present(
-            CausationId.parse("k-1").fold(e => throw new AssertionError(e.toString), identity)
-          ),
+          correlationId = Maybe.Present(mustOk(CorrelationId.parse("c-1"))),
+          causationId = Maybe.Present(mustOk(CausationId.parse("k-1"))),
           custom = Map("origin" -> "tab-a")
         )
         binBytes = Chunk(0x00.toByte, 0x01.toByte, 0xfe.toByte, 0xff.toByte)
@@ -178,13 +158,13 @@ class IndexedDbAcceptanceTest extends Test:
       for
         env <- FakeIdbTestSupport.freshEnv
         clock <- FakeClock.init(Timestamp.zero)
-        cfg1 = IndexedDbConfig
-          .parse(
+        cfg1 = mustOk(
+          IndexedDbConfig.parse(
             database = mustDbName("acc-guards"),
             clock = clock.clock,
             schemaVersion = mustSchemaVer(1L)
           )
-          .fold(e => throw new AssertionError(e.toString), identity)
+        )
         // 1. Seed valid DB with one sentinel event
         _ <- Scope.run {
           for
@@ -197,14 +177,14 @@ class IndexedDbAcceptanceTest extends Test:
           yield ()
         }
         // 2. MissingProjectionStore on existing v1 DB
-        cfgMissingProj = IndexedDbConfig
-          .parse(
+        cfgMissingProj = mustOk(
+          IndexedDbConfig.parse(
             database = mustDbName("acc-guards"),
             clock = clock.clock,
             schemaVersion = mustSchemaVer(1L),
             projectionStores = Chunk(ProjectionStoreSpec(mustStoreName("absent_proj")))
           )
-          .fold(e => throw new AssertionError(e.toString), identity)
+        )
         missingProjErr <- Abort.run[IndexedDbOpenError](IndexedDbStore.open(cfgMissingProj, env))
         // 3. Future schema_format_version = 2 -> UnsupportedSchemaVersion (no version bump, no store created)
         _ <- Async.fromFuture {
@@ -221,14 +201,14 @@ class IndexedDbAcceptanceTest extends Test:
               val _ = p.trySuccess(())
           p.future
         }
-        cfg2 = IndexedDbConfig
-          .parse(
+        cfg2 = mustOk(
+          IndexedDbConfig.parse(
             database = mustDbName("acc-guards"),
             clock = clock.clock,
             schemaVersion = mustSchemaVer(2L),
             projectionStores = Chunk(ProjectionStoreSpec(mustStoreName("never_created")))
           )
-          .fold(e => throw new AssertionError(e.toString), identity)
+        )
         futureErr <- Abort.run[IndexedDbOpenError](IndexedDbStore.open(cfg2, env))
         // 4. Malformed metadata (non-integer schema_format_version) -> StorageError
         _ <- Async.fromFuture {
@@ -269,13 +249,13 @@ class IndexedDbAcceptanceTest extends Test:
             val _ = p.trySuccess(req.selectDynamic("result"))
           p.future
         }
-        cfgBlocked = IndexedDbConfig
-          .parse(
+        cfgBlocked = mustOk(
+          IndexedDbConfig.parse(
             database = mustDbName("acc-guards"),
             clock = clock.clock,
             schemaVersion = mustSchemaVer(2L)
           )
-          .fold(e => throw new AssertionError(e.toString), identity)
+        )
         blockedErr <- Abort.run[IndexedDbOpenError](IndexedDbStore.open(cfgBlocked, env))
         _ <- Sync.defer(rawBlocker.close())
         // 6. Verify version stayed 1, never_created was not created, and sentinel survived intact
@@ -304,9 +284,9 @@ class IndexedDbAcceptanceTest extends Test:
             val _ = p.trySuccess(())
           p.future
         }
-        foreignCfg = IndexedDbConfig
-          .parse(database = mustDbName("foreign-app-db"), clock = clock.clock)
-          .fold(e => throw new AssertionError(e.toString), identity)
+        foreignCfg = mustOk(
+          IndexedDbConfig.parse(database = mustDbName("foreign-app-db"), clock = clock.clock)
+        )
         missingEventingErr <- Abort.run[IndexedDbOpenError](IndexedDbStore.open(foreignCfg, env))
         // 9. Drifted internal schema (non-unique by_event_id) -> StorageError
         _ <- Async.fromFuture {
@@ -343,9 +323,9 @@ class IndexedDbAcceptanceTest extends Test:
             val _ = p.trySuccess(())
           p.future
         }
-        driftedCfg = IndexedDbConfig
-          .parse(database = mustDbName("drifted-db"), clock = clock.clock)
-          .fold(e => throw new AssertionError(e.toString), identity)
+        driftedCfg = mustOk(
+          IndexedDbConfig.parse(database = mustDbName("drifted-db"), clock = clock.clock)
+        )
         driftedErr <- Abort.run[IndexedDbOpenError](IndexedDbStore.open(driftedCfg, env))
         // 10. UpgradeAborted via synthetic AbortError from IDBFactory.open
         abortEnv = IdbEnvironment.fromDynamic(
@@ -413,14 +393,14 @@ class IndexedDbAcceptanceTest extends Test:
       for
         env <- FakeIdbTestSupport.freshEnv
         clock <- FakeClock.init(Timestamp.zero)
-        cfg = IndexedDbConfig
-          .parse(
+        cfg = mustOk(
+          IndexedDbConfig.parse(
             database = mustDbName("acc-proj"),
             clock = clock.clock,
             projectionStores = Chunk(ProjectionStoreSpec(balStore), ProjectionStoreSpec(sumStore)),
             broadcastChannel = Maybe.Present(mustChannel("acc-proj-ch"))
           )
-          .fold(e => throw new AssertionError(e.toString), identity)
+        )
         projA = IndexedDbInlineProjection(
           keysToRead = _ => Chunk(IdbProjectionKey(balStore, "acct-42")),
           project = (events, snap) =>
@@ -432,7 +412,7 @@ class IndexedDbAcceptanceTest extends Test:
                 case Payload.Json(Structure.Value.Integer(n)) => a + n
                 case _                                        => a
             }
-            Right(
+            Result.succeed(
               Chunk(
                 IdbProjectionOp.Put(
                   balStore,
@@ -452,9 +432,9 @@ class IndexedDbAcceptanceTest extends Test:
               case _                                                                  => -1L
             val deleted = snap.get(IdbProjectionKey(balStore, "temp-flag")).isEmpty
             if bal > 600L then
-              Left(EventStoreError.InvalidStream(mustStreamId("acct-42"), "cap exceeded"))
+              Result.fail(EventStoreError.InvalidStream(mustStreamId("acct-42"), "cap exceeded"))
             else
-              Right(
+              Result.succeed(
                 Chunk(
                   IdbProjectionOp.Put(
                     sumStore,
@@ -482,7 +462,7 @@ class IndexedDbAcceptanceTest extends Test:
               .withInlineProjection(
                 IndexedDbInlineProjection(project =
                   (_, _) =>
-                    Right(
+                    Result.succeed(
                       Chunk(
                         IdbProjectionOp.Put(
                           balStore,
@@ -522,7 +502,7 @@ class IndexedDbAcceptanceTest extends Test:
                 .withInlineProjection(
                   IndexedDbInlineProjection(
                     keysToRead = _ => Chunk(IdbProjectionKey(undeclaredStore, "x")),
-                    project = (_, _) => Right(Chunk.empty)
+                    project = (_, _) => Result.succeed(Chunk.empty)
                   )
                 )
                 .eventStore
@@ -538,7 +518,7 @@ class IndexedDbAcceptanceTest extends Test:
                 .withInlineProjection(
                   IndexedDbInlineProjection(project =
                     (_, _) =>
-                      Right(
+                      Result.succeed(
                         Chunk(
                           IdbProjectionOp.Put(
                             undeclaredStore,
@@ -561,7 +541,7 @@ class IndexedDbAcceptanceTest extends Test:
                 .withInlineProjection(projA)
                 .withInlineProjection(
                   IndexedDbInlineProjection(project =
-                    (_, _) => Right(Chunk(IdbProjectionOp.Delete(undeclaredStore, "x")))
+                    (_, _) => Result.succeed(Chunk(IdbProjectionOp.Delete(undeclaredStore, "x")))
                   )
                 )
                 .eventStore
@@ -620,14 +600,14 @@ class IndexedDbAcceptanceTest extends Test:
       for
         env <- FakeIdbTestSupport.freshEnv
         clock <- FakeClock.init(Timestamp.zero)
-        cfg = IndexedDbConfig
-          .parse(
+        cfg = mustOk(
+          IndexedDbConfig.parse(
             database = mustDbName("acc-once"),
             clock = clock.clock,
             projectionStores = Chunk(ProjectionStoreSpec(balStore)),
             broadcastChannel = Maybe.Present(mustChannel("acc-once-ch"))
           )
-          .fold(e => throw new AssertionError(e.toString), identity)
+        )
         keysCalls = new java.util.concurrent.atomic.AtomicInteger(0)
         projCalls = new java.util.concurrent.atomic.AtomicInteger(0)
         proj = IndexedDbInlineProjection(
@@ -645,7 +625,7 @@ class IndexedDbAcceptanceTest extends Test:
                 case Payload.Json(Structure.Value.Integer(n)) => a + n
                 case _                                        => a
             }
-            Right(
+            Result.succeed(
               Chunk(
                 IdbProjectionOp.Put(
                   balStore,
@@ -696,13 +676,13 @@ class IndexedDbAcceptanceTest extends Test:
         env <- FakeIdbTestSupport.freshEnv
         clock <- FakeClock.init(Timestamp.zero)
         chName = mustChannel("acc-sync-ch")
-        cfg = IndexedDbConfig
-          .parse(
+        cfg = mustOk(
+          IndexedDbConfig.parse(
             database = mustDbName("app-ledger"),
             clock = clock.clock,
             broadcastChannel = Maybe.Present(chName)
           )
-          .fold(e => throw new AssertionError(e.toString), identity)
+        )
         localLog <- AtomicRef.init(Chunk.empty[String])
         remoteLog <- AtomicRef.init(Chunk.empty[String])
         remoteNotifs <- AtomicRef.init(Chunk.empty[CommitNotification])
@@ -796,9 +776,9 @@ class IndexedDbAcceptanceTest extends Test:
         (availA, availB, lLog, rLog, rNotifs) = out
         // Verify graceful degradation when BroadcastChannel is unconfigured (Maybe.Absent)
         // AND when globalThis.BroadcastChannel is unavailable (local subscribe still works)
-        cfgNoCh = IndexedDbConfig
-          .parse(database = mustDbName("app-ledger-noch"), clock = clock.clock)
-          .fold(e => throw new AssertionError(e.toString), identity)
+        cfgNoCh = mustOk(
+          IndexedDbConfig.parse(database = mustDbName("app-ledger-noch"), clock = clock.clock)
+        )
         noChNotifs <- AtomicRef.init(Chunk.empty[CommitNotification])
         noChAvail <- Scope.run {
           for
@@ -854,22 +834,22 @@ class IndexedDbAcceptanceTest extends Test:
       for
         env <- FakeIdbTestSupport.freshEnv
         clock <- FakeClock.init(Timestamp.zero)
-        cfg1 = IndexedDbConfig
-          .parse(
+        cfg1 = mustOk(
+          IndexedDbConfig.parse(
             database = mustDbName("acc-close"),
             clock = clock.clock,
             schemaVersion = mustSchemaVer(1L),
             broadcastChannel = Maybe.Present(mustChannel("acc-close-ch"))
           )
-          .fold(e => throw new AssertionError(e.toString), identity)
-        cfg2 = IndexedDbConfig
-          .parse(
+        )
+        cfg2 = mustOk(
+          IndexedDbConfig.parse(
             database = mustDbName("acc-close"),
             clock = clock.clock,
             schemaVersion = mustSchemaVer(2L),
             broadcastChannel = Maybe.Present(mustChannel("acc-close-ch"))
           )
-          .fold(e => throw new AssertionError(e.toString), identity)
+        )
         s1 <- IndexedDbStore.open(cfg1, env)
         availBefore <- s1.isBroadcastAvailable
         // Opening v2 triggers versionchange -> closes s1 and shuts down s1's BroadcastChannel
@@ -896,13 +876,13 @@ class IndexedDbAcceptanceTest extends Test:
           ),
           env.idbKeyRange
         )
-        cfg3 = IndexedDbConfig
-          .parse(
+        cfg3 = mustOk(
+          IndexedDbConfig.parse(
             database = mustDbName("acc-close-abn"),
             clock = clock.clock,
             broadcastChannel = Maybe.Present(mustChannel("acc-close-abn-ch"))
           )
-          .fold(e => throw new AssertionError(e.toString), identity)
+        )
         s3 <- IndexedDbStore.open(cfg3, captureEnv)
         s3AvailBefore <- s3.isBroadcastAvailable
         _ <- Sync.defer {

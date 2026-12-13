@@ -1,5 +1,6 @@
 package moonrockz.eventing.sqlite
 
+import kyo.Result
 import moonrockz.eventing.EventClock
 import scala.annotation.tailrec
 
@@ -51,13 +52,13 @@ object SqliteFilePath:
   private val reservedMemoryPath: String = ":memory:"
 
   /** Parses raw path text into a validated `SqliteFilePath`. */
-  def parse(raw: String): Either[SqliteConfigError, SqliteFilePath] =
-    if raw.isEmpty then Left(SqliteConfigError.EmptyPath)
-    else if hasAsciiControl(raw) then Left(SqliteConfigError.InvalidPathControlChar(raw))
-    else if hasLoneSurrogate(raw) then Left(SqliteConfigError.InvalidPathSurrogate(raw))
-    else if hasEdgeWhitespace(raw) then Left(SqliteConfigError.InvalidPathWhitespace(raw))
-    else if raw == reservedMemoryPath then Left(SqliteConfigError.ReservedMemoryPath)
-    else Right(raw)
+  def parse(raw: String): Result[SqliteConfigError, SqliteFilePath] =
+    if raw.isEmpty then Result.fail(SqliteConfigError.EmptyPath)
+    else if hasAsciiControl(raw) then Result.fail(SqliteConfigError.InvalidPathControlChar(raw))
+    else if hasLoneSurrogate(raw) then Result.fail(SqliteConfigError.InvalidPathSurrogate(raw))
+    else if hasEdgeWhitespace(raw) then Result.fail(SqliteConfigError.InvalidPathWhitespace(raw))
+    else if raw == reservedMemoryPath then Result.fail(SqliteConfigError.ReservedMemoryPath)
+    else Result.succeed(raw)
 
   extension (path: SqliteFilePath)
     /** Returns the validated file path string. */
@@ -150,10 +151,11 @@ object BusyTimeout:
   val default: BusyTimeout = defaultMillis
 
   /** Parses a raw millisecond count into a bounded `BusyTimeout`. */
-  def parse(millis: Int): Either[SqliteConfigError, BusyTimeout] =
-    if millis < 0 then Left(SqliteConfigError.NegativeBusyTimeout(millis))
-    else if millis > maxMillis then Left(SqliteConfigError.BusyTimeoutTooLarge(millis, maxMillis))
-    else Right(millis)
+  def parse(millis: Int): Result[SqliteConfigError, BusyTimeout] =
+    if millis < 0 then Result.fail(SqliteConfigError.NegativeBusyTimeout(millis))
+    else if millis > maxMillis then
+      Result.fail(SqliteConfigError.BusyTimeoutTooLarge(millis, maxMillis))
+    else Result.succeed(millis)
 
   extension (timeout: BusyTimeout)
     /** Returns the busy timeout duration in milliseconds. */

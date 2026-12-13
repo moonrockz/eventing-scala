@@ -6,7 +6,7 @@ title: Decider, View & Reactor
 
 `eventing-core` separates pure business logic into three composable algebraic values:
 
-- [[moonrockz.eventing.Decider]] — `(C, S) => Either[R, Chunk[E]]` + `(S, E) => S` for command handling.
+- [[moonrockz.eventing.Decider]] — `(C, S) => kyo.Result[R, Chunk[E]]` + `(S, E) => S` for command handling.
 - [[moonrockz.eventing.View]] — `(S, E) => S` for read-side projections.
 - [[moonrockz.eventing.Reactor]] — `E => Chunk[C]` for pure event-driven policies that derive follow-up commands.
 
@@ -53,7 +53,7 @@ val auditReactor: Reactor[AccountEvent, String] =
 [[moonrockz.eventing.DeciderRunner]] connects a pure `Decider` to any [[moonrockz.eventing.EventStore]], handling stream folding, optional snapshotting ([[moonrockz.eventing.SnapshotPolicy]]), bounded optimistic-concurrency retries ([[moonrockz.eventing.RetryPolicy]]), and explicit [[moonrockz.eventing.CommandOutcome]] results (`Accepted`, `NoOp`, `Rejected`):
 
 - `CommandOutcome.Accepted(state, events)` — Non-empty batch committed to the `EventStore`.
-- `CommandOutcome.NoOp(state)` — `decide` returned `Right(Chunk.empty)`; `EventStore.append` is skipped.
+- `CommandOutcome.NoOp(state)` — `decide` returned `Result.Success(Chunk.empty)`; `EventStore.append` is skipped.
 - `CommandOutcome.Rejected(rejection)` — Domain rule rejected the command without touching the store.
 
 ## Read Models and Catch-Up Subscriptions

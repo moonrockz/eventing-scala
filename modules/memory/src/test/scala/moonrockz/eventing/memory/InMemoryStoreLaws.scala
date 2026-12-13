@@ -23,22 +23,32 @@ class InMemoryStoreLaws extends PropertyTest[Any]:
     }
 
   private def mustStreamId(raw: String): StreamId =
-    StreamId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    StreamId
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustEventId(raw: String): EventId =
-    EventId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    EventId.parse(raw).fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustEventType(raw: String): EventType =
-    EventType.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    EventType
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustBatchSize(raw: Int): BatchSize =
-    BatchSize.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    BatchSize
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustStreamVersion(raw: Long): StreamVersion =
-    StreamVersion.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    StreamVersion
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustTimestamp(raw: Long): Timestamp =
-    Timestamp.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    Timestamp
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mkEvent(id: String, value: Int): ProposedEvent =
     ProposedEvent(
@@ -53,16 +63,18 @@ class InMemoryStoreLaws extends PropertyTest[Any]:
         val sid = mustStreamId("law-det")
         def applyAll(initial: InMemoryEventStoreState) =
           nums.zipWithIndex.foldLeft(
-            (initial, Chunk.empty[Either[EventStoreError, AppendResult]])
+            (initial, Chunk.empty[Result[EventStoreError, AppendResult]])
           ) { case ((state, acc), (n, idx)) =>
             val ev = Chunk(mkEvent(s"det-$idx", n))
             state.validateAndPrepareAppend(sid, ExpectedVersion.Any, ev, Maybe.empty) match
-              case Left(err)                          => (state, acc.append(Left(err)))
-              case Right(AppendPlan.AlreadyDone(res)) => (state, acc.append(Right(res)))
-              case Right(commit: AppendPlan.Commit)   =>
+              case Result.Failure(err) => (state, acc.append(Result.fail(err)))
+              case panic: Result.Panic => (state, acc.append(panic))
+              case Result.Success(AppendPlan.AlreadyDone(res)) =>
+                (state, acc.append(Result.succeed(res)))
+              case Result.Success(commit: AppendPlan.Commit) =>
                 val (nextState, res) =
                   state.commitAppend(sid, commit, ev, mustTimestamp(idx.toLong))
-                (nextState, acc.append(Right(res)))
+                (nextState, acc.append(Result.succeed(res)))
           }
 
         val (s1, r1) = applyAll(InMemoryEventStoreState.empty)
@@ -162,8 +174,8 @@ class InMemoryStoreLaws extends PropertyTest[Any]:
                         if page.size < rawBatchSize then nextAcc
                         else
                           page.lastOption.map(_.streamVersion.next) match
-                            case Some(Right(nv)) => loop(Maybe.Present(nv), nextAcc)
-                            case _               => nextAcc
+                            case Some(Result.Success(nv)) => loop(Maybe.Present(nv), nextAcc)
+                            case _                        => nextAcc
                     }
                 loop(Maybe.empty, Chunk.empty)
 

@@ -27,8 +27,12 @@ private object IndexedDbBrowserExampleSupport:
 class IndexedDbBrowserExampleTest extends Test:
   import IndexedDbBrowserExampleSupport.FakeIdbModule
 
-  private def must[E, A](res: Either[E, A]): A =
-    res.fold(e => throw new AssertionError(s"Unexpected Left($e)"), identity)
+  private def must[E, A](res: Result[E, A]): A =
+    res.fold(
+      identity,
+      e => throw new AssertionError(s"Unexpected Failure($e)"),
+      cause => throw cause
+    )
 
   "Scala.js IndexedDbStore documentation example" - {
     "appends events, updates an inline projection, and notifies local subscribers" in {
@@ -58,7 +62,7 @@ class IndexedDbBrowserExampleTest extends Test:
             store = baseStore.withInlineProjection(
               IndexedDbInlineProjection(project =
                 (events, _) =>
-                  Right(
+                  Result.succeed(
                     Chunk(
                       IdbProjectionOp.Put(
                         projStore,

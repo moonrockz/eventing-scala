@@ -1,6 +1,7 @@
 package moonrockz.eventing.memory
 
 import kyo.Chunk
+import kyo.Result
 import kyo.Structure
 import kyo.test.*
 import moonrockz.eventing.*
@@ -15,22 +16,27 @@ class EventCodecUpcastingStoreAcceptance extends Test[Any]:
     case Deposited(amount: Int, currency: String)
 
   private def mustStreamId(raw: String): StreamId =
-    StreamId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    StreamId
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustEventId(raw: String): EventId =
-    EventId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    EventId.parse(raw).fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustEventType(raw: String): EventType =
-    EventType.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    EventType
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private val depositedV1Type = mustEventType("account.deposited.v1")
   private val depositedV2Type = mustEventType("account.deposited.v2")
   private val schemaV2 =
-    SchemaVersion.first.next.fold(e => throw new AssertionError(e.toString), identity)
+    SchemaVersion.first.next
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private val bankCodec: EventCodec[BankEvent] = EventCodec.instance(
     encode = { case BankEvent.Deposited(amount, currency) =>
-      Right(
+      Result.succeed(
         EncodedEvent(
           eventType = depositedV2Type,
           schemaVersion = schemaV2,
@@ -51,9 +57,9 @@ class EventCodecUpcastingStoreAcceptance extends Test[Any]:
           val amt = fields.collectFirst { case ("amount", Structure.Value.Integer(v)) => v.toInt }
           val cur = fields.collectFirst { case ("currency", Structure.Value.Str(c)) => c }
           (amt, cur) match
-            case (Some(a), Some(c)) => Right(BankEvent.Deposited(a, c))
-            case _ => Left(CodecError.MalformedPayload(t, "missing deposit fields"))
-        case (t, _) => Left(CodecError.UnknownEventType(t))
+            case (Some(a), Some(c)) => Result.succeed(BankEvent.Deposited(a, c))
+            case _ => Result.fail(CodecError.MalformedPayload(t, "missing deposit fields"))
+        case (t, _) => Result.fail(CodecError.UnknownEventType(t))
   )
 
   private val depositV1ToV2Upcaster: Upcaster =
@@ -74,9 +80,10 @@ class EventCodecUpcastingStoreAcceptance extends Test[Any]:
                   )
                 )
               )
-            }
-            .toRight(CodecError.UpcastFailed(depositedV1Type, "missing amount"))
-        case _ => Left(CodecError.UpcastFailed(depositedV1Type, "expected JSON record"))
+            } match
+            case Some(upcasted) => Result.succeed(upcasted)
+            case None => Result.fail(CodecError.UpcastFailed(depositedV1Type, "missing amount"))
+        case _ => Result.fail(CodecError.UpcastFailed(depositedV1Type, "expected JSON record"))
       }
     )
 
@@ -103,7 +110,9 @@ class EventCodecUpcastingStoreAcceptance extends Test[Any]:
       yield
         assert(decoded.size == 1)
         assert(
-          decoded.headOption.map(_.map(_.data)) == Some(Right(BankEvent.Deposited(500, "USD")))
+          decoded.headOption.map(_.map(_.data)) == Some(
+            Result.Success(BankEvent.Deposited(500, "USD"))
+          )
         )
         assert(rawAfter.size == 1)
         assert(rawAfter.headOption.map(_.eventType) == Some(depositedV1Type))

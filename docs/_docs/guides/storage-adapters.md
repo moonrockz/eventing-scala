@@ -34,7 +34,7 @@ import moonrockz.eventing.jsonl.*
 
 def openInMemoryJsonl: JsonlStore[InMemoryFileSystem] < (Async & Abort[JsonlOpenError]) =
   for
-    root <- Abort.get(JsonlRootDir.parse("/events").left.map(e => JsonlOpenError.IoError(e.toString)))
+    root <- Abort.get(JsonlRootDir.parse("/events").mapFailure(e => JsonlOpenError.IoError(e.toString)))
     fs <- InMemoryFileSystem.init
     config = JsonlConfig.directory(root, EventClock.fixed(Timestamp.zero), JsonlLayout.SingleLog)
     store <- JsonlStore.open(fs, config)

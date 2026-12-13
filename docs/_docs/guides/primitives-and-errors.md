@@ -8,7 +8,7 @@ title: Primitives & Errors
 
 ## Validated Identifiers and Coordinates
 
-All identifier and coordinate types expose a smart constructor (`parse`) returning `Either[E, T]` and total accessors:
+All identifier and coordinate types expose a smart constructor (`parse`) returning `kyo.Result[E, T]` and total accessors:
 
 | Type | Rule | Error Type |
 | --- | --- | --- |
@@ -20,18 +20,19 @@ All identifier and coordinate types expose a smart constructor (`parse`) returni
 | [[moonrockz.eventing.RetryPolicy]] | Strictly positive attempt ceiling (`>= 1`) | [[moonrockz.eventing.RetryPolicyError]] |
 
 ```scala
+import kyo.Result
 import moonrockz.eventing.*
 
-val parsed: Either[IdentifierError, (StreamId, EventType)] =
+val parsed: Result[IdentifierError, (StreamId, EventType)] =
   for
     streamId <- StreamId.parse("account-42")
     eventType <- EventType.parse("account.deposited")
   yield (streamId, eventType)
 
-val version: Either[NonPositiveError, StreamVersion] =
+val version: Result[NonPositiveError, StreamVersion] =
   StreamVersion.parse(1L)
 
-val batch: Either[NonPositiveError, BatchSize] =
+val batch: Result[NonPositiveError, BatchSize] =
   BatchSize.parse(100)
 ```
 
@@ -54,6 +55,6 @@ val exactOk: Boolean = ExpectedVersion.Exact(StreamVersion.first).matches(Maybe.
 
 ## Three-Layer Error Discipline
 
-1. **Pure domain errors (`Either[E, A]`):** Smart-constructor failures (`IdentifierError`, `NonPositiveError`, `OverflowError`, `TimestampError`, `RetryPolicyError`, `CodecError`) and `Decider` rejections (`Left(rejection)`). Never throw exceptions.
+1. **Pure domain errors (`kyo.Result[E, A]`):** Smart-constructor failures (`IdentifierError`, `NonPositiveError`, `OverflowError`, `TimestampError`, `RetryPolicyError`, `CodecError`) and `Decider` rejections (`Result.Failure(rejection)`). Never throw exceptions.
 2. **Imperative shell failures (`Abort[EventStoreError]`):** Infrastructure and concurrency failures (`ConcurrencyConflict`, `DuplicateEventId`, `CodecError`, `InvalidStream`, `StorageError`) live explicitly in the Kyo effect row.
 3. **Explicit clocks and IDs:** Pass [[moonrockz.eventing.EventClock]] and [[moonrockz.eventing.IdGenerator]] explicitly so every workflow stays deterministic in tests.

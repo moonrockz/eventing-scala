@@ -2,6 +2,7 @@ package moonrockz.eventing
 
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import kyo.test.*
 
 class DeciderViewReactorAcceptance extends Test[Any]:
@@ -54,33 +55,33 @@ class DeciderViewReactorAcceptance extends Test[Any]:
       decide = (cmd, state) =>
         (cmd, state) match
           case (BankCmd.OpenAccount(openingBalance), BankState.NotOpened) =>
-            if openingBalance < 0 then Left(BankRejection.NonPositiveAmount)
-            else Right(Chunk(BankEvent.AccountOpened(openingBalance)))
+            if openingBalance < 0 then Result.fail(BankRejection.NonPositiveAmount)
+            else Result.succeed(Chunk(BankEvent.AccountOpened(openingBalance)))
           case (BankCmd.OpenAccount(_), BankState.Open(_)) =>
-            Left(BankRejection.AccountAlreadyOpen)
+            Result.fail(BankRejection.AccountAlreadyOpen)
           case (BankCmd.OpenAccount(_), BankState.Closed(_)) =>
-            Left(BankRejection.AccountAlreadyClosed)
+            Result.fail(BankRejection.AccountAlreadyClosed)
           case (BankCmd.Deposit(amount), BankState.Open(_)) =>
-            if amount <= 0 then Left(BankRejection.NonPositiveAmount)
-            else Right(Chunk(BankEvent.MoneyDeposited(amount)))
+            if amount <= 0 then Result.fail(BankRejection.NonPositiveAmount)
+            else Result.succeed(Chunk(BankEvent.MoneyDeposited(amount)))
           case (BankCmd.Deposit(_), BankState.NotOpened) =>
-            Left(BankRejection.AccountNotOpen)
+            Result.fail(BankRejection.AccountNotOpen)
           case (BankCmd.Deposit(_), BankState.Closed(_)) =>
-            Left(BankRejection.AccountAlreadyClosed)
+            Result.fail(BankRejection.AccountAlreadyClosed)
           case (BankCmd.Withdraw(amount), BankState.Open(balance)) =>
-            if amount <= 0 then Left(BankRejection.NonPositiveAmount)
-            else if amount > balance then Left(BankRejection.InsufficientFunds)
-            else Right(Chunk(BankEvent.MoneyWithdrawn(amount)))
+            if amount <= 0 then Result.fail(BankRejection.NonPositiveAmount)
+            else if amount > balance then Result.fail(BankRejection.InsufficientFunds)
+            else Result.succeed(Chunk(BankEvent.MoneyWithdrawn(amount)))
           case (BankCmd.Withdraw(_), BankState.NotOpened) =>
-            Left(BankRejection.AccountNotOpen)
+            Result.fail(BankRejection.AccountNotOpen)
           case (BankCmd.Withdraw(_), BankState.Closed(_)) =>
-            Left(BankRejection.AccountAlreadyClosed)
+            Result.fail(BankRejection.AccountAlreadyClosed)
           case (BankCmd.CloseAccount, BankState.NotOpened) =>
-            Left(BankRejection.AccountNotOpen)
+            Result.fail(BankRejection.AccountNotOpen)
           case (BankCmd.CloseAccount, BankState.Open(_)) =>
-            Right(Chunk(BankEvent.AccountClosed))
+            Result.succeed(Chunk(BankEvent.AccountClosed))
           case (BankCmd.CloseAccount, BankState.Closed(_)) =>
-            Right(Chunk.empty),
+            Result.succeed(Chunk.empty),
       evolve = (state, event) =>
         (state, event) match
           case (BankState.NotOpened, BankEvent.AccountOpened(openingBalance)) =>
@@ -105,15 +106,15 @@ class DeciderViewReactorAcceptance extends Test[Any]:
       decide = (cmd, state) =>
         (cmd, state) match
           case (PolicyCmd.EnableAlerts, PolicyState.Unfrozen(true)) =>
-            Right(Chunk.empty)
+            Result.succeed(Chunk.empty)
           case (PolicyCmd.EnableAlerts, PolicyState.Unfrozen(false)) =>
-            Right(Chunk(PolicyEvent.AlertsEnabled))
+            Result.succeed(Chunk(PolicyEvent.AlertsEnabled))
           case (PolicyCmd.EnableAlerts, PolicyState.Frozen(_)) =>
-            Left(PolicyRejection.PolicyAlreadyFrozen)
+            Result.fail(PolicyRejection.PolicyAlreadyFrozen)
           case (PolicyCmd.FreezePolicy, PolicyState.Unfrozen(_)) =>
-            Right(Chunk(PolicyEvent.PolicyFrozen))
+            Result.succeed(Chunk(PolicyEvent.PolicyFrozen))
           case (PolicyCmd.FreezePolicy, PolicyState.Frozen(_)) =>
-            Right(Chunk.empty),
+            Result.succeed(Chunk.empty),
       evolve = (state, event) =>
         (state, event) match
           case (PolicyState.Unfrozen(_), PolicyEvent.AlertsEnabled) =>
@@ -174,19 +175,19 @@ class DeciderViewReactorAcceptance extends Test[Any]:
     "Decider accepts a command and emits events" in {
       val initial = bankAccountDecider.initial
       val opened = bankAccountDecider.decide(BankCmd.OpenAccount(100), initial)
-      assert(opened == Right(Chunk(BankEvent.AccountOpened(100))))
+      assert(opened == Result.Success(Chunk(BankEvent.AccountOpened(100))))
       assert(initial == BankState.NotOpened)
 
       val openState = bankAccountDecider.fold(Chunk(BankEvent.AccountOpened(100)))
       val deposited = bankAccountDecider.decide(BankCmd.Deposit(50), openState)
-      assert(deposited == Right(Chunk(BankEvent.MoneyDeposited(50))))
+      assert(deposited == Result.Success(Chunk(BankEvent.MoneyDeposited(50))))
       assert(openState == BankState.Open(100))
     }
 
     "Decider rejects an invalid command with a domain rejection" in {
       val openState = bankAccountDecider.fold(Chunk(BankEvent.AccountOpened(100)))
       assert(
-        bankAccountDecider.decide(BankCmd.Withdraw(250), openState) == Left(
+        bankAccountDecider.decide(BankCmd.Withdraw(250), openState) == Result.Failure(
           BankRejection.InsufficientFunds
         )
       )
@@ -203,9 +204,10 @@ class DeciderViewReactorAcceptance extends Test[Any]:
       val priorState =
         bankAccountDecider.fold(Chunk(BankEvent.AccountOpened(100), BankEvent.AccountClosed))
       val outcome = bankAccountDecider.decide(BankCmd.CloseAccount, priorState)
-      assert(outcome == Right(Chunk.empty))
+      assert(outcome == Result.Success(Chunk.empty))
       assert(
-        outcome.map(events => bankAccountDecider.foldFrom(priorState, events)) == Right(priorState)
+        outcome.map(events => bankAccountDecider.foldFrom(priorState, events)) ==
+          Result.Success(priorState)
       )
     }
 
@@ -259,24 +261,24 @@ class DeciderViewReactorAcceptance extends Test[Any]:
       )
       val state = combined.fold(history)
       assert(
-        combined.decide(Left(BankCmd.Deposit(75)), state) == Right(
+        combined.decide(Left(BankCmd.Deposit(75)), state) == Result.Success(
           Chunk(Left(BankEvent.MoneyDeposited(75)))
         )
       )
       assert(
-        combined.decide(Right(PolicyCmd.EnableAlerts), state) == Right(Chunk.empty)
+        combined.decide(Right(PolicyCmd.EnableAlerts), state) == Result.Success(Chunk.empty)
       )
 
       val afterLeftClose = combined.evolve(state, Left(BankEvent.AccountClosed))
       assert(afterLeftClose._2 == PolicyState.Unfrozen(alertsEnabled = true))
       assert(
-        combined.decide(Right(PolicyCmd.FreezePolicy), afterLeftClose) == Right(
+        combined.decide(Right(PolicyCmd.FreezePolicy), afterLeftClose) == Result.Success(
           Chunk(Right(PolicyEvent.PolicyFrozen))
         )
       )
       val afterBothTerminal = combined.evolve(afterLeftClose, Right(PolicyEvent.PolicyFrozen))
       assert(
-        combined.decide(Right(PolicyCmd.EnableAlerts), afterBothTerminal) == Left(
+        combined.decide(Right(PolicyCmd.EnableAlerts), afterBothTerminal) == Result.Failure(
           Right(PolicyRejection.PolicyAlreadyFrozen)
         )
       )

@@ -39,7 +39,9 @@ class TestDoublesLaws extends PropertyTest[Any]:
       forAll(genLongRange(0L, 1_000_000_000L), genLongRange(0L, 10_000L), genValidPrefix) {
         (baseMillis, deltaMillis, prefix) =>
           val startTs =
-            Timestamp.parse(baseMillis).fold(e => throw new AssertionError(e.toString), identity)
+            Timestamp
+              .parse(baseMillis)
+              .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
           def runSeq =
             for
               fc <- FakeClock.init(startTs)
@@ -75,7 +77,9 @@ class TestDoublesLaws extends PropertyTest[Any]:
         genLongRange(1L, 100_000L)
       ) { (baseMillis, posDelta, negMag) =>
         val startTs =
-          Timestamp.parse(baseMillis).fold(e => throw new AssertionError(e.toString), identity)
+          Timestamp
+            .parse(baseMillis)
+            .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
         for
           fc <- FakeClock.init(startTs)
           before1 <- fc.now
@@ -157,9 +161,9 @@ class TestDoublesLaws extends PropertyTest[Any]:
         val decider = Decider[Int, Int, Int, String](
           initial = 0,
           decide = (c, _) =>
-            if c < 0 then Left("neg")
-            else if c == 0 then Right(Chunk.empty)
-            else Right(Chunk(c)),
+            if c < 0 then Result.fail("neg")
+            else if c == 0 then Result.succeed(Chunk.empty)
+            else Result.succeed(Chunk(c)),
           evolve = (s, e) => s + e,
           isTerminal = s => s >= 100
         )
@@ -167,8 +171,8 @@ class TestDoublesLaws extends PropertyTest[Any]:
         val expectedStateBefore = decider.fold(history)
         val expectedOutcome = decider.decideFrom(history, cmd)
         val expectedStateAfter = expectedOutcome match
-          case Right(evts) => decider.foldFrom(expectedStateBefore, evts)
-          case Left(_)     => expectedStateBefore
+          case Result.Success(evts)                => decider.foldFrom(expectedStateBefore, evts)
+          case Result.Failure(_) | Result.Panic(_) => expectedStateBefore
 
         val res = Given(decider, history).when(cmd)
         assert(res.stateBefore == expectedStateBefore)

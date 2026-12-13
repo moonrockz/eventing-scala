@@ -1,5 +1,7 @@
 package moonrockz.eventing
 
+import kyo.Result
+
 /** Serialized wire form of a domain event produced by `EventCodec.encode`.
   *
   * Holds the explicit wire `eventType`, `schemaVersion`, and `payload` without event identity,
@@ -40,10 +42,10 @@ trait EventCodec[E]:
   /** Encodes a domain event `E` into an `EncodedEvent` carrying explicit `EventType`,
     * `SchemaVersion`, and `Payload`.
     */
-  def encode(event: E): Either[CodecError, EncodedEvent]
+  def encode(event: E): Result[CodecError, EncodedEvent]
 
   /** Decodes an explicit `(eventType, payload)` pair into a domain event `E`. */
-  def decode(eventType: EventType, payload: Payload): Either[CodecError, E]
+  def decode(eventType: EventType, payload: Payload): Result[CodecError, E]
 
 object EventCodec:
   /** Summons the `EventCodec[E]` instance in scope. */
@@ -51,19 +53,19 @@ object EventCodec:
 
   /** Constructs an `EventCodec[E]` from pure `encode` and `decode` functions. */
   def instance[E](
-      encode: E => Either[CodecError, EncodedEvent],
-      decode: (EventType, Payload) => Either[CodecError, E]
+      encode: E => Result[CodecError, EncodedEvent],
+      decode: (EventType, Payload) => Result[CodecError, E]
   ): EventCodec[E] =
     val encodeFn = encode
     val decodeFn = decode
     new EventCodec[E]:
-      def encode(event: E): Either[CodecError, EncodedEvent] = encodeFn(event)
-      def decode(eventType: EventType, payload: Payload): Either[CodecError, E] =
+      def encode(event: E): Result[CodecError, EncodedEvent] = encodeFn(event)
+      def decode(eventType: EventType, payload: Payload): Result[CodecError, E] =
         decodeFn(eventType, payload)
 
   extension [E](codec: EventCodec[E])
     /** Decodes an `EncodedEvent` into a domain event `E`. */
-    def decodeEncoded(encoded: EncodedEvent): Either[CodecError, E] =
+    def decodeEncoded(encoded: EncodedEvent): Result[CodecError, E] =
       codec.decode(encoded.eventType, encoded.payload)
 
     /** Decodes a `StoredEvent[Payload]` into a `StoredEvent[E]`.
@@ -71,7 +73,7 @@ object EventCodec:
       * The returned `StoredEvent[E]` keeps the stored `eventType`, `schemaVersion`, coordinates,
       * and metadata unchanged; only `data` becomes the decoded domain event.
       */
-    def decodeStored(stored: StoredEvent[Payload]): Either[CodecError, StoredEvent[E]] =
+    def decodeStored(stored: StoredEvent[Payload]): Result[CodecError, StoredEvent[E]] =
       codec.decode(stored.eventType, stored.data).map(decoded => stored.map(_ => decoded))
 
     /** Returns a new `EventCodec[E]` that runs `upcaster` before decoding while keeping `encode`

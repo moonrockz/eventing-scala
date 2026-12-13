@@ -15,15 +15,15 @@ The system SHALL provide a pure Given-When-Then specification kit (`Given` -> `w
 
 #### Scenario: then_events succeeds when emitted events match expected sequence
 - **WHEN** a test runs `Given(decider, history).when(command).thenEvents(expected)` and `decide` emits events equal to `expected`
-- **THEN** the specification returns `Right(result)` without error
+- **THEN** the specification returns `Result.Success(result)` without error
 
 #### Scenario: then_no_events distinguishes accepted no-op from rejection
-- **WHEN** a test calls `thenNoEvents` after a command returns `Right(Chunk.empty)`
-- **THEN** the specification returns `Right(result)`, whereas returning `Left(rejection)` or non-empty `Right(events)` returns `Left(BddAssertionError)` with a diagnostic mismatch error
+- **WHEN** a test calls `thenNoEvents` after a command returns `Result.Success(Chunk.empty)`
+- **THEN** the specification returns `Result.Success(result)`, whereas returning `Result.Failure(rejection)` or non-empty `Result.Success(events)` returns `Result.Failure(BddAssertionError)` with a diagnostic mismatch error
 
 #### Scenario: then_rejected verifies exact typed domain rejection
-- **WHEN** a test calls `thenRejected(expectedRejection)` after `decide` returns `Left(actual)`
-- **THEN** the specification returns `Right(result)` only when `actual == expectedRejection` and returns `Left(BddAssertionError)` carrying both expected and actual outcomes otherwise
+- **WHEN** a test calls `thenRejected(expectedRejection)` after `decide` returns `Result.Failure(actual)`
+- **THEN** the specification returns `Result.Success(result)` only when `actual == expectedRejection` and returns `Result.Failure(BddAssertionError)` carrying both expected and actual outcomes otherwise
 
 ### Requirement: Deterministic test doubles for Clock and IdGenerator
 The testing kit SHALL provide deterministic `EventClock` and `IdGenerator` doubles (`FakeClock` and `SequentialIdGenerator`) in `eventing-testkit` using Kyo `Sync` and typed `Abort` errors for reproducible tests across the JVM, Scala.js, and Scala Native.

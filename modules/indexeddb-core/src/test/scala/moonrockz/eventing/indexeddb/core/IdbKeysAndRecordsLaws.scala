@@ -1,12 +1,19 @@
 package moonrockz.eventing.indexeddb.core
 
 import kyo.Maybe
+import kyo.Result
 import kyo.Structure
 import kyo.test.*
 import kyo.test.prop.*
 import moonrockz.eventing.*
 
 class IdbKeysAndRecordsLaws extends PropertyTest[Any]:
+
+  private def mustOk[E, A](res: Result[E, A]): A =
+    res match
+      case Result.Success(v) => v
+      case Result.Failure(e) => throw new AssertionError(e.toString)
+      case Result.Panic(ex)  => throw new AssertionError(ex.toString, ex)
 
   private val boundaryNonNeg: IndexedSeq[Long] = IndexedSeq(
     0L,
@@ -40,14 +47,14 @@ class IdbKeysAndRecordsLaws extends PropertyTest[Any]:
     "Law 1: encodeInt64Key and decodeInt64Key form a lossless bijection for all non-negative Longs" - {
       forAll(genNonNegativeLong) { value =>
         val roundTripped = IdbKeys.encodeInt64Key(value).flatMap(IdbKeys.decodeInt64Key)
-        assert(roundTripped == Right(value))
+        assert(roundTripped == Result.succeed(value))
       }
     }
 
     "Law 2: encodeInt64Key strictly preserves unsigned 64-bit ordering" - {
       forAll(genNonNegativeLong, genNonNegativeLong) { (a, b) =>
-        val ka = IdbKeys.encodeInt64Key(a).fold(e => throw new AssertionError(e.toString), identity)
-        val kb = IdbKeys.encodeInt64Key(b).fold(e => throw new AssertionError(e.toString), identity)
+        val ka = mustOk(IdbKeys.encodeInt64Key(a))
+        val kb = mustOk(IdbKeys.encodeInt64Key(b))
         val cmpBytes = Integer.signum(IdbKeys.compareKeyBytes(ka, kb))
         val cmpLong = Integer.signum(java.lang.Long.compare(a, b))
         assert(cmpBytes == cmpLong)
@@ -73,8 +80,8 @@ class IdbKeysAndRecordsLaws extends PropertyTest[Any]:
         val parsed = IndexedDbSchemaVersion.parse(candidate)
         val inBounds =
           candidate >= 1L && candidate <= IdbSchemaConstants.maxIndexedDbSchemaVersion
-        if inBounds then assert(parsed.map(_.toLong) == Right(candidate))
-        else assert(parsed == Left(IndexedDbConfigError.InvalidSchemaVersion(candidate)))
+        if inBounds then assert(parsed.map(_.toLong) == Result.succeed(candidate))
+        else assert(parsed == Result.fail(IndexedDbConfigError.InvalidSchemaVersion(candidate)))
       }
     }
 
@@ -88,17 +95,13 @@ class IdbKeysAndRecordsLaws extends PropertyTest[Any]:
       yield (sidRaw, eidRaw, gpRaw, svRaw, tsRaw)
 
       forAll(genTuple) { case (sidRaw, eidRaw, gpRaw, svRaw, tsRaw) =>
-        val sid = StreamId.parse(sidRaw).fold(e => throw new AssertionError(e.toString), identity)
-        val eid = EventId.parse(eidRaw).fold(e => throw new AssertionError(e.toString), identity)
-        val gp =
-          GlobalPosition.parse(gpRaw).fold(e => throw new AssertionError(e.toString), identity)
-        val sv =
-          StreamVersion.parse(svRaw).fold(e => throw new AssertionError(e.toString), identity)
-        val ts = Timestamp.parse(tsRaw).fold(e => throw new AssertionError(e.toString), identity)
-        val et =
-          EventType.parse("LawEvent").fold(e => throw new AssertionError(e.toString), identity)
-        val db =
-          IndexedDbName.parse("law-db").fold(e => throw new AssertionError(e.toString), identity)
+        val sid = mustOk(StreamId.parse(sidRaw))
+        val eid = mustOk(EventId.parse(eidRaw))
+        val gp = mustOk(GlobalPosition.parse(gpRaw))
+        val sv = mustOk(StreamVersion.parse(svRaw))
+        val ts = mustOk(Timestamp.parse(tsRaw))
+        val et = mustOk(EventType.parse("LawEvent"))
+        val db = mustOk(IndexedDbName.parse("law-db"))
 
         val stored = StoredEvent[Payload](
           eventId = eid,
@@ -112,13 +115,11 @@ class IdbKeysAndRecordsLaws extends PropertyTest[Any]:
           metadata = EventMetadata.empty,
           data = Payload.Json(Structure.Value.Integer(gpRaw))
         )
-        val (dto, canon) = IdbEventRecord
-          .fromStoredEventCanonical(stored)
-          .fold(e => throw new AssertionError(e.toString), identity)
-        assert(dto.toStoredEvent == Right(canon))
+        val (dto, canon) = mustOk(IdbEventRecord.fromStoredEventCanonical(stored))
+        assert(dto.toStoredEvent == Result.succeed(canon))
 
-        val notif = CommitNotification
-          .parse(
+        val notif = mustOk(
+          CommitNotification.parse(
             database = db,
             streamId = sid,
             streamType = Maybe.empty,
@@ -126,7 +127,7 @@ class IdbKeysAndRecordsLaws extends PropertyTest[Any]:
             lastPosition = gp,
             streamVersion = sv
           )
-          .fold(e => throw new AssertionError(e.toString), identity)
+        )
         assert(CommitNotification.parseUntrusted(notif.toJsonString) == Maybe.Present(notif))
       }
     }

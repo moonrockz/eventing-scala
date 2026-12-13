@@ -1,5 +1,7 @@
 package moonrockz.eventing.jsonl
 
+import JsonlTestSupport.*
+
 import java.nio.charset.StandardCharsets
 import kyo.*
 import kyo.test.*
@@ -14,13 +16,13 @@ class JsonlDurabilityAndRecoveryAcceptance extends Test[Async]:
   private def utf8(s: String): Chunk[Byte] =
     Chunk.from(s.getBytes(StandardCharsets.UTF_8))
 
-  private def sid(raw: String): StreamId = StreamId.parse(raw).toOption.get
-  private def eid(raw: String): EventId = EventId.parse(raw).toOption.get
-  private def et(raw: String): EventType = EventType.parse(raw).toOption.get
-  private def proj(raw: String): ProjectionName = ProjectionName.parse(raw).toOption.get
-  private def sv(v: Long): StreamVersion = StreamVersion.parse(v).toOption.get
-  private def gp(p: Long): GlobalPosition = GlobalPosition.parse(p).toOption.get
-  private def ts(t: Long): Timestamp = Timestamp.parse(t).toOption.get
+  private def sid(raw: String): StreamId = StreamId.parse(raw).mustOk
+  private def eid(raw: String): EventId = EventId.parse(raw).mustOk
+  private def et(raw: String): EventType = EventType.parse(raw).mustOk
+  private def proj(raw: String): ProjectionName = ProjectionName.parse(raw).mustOk
+  private def sv(v: Long): StreamVersion = StreamVersion.parse(v).mustOk
+  private def gp(p: Long): GlobalPosition = GlobalPosition.parse(p).mustOk
+  private def ts(t: Long): Timestamp = Timestamp.parse(t).mustOk
 
   private def withTempRoot[A](
       prefix: String
@@ -30,7 +32,7 @@ class JsonlDurabilityAndRecoveryAcceptance extends Test[Async]:
         .run[FileSystemException](FileSystem.host.tempDir(prefix))
         .map {
           case Result.Success(handle) =>
-            val rd = JsonlRootDir.parse(OsFileSystem.pathString(handle.path)).toOption.get
+            val rd = JsonlRootDir.parse(OsFileSystem.pathString(handle.path)).mustOk
             Scope
               .ensure(
                 Async.uninterruptible(
@@ -60,7 +62,7 @@ class JsonlDurabilityAndRecoveryAcceptance extends Test[Async]:
           cfg = JsonlConfig.directory(rootDir, clock.clock, JsonlLayout.SingleLog)
           store <- openOsOrFail(cfg)
           meta = EventMetadata.empty
-            .withCorrelationId(Maybe.Present(CorrelationId.parse("corr-acc").toOption.get))
+            .withCorrelationId(Maybe.Present(CorrelationId.parse("corr-acc").mustOk))
             .withCustom("note", "line1\nline2\u0000é🌙")
           jsonEvt = ProposedEvent(
             eid("e-json"),
@@ -75,7 +77,7 @@ class JsonlDurabilityAndRecoveryAcceptance extends Test[Async]:
             et("acc.bin.v1"),
             payload = Payload.Binary(
               Chunk(0x00.toByte, 0xde.toByte, 0xad.toByte, 0xff.toByte),
-              ContentType.parse("application/octet-stream").toOption.get
+              ContentType.parse("application/octet-stream").mustOk
             )
           )
           _ <- Abort.run[EventStoreError](
@@ -134,7 +136,7 @@ class JsonlDurabilityAndRecoveryAcceptance extends Test[Async]:
               )
               .unit
           }
-          streamsDir = FsPath.fromRootDir(rootDir).join("streams").toOption.get
+          streamsDir = FsPath.fromRootDir(rootDir).join("streams").mustOk
           streamFiles <- Abort.run[JsonlFsError](store.fs.listFiles(streamsDir))
           _ <- Abort.run[EventStoreError](store.close)
           reopened <- openOsOrFail(cfg)
@@ -159,7 +161,7 @@ class JsonlDurabilityAndRecoveryAcceptance extends Test[Async]:
           _ <- Abort.run[EventStoreError](store.close)
           mismatch <- Abort.run[JsonlOpenError](JsonlStore.openOs(singleCfg))
           fs <- OsFileSystem.init
-          manifestPath = FsPath.fromRootDir(rootDir).join("manifest.json").toOption.get
+          manifestPath = FsPath.fromRootDir(rootDir).join("manifest.json").mustOk
           _ <- Abort.run[JsonlFsError](
             fs.writeAtomic(
               manifestPath,
@@ -204,7 +206,7 @@ class JsonlDurabilityAndRecoveryAcceptance extends Test[Async]:
           )
           _ <- Abort.run[EventStoreError](store.close)
           fs <- OsFileSystem.init
-          logPath = FsPath.fromRootDir(rootDir).join("events.jsonl").toOption.get
+          logPath = FsPath.fromRootDir(rootDir).join("events.jsonl").mustOk
           // Append an incomplete batch line (index 0 of 2) plus truncated bytes.
           partialEvt = StoredEvent(
             eventId = eid("e-partial"),
@@ -216,8 +218,8 @@ class JsonlDurabilityAndRecoveryAcceptance extends Test[Async]:
             data = Payload.Json(Structure.Value.Integer(3L))
           )
           partialLine = JsonlCodec
-            .encodeEventLine(partialEvt, Maybe.Present(BatchPosition.parse(0, 2).toOption.get))
-            .toOption
+            .encodeEventLine(partialEvt, Maybe.Present(BatchPosition.parse(0, 2).mustOk))
+            .toMaybe
             .get
           _ <- Abort.run[JsonlFsError](
             fs.appendBytes(logPath, utf8(s"""$partialLine\n{"v":1,"cut"""), SyncPolicy.Data)
@@ -281,7 +283,7 @@ class JsonlDurabilityAndRecoveryAcceptance extends Test[Async]:
           )
           _ <- Abort.run[EventStoreError](store.close)
           fs <- OsFileSystem.init
-          logPath = FsPath.fromRootDir(rootDir).join("events.jsonl").toOption.get
+          logPath = FsPath.fromRootDir(rootDir).join("events.jsonl").mustOk
           evt2 = StoredEvent(
             eventId = eid("e2"),
             streamId = sid("s1"),
@@ -291,7 +293,7 @@ class JsonlDurabilityAndRecoveryAcceptance extends Test[Async]:
             recordedAt = ts(1_700_000_000_002L),
             data = Payload.Json(Structure.Value.Integer(2L))
           )
-          line2 = JsonlCodec.encodeEventBatch(Chunk(evt2)).toOption.get
+          line2 = JsonlCodec.encodeEventBatch(Chunk(evt2)).mustOk
           _ <- Abort.run[JsonlFsError](
             fs.appendBytes(logPath, utf8("{corrupt-mid}\n") ++ line2, SyncPolicy.Data)
           )
@@ -379,13 +381,13 @@ class JsonlDurabilityAndRecoveryAcceptance extends Test[Async]:
       withTempRoot("jsonl-acc-s7-") { rootDir =>
         for
           clock <- FakeClock.init(ts(1_700_000_000_000L))
-          t50 = LockTimeout.parse(50).toOption.get
+          t50 = LockTimeout.parse(50).mustOk
           cfg = JsonlConfig
             .directory(rootDir, clock.clock, JsonlLayout.SingleLog)
             .withLockTimeout(t50)
           store <- openOsOrFail(cfg)
           extFs <- OsFileSystem.init
-          lockPath = FsPath.fromRootDir(rootDir).join("store.lock").toOption.get
+          lockPath = FsPath.fromRootDir(rootDir).join("store.lock").mustOk
           entered <- Latch.init(1)
           release <- Latch.init(1)
           extHolder <- Fiber.initUnscoped {

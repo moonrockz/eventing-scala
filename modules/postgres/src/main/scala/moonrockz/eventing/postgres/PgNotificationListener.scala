@@ -102,9 +102,11 @@ final class PgNotificationListener private (
           NotificationPollResult.Closed
         case PgNotificationListener.PollStep.Frame(payload) =>
           EventNotification.parseJson(payload) match
-            case Right(notification) => NotificationPollResult.Received(notification)
-            case Left(parseErr)      =>
+            case Result.Success(notification) => NotificationPollResult.Received(notification)
+            case Result.Failure(parseErr)     =>
               Abort.fail(PgListenerError.InvalidPayload(payload, parseErr))
+            case Result.Panic(cause) =>
+              Abort.panic(cause)
         case PgNotificationListener.PollStep.Failed(err) =>
           Abort.fail(err)
         case PgNotificationListener.PollStep.Wait(waiterId) =>

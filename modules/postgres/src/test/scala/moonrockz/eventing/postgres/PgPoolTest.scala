@@ -18,8 +18,10 @@ import moonrockz.eventing.EventStoreError
 class PgPoolTest extends Test:
   private val sampleConn: PgConnectionConfig =
     PgConnectionConfig
-      .parse(host = "127.0.0.1", port = 5432, user = "eventing", database = "eventing")
-      .fold(e => throw new AssertionError(e.toString), identity)
+      .parse(host = "127.0.0.1", port = 5432, user = "eventing", database = "eventing") match
+      case Result.Success(v)   => v
+      case Result.Failure(err) => throw new AssertionError(err.toString)
+      case Result.Panic(cause) => throw cause
 
   "PgPool.mapSqlException" - {
     "preserves SQLSTATE for SqlServerException and formats generic driver errors" in {
