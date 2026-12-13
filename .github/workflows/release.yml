@@ -44,6 +44,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
+          save-cache: 'true'
       - name: Validate requested version, changelog highlights, and docs alignment
         env:
           RELEASE_VERSION: ${{ inputs.version }}

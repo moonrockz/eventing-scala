@@ -132,6 +132,31 @@ lazy val kyoTestNativeSettings = Seq(
   Test / testFrameworks += new TestFramework("kyo.test.runner.NativeFramework")
 )
 
+// `mise run deps:fetch` downloads everything that the CI jobs resolve, and CI saves it as one complete
+// cache (.github/actions/setup). `inAnyProject` includes the projects that `root` does not aggregate,
+// so a new project needs no change here.
+lazy val fetchDependencies =
+  taskKey[Unit]("Download the dependencies and the build tools of every project")
+
+// scalafmt downloads its core (the version in .scalafmt.conf) when it formats the first file.
+lazy val fetchScalafmt = Def.sequential(
+  Def.task(Def.uncached(IO.write(file("target/fetch/Probe.scala"), "object Probe\n"))),
+  (Compile / scalafmtOnly).toTask(" target/fetch/Probe.scala")
+)
+
+lazy val fetchDependenciesSettings = Seq(
+  fetchDependencies := Def.uncached {
+    val _ = (
+      update.all(ScopeFilter(inAnyProject)).value,
+      // The Scala compiler and its bridge to sbt.
+      scalaInstance.all(ScopeFilter(inAnyProject)).value,
+      // The Scala.js linker. `update` does not include it.
+      (Global / scalaJSLinkerImpl / fullClasspath).value,
+      fetchScalafmt.value
+    )
+  }
+)
+
 lazy val root = (project in file("."))
   .aggregate(
     core.jvm,
@@ -170,6 +195,7 @@ lazy val root = (project in file("."))
     name := "eventing-scala",
     publish / skip := true,
     kyoDependencyCheckSettings,
+    fetchDependenciesSettings,
     buildDocsSite := Def.uncached {
       val _ = (
         (core.js / Compile / compile).value,

@@ -115,6 +115,10 @@ run = 'sbt "releaseSelfTest"'
 description = "Validate the OpenSpec schema, specs, changes, shared cross-runtime contracts, and release tooling"
 depends = ["openspec:validate", "validate:contracts", "validate:release"]
 
+[tasks."deps:fetch"]
+description = "Download the dependencies and build tools of every project (fills the CI cache)"
+run = 'sbt "fetchDependencies"'
+
 [tasks.build]
 description = "Compile every module for the JVM, Scala.js and Scala Native, with the test sources"
 run = 'sbt "Test/compile; postgresItJVM/Test/compile; postgresItJS/Test/compile; postgresItNative/Test/compile; indexeddbBrowserHarness/Compile/compile"'

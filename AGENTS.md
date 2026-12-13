@@ -101,6 +101,12 @@ merge, or a tick in `tasks.md`. A flaky test is a bug: file a bead and correct t
 
 - `ci-ok` is the only required check for a merge into `main`. Add each new job in
   `.github/workflows/ci.yml` to the `needs` of `ci-ok`.
+- The `dependencies` job fills one dependency cache before the other jobs start, and the other jobs
+  resolve offline from it (`COURSIER_MODE=offline`). It also refreshes sbt 2's hermetic task disk
+  cache (`~/.cache/sbt`, rotated weekly) on pushes to `main` so downstream jobs and PRs reuse
+  compiled outputs without saving PR-scoped build caches. Give each new job `needs: dependencies`.
+  When a job needs a tool that `update` does not download, add it to `fetchDependencies` in
+  `build.sbt`.
 - Run `mise run format` before you commit Scala code.
 - Use Conventional Commits in plain English. Do not add AI attribution or `Co-Authored-By` lines.
 - Never use `--no-verify`. Do not merge with failed or pending required checks.
