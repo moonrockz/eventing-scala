@@ -1,8 +1,10 @@
 # Port of moonrockz/eventing
 
 This repository ports [moonrockz/eventing](https://github.com/moonrockz/eventing) (MoonBit) to
-Scala 3, with Kyo as the effect library of the imperative shell. This file is the source of truth
-for the pinned source, the capability map and the parity status. The method is in
+Scala 3, with Kyo as the effect library of the imperative shell. [openspec/port.yaml](openspec/port.yaml)
+is the machine-checked manifest for the pinned source, capability map, and parity status (verified
+offline by `mise run port:status` and against a source clone by `mission-control-tools port check`).
+This file records the owner decisions, shared contracts pin, and parity rules. The method is in
 [.agents/skills/porting/SKILL.md](.agents/skills/porting/SKILL.md).
 
 ## Pinned source
@@ -23,8 +25,10 @@ git clone https://github.com/moonrockz/eventing.git .dev/ref/eventing
 git -C .dev/ref/eventing checkout 1b9a565a75929469951b1a0e41ad7e5273023b37
 ```
 
-To move the pin, open a change that updates this table, lists the source requirements that changed
-between the two commits, and updates the status of each affected capability.
+To move the pin, open a change that updates `openspec/port.yaml` and this table, runs
+`mission-control-tools port check --source <path> --compare <ref>` to list the source requirements
+that changed between the two commits, updates the status of each affected capability, and passes
+`mise run port:status`.
 
 ## Capability map
 

@@ -1,0 +1,145 @@
+format: 1
+source:
+  repository: https://github.com/moonrockz/eventing
+  tag: v0.5.0
+  commit: 1b9a565a75929469951b1a0e41ad7e5273023b37
+capabilities:
+  - source: event-primitives
+    target: event-primitives
+    status: ported
+    wave: A
+    modules:
+      - eventing-core
+  - source: decider-view-reactor
+    target: decider-view-reactor
+    status: ported
+    wave: A
+    modules:
+      - eventing-core
+  - source: event-codec-upcasting
+    target: event-codec-upcasting
+    status: ported
+    wave: A
+    modules:
+      - eventing-core
+  - source: event-store-contract
+    target: event-store-contract
+    status: ported
+    wave: B
+    modules:
+      - eventing-core
+      - eventing-conformance
+  - source: in-memory-event-store
+    target: in-memory-event-store
+    status: ported
+    wave: B
+    modules:
+      - eventing-memory
+  - source: testing-kits
+    target: testing-kits
+    status: ported
+    wave: B
+    modules:
+      - eventing-testkit
+  - source: jsonl-format-and-config
+    target: jsonl-format-and-config
+    status: ported
+    wave: C
+    modules:
+      - eventing-jsonl
+  - source: jsonl-event-store
+    target: jsonl-event-store
+    status: ported
+    wave: C
+    modules:
+      - eventing-jsonl
+  - source: jsonl-runtime-and-recovery
+    target: jsonl-runtime-and-recovery
+    status: ported
+    wave: C
+    modules:
+      - eventing-jsonl
+  - source: sqlite-connection-schema
+    target: sqlite-connection-schema
+    status: ported
+    wave: D
+    modules:
+      - eventing-sqlite
+  - source: sqlite-event-store
+    target: sqlite-event-store
+    status: ported
+    wave: D
+    modules:
+      - eventing-sqlite
+  - source: sqlite-inline-projections
+    target: sqlite-inline-projections
+    status: ported
+    wave: D
+    modules:
+      - eventing-sqlite
+  - source: postgres-schema-and-config
+    target: postgres-schema-and-config
+    status: ported
+    wave: D
+    modules:
+      - eventing-postgres
+  - source: postgres-event-store
+    target: postgres-event-store
+    status: ported
+    wave: D
+    modules:
+      - eventing-postgres
+  - source: postgres-async-coordination
+    target: postgres-async-coordination
+    status: ported
+    wave: D
+    modules:
+      - eventing-postgres
+  - source: postgres-inline-projections
+    target: postgres-inline-projections
+    status: ported
+    wave: D
+    modules:
+      - eventing-postgres
+  - source: postgres-conformance-testing
+    target: postgres-conformance-testing
+    status: ported
+    wave: D
+    modules:
+      - eventing-postgres
+      - eventing-postgres-it
+  - source: indexeddb-schema-and-config
+    target: indexeddb-schema-and-config
+    status: ported
+    wave: E
+    modules:
+      - eventing-indexeddb-core
+      - eventing-indexeddb
+  - source: indexeddb-event-store
+    target: indexeddb-event-store
+    status: ported
+    wave: E
+    modules:
+      - eventing-indexeddb-core
+      - eventing-indexeddb
+  - source: indexeddb-inline-projections-and-sync
+    target: indexeddb-inline-projections-and-sync
+    status: ported
+    wave: E
+    modules:
+      - eventing-indexeddb-core
+      - eventing-indexeddb
+      - eventing-indexeddb-browser-harness
+  - source: docs-site
+    target: scala-docs-site
+    status: out-of-scope
+    note: Replaced post-campaign by Scala-idiomatic Scaladoc 3 site (scala-docs-site).
+  - source: ts-js-bridge
+    status: out-of-scope
+    note: Owned exclusively by moonrockz/eventing; interop governed by contracts/ v0.1.0.
+  - source: ts-npm-sdk
+    status: out-of-scope
+    note: Owned exclusively by moonrockz/eventing; interop governed by contracts/ v0.1.0.
+  - source: ts-storage-adapters
+    status: out-of-scope
+    note: Owned exclusively by moonrockz/eventing; interop governed by contracts/ v0.1.0.

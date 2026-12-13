@@ -1,0 +1,15 @@
+{
+  "format": 2,
+  "extension": "moonrockz-design",
+  "tool": "moonrockz/mission-control-tools",
+  "version": "0.5.0",
+  "files": {
+    "openspec/schemas/moonrockz-design/LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+    "openspec/schemas/moonrockz-design/NOTICE": "080c8f30977f7f3486b52f9d3832e16d76f9690a85046c0172695462db0a1ffc",
+    "openspec/schemas/moonrockz-design/schema.yaml": "e80533ead70c7bd30712d0942621ee3fcc091f67c1c84700300f2771d66cc97d",
+    "openspec/schemas/moonrockz-design/templates/design.md": "5e9566d3caf22c683e713547c1a2d5aa463f0bac17df7d47ea83d317e627f032",
+    "openspec/schemas/moonrockz-design/templates/proposal.md": "c2ffdfe074a0df4bddeddaba8243884d0a23806cd5913ad85e4b6dc881efd0ae",
+    "openspec/schemas/moonrockz-design/templates/spec.md": "275ca1d702ba642f4e0f91f7495d4bd47706c1b0207e92aaea6adc1e6b83dabd",
+    "openspec/schemas/moonrockz-design/templates/tasks.md": "5849d2f13f59526d201f227208db76ea9cf0e2abdb353f2e3c58a5ac6dfafb1c"
+  }
+}

@@ -31,17 +31,17 @@ lefthook = "2.2.4"
 # The tools CLI below comes from the same GitHub repository, so it uses an alias: mise allows one
 # entry for each backend key, and a second entry on the same key hides this command.
 [tools."github:moonrockz/mission-control"]
-version = "0.13.0"
+version = "0.16.0"
 
-# Mission Control repository tools (`mission-control-tools`): OpenSpec schema checks and, from a
-# release after 0.1.4, the factory situation ledger. The tools CLI has its own releases
-# (tools-vX.Y.Z). Renovate does not read aliases, so move this version by hand. See
-# https://github.com/moonrockz/mission-control/blob/main/apps/tools/README.md
+# Mission Control repository tools (`mission-control-tools`): OpenSpec schema management,
+# portable software-factory skills/checks/ledger, and cross-language port parity verification.
+# The tools CLI has its own releases (tools-vX.Y.Z). Renovate does not read aliases, so move
+# this version by hand. See https://github.com/moonrockz/mission-control/blob/main/apps/tools/README.md
 [tool_alias]
 mission-control-tools = "github:moonrockz/mission-control"
 
 [tools.mission-control-tools]
-version = "0.1.4"
+version = "0.5.0"
 version_prefix = "tools-v"
 
 [tools.mission-control-tools.platforms]
@@ -78,6 +78,10 @@ run = "yamllint --strict ."
 description = "Run every lint check"
 depends = ["lint:scala", "lint:yaml"]
 
+[tasks."openspec:check"]
+description = "Verify the installed moonrockz-design OpenSpec schema and lock against mission-control-tools"
+run = "mission-control-tools openspec check --bundle"
+
 [tasks."openspec:validate"]
 description = "Validate the moonrockz-design schema and all OpenSpec specs and changes in strict mode"
 run = [
@@ -87,21 +91,31 @@ run = [
 
 [tasks."openspec:setup"]
 description = "Check the moonrockz-design schema and regenerate the core OpenSpec agent skills"
-# A temporary configuration folder keeps the global OpenSpec settings of the user out of the result.
-# Exception to the "no logic in shell" rule of CODING_STANDARDS.md section 5: this task needs Bash
-# (Git Bash on Windows) until Mission Control ships an `openspec setup` for moonrockz-design.
-# Then call that command and remove this script.
-shell = "bash -c"
-run = """
-set -euo pipefail
-home="$(mktemp -d)"
-trap 'rm -rf "$home"' EXIT
-mkdir -p "$home/openspec"
-printf '%s' '{"profile":"core","delivery":"skills","telemetry":{"noticeSeen":true}}' > "$home/openspec/config.json"
-export XDG_CONFIG_HOME="$home" OPENSPEC_TELEMETRY=0
-openspec schema validate moonrockz-design
-openspec init --scope project --tools agents,claude,codex,cursor --profile core --no-animation
-"""
+run = "mission-control-tools openspec setup"
+
+[tasks."factory:check"]
+description = "Verify the managed Mission Control factory skills, scala3-sbt-kyo profile, and lock"
+run = "mission-control-tools factory check --bundle"
+
+[tasks."factory:converge"]
+description = "Report Git delivery convergence facts for the current branch against origin/main"
+run = "mission-control-tools factory converge --base origin/main"
+
+[tasks.factory]
+description = "Run a Mission Control factory situation ledger subcommand"
+run = "mission-control-tools factory"
+
+[tasks."factory:brief"]
+description = "Print the compact factory ledger resume brief for an OpenSpec change"
+run = "mission-control-tools factory brief"
+
+[tasks."factory:summary"]
+description = "Print the Markdown factory ledger summary for an OpenSpec change"
+run = "mission-control-tools factory summary"
+
+[tasks."port:status"]
+description = "Validate openspec/port.yaml and target specs offline and report parity counts"
+run = "mission-control-tools port status"
 
 [tasks."validate:contracts"]
 description = "Validate contracts/ VERSION, MANIFEST.sha256 digests/order, and strict JSON syntax"
@@ -112,8 +126,8 @@ description = "Run deterministic pure self-tests for Maven Central staging and r
 run = 'sbt "releaseSelfTest"'
 
 [tasks.validate]
-description = "Validate the OpenSpec schema, specs, changes, shared cross-runtime contracts, and release tooling"
-depends = ["openspec:validate", "validate:contracts", "validate:release"]
+description = "Validate OpenSpec, Mission Control factory bundles, port parity manifest, contracts, and release tooling"
+depends = ["openspec:check", "openspec:validate", "factory:check", "port:status", "validate:contracts", "validate:release"]
 
 [tasks."deps:fetch"]
 description = "Download the dependencies and build tools of every project (fills the CI cache)"
@@ -218,6 +232,3 @@ run = [
 [tasks."hooks:install"]
 description = "Install the git hooks of lefthook.yml"
 run = "lefthook install"
-
-# The factory ledger tasks (factory, factory:brief, factory:summary) come with the first
-# mission-control-tools release that has the `factory` command group. tools-v0.1.4 does not have it.

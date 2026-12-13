@@ -50,7 +50,7 @@ issues, shared skills and review agents, mise tasks, git hooks and one CI gate (
 | `docs/` | | Scaladoc 3 static documentation site root (`sidebar.yml` and Markdown guides with compiler-checked Scala 3 snippets), built with `mise run build:docs` and verified by `mise run check:docs` (`project/DocsSitePlugin.scala`) |
 | `contracts/` | | Pinned offline copy of `moonrockz/eventing` shared cross-runtime contracts (`v0.1.0`), verified by `mise run validate:contracts` |
 | `openspec/` | | Requirements, change proposals and the `moonrockz-design` schema |
-| `.agents/skills/` | | Canonical agent skills (`.claude/skills/` links to them) |
+| `.agents/skills/` | | Canonical agent skills; `.claude/skills/` and `.cursor/skills/` hold managed Mission Control wrappers (`.config/factory.lock.json`) plus symlinks for local/OpenSpec skills |
 | `.config/mise/config.toml` | | Pinned tools and every task |
 
 ## Setup
@@ -80,6 +80,8 @@ mise run test:indexeddb:browser  # real headless Chromium Playwright E2E for eve
 mise run format                  # format the Scala sources and the sbt build
 mise run test                    # run every test suite
 mise run openspec:validate
+mise run factory:check           # verify managed Mission Control skills, scala3-sbt-kyo profile, and lock
+mise run port:status             # verify openspec/port.yaml parity manifest and target specs offline
 mise run validate:contracts      # verify contracts/ VERSION, MANIFEST.sha256, and strict JSON
 mise run build:docs              # build unified Scaladoc 3 site + 9-module API reference into target/docs-site/
 mise run check:docs              # build and verify Scaladoc 3 site, compiled snippets, and internal links
