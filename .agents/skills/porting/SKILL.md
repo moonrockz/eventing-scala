@@ -5,8 +5,11 @@ description: Port one capability of moonrockz/eventing (MoonBit) to eventing-sca
 
 # Porting a capability
 
-[PORTING.md](../../../PORTING.md) is the source of truth for the pinned source revision, the
-capability map, the open Owner decisions and the parity rules. This skill is the method.
+[openspec/port.yaml](../../../openspec/port.yaml) is the machine-checked manifest for the pinned
+source revision, capability map, and parity status (verified by `mise run port:status` and
+`mission-control-tools port check --source <path>`). [PORTING.md](../../../PORTING.md) records the
+owner decisions, shared contracts pin, and parity rules alongside a human summary table. This skill
+is the method.
 
 The port is a campaign. Follow the campaign flow of
 [SOFTWARE_FACTORY.md](../../../SOFTWARE_FACTORY.md#campaign-flow), and the wave plan that the owner
@@ -58,12 +61,17 @@ Before the pull request (or before the working branch merges into the integratio
 
 - Each item of the list of step 1 maps to a target requirement, type, test or scenario, or to a row
   of the differences table.
-- Update the row of the capability in the capability map of `PORTING.md`: `in progress` while the
-  change is open, `ported` or `partial` when it is archived. For `partial`, list the gaps in the
-  epic bead of the campaign.
+- Update the capability entry in `openspec/port.yaml` (`in-progress` while the change is open,
+  `ported` or `partial` when archived) and keep the summary row in `PORTING.md` in sync. For
+  `partial`, include a non-empty `note` in `openspec/port.yaml` and list the gaps in the epic bead.
+- Run `mise run port:status` (and `mission-control-tools port check --source <path>` when a local
+  clone of `moonrockz/eventing` is available) to confirm zero parity problems.
 
 ## 5. Moving the pin
 
-Do not move the pin inside a port change. To port a newer source, open a separate change that moves
-the pin, lists the source requirements that changed between the two commits
-(`git diff <old>..<new> -- openspec/specs`), and sets the status of each affected capability.
+Do not move the pin inside a port change. To port a newer source, open a separate change that updates
+the pin in `openspec/port.yaml` and `PORTING.md`, runs
+`mission-control-tools port check --source <path> --compare <ref>` (and
+`git diff <old>..<new> -- openspec/specs`) to list every changed source capability, updates the
+status of each affected capability in `openspec/port.yaml` and `PORTING.md`, and passes
+`mise run port:status`.

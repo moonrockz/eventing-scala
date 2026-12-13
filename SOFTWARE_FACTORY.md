@@ -81,16 +81,39 @@ a fix, and for work that is not a part of a campaign.
 ### Campaign flow
 
 A campaign is a group of related changes that land together in a small number of pull requests. The
-port of `moonrockz/eventing` is a campaign. The rules are the rules of the
+port of `moonrockz/eventing` is a campaign. A campaign uses either **landing waves** (one
+integration pull request per wave) or the **CI-optimized campaign flow** (squash waves on one
+integration branch and one final pull request). See the
 [campaign flow of Mission Control](https://github.com/moonrockz/mission-control/blob/tools-v0.5.0/SOFTWARE_FACTORY.md#campaign-flow):
 
-- one requirements pull request with the OpenSpec changes of the first landing wave;
-- one integration pull request for each landing wave, from an integration branch of the wave;
-- one working branch for each change, from the integration branch of its wave;
+- one requirements pull request (or requirements wave) with the OpenSpec changes of the wave;
+- one integration branch (`campaign/<name>/integration` or wave integration branch);
+- one working branch for each change, from the integration branch;
 - narrowed checks (`Focused` or `Rapid Prototyping`) on a working branch only after the owner said
   yes to the campaign flow, and `Strict` on the integration branch before its pull request opens;
 - one adversarial review of each change before its first task, and one code review of each change
   before its working branch merges into the integration branch.
+
+### CI-optimized campaign flow
+
+For a campaign delivered in one final pull request:
+
+1. **Requirements wave:** OpenSpec proposals, designs, delta specs, and tasks. Run the adversarial
+   review of each change before its first code task.
+2. **Change squash waves:** One squash commit per reviewed change, gated locally by `mise run check`
+   (`wave-gate` in `.agents/factory/profile.md`).
+3. **Strict gate and archive wave:** Pass `mise run check` on the integration branch, then tick
+   tasks and archive completed changes before opening the final pull request.
+
+#### Delivery checks
+
+- Run `mise run factory:converge` (or `mission-control-tools factory converge --base <base>`) at
+  each delivery checkpoint.
+- For a working branch, `<base>` is the integration branch; for the integration branch or a
+  standard branch, `<base>` is `origin/main`.
+- For a requirements wave containing multiple changes, scale the line budget (`--max-lines <n>`) to
+  2,000 lines per change in the wave.
+- Run the `delivery-manager` checkpoint before opening a pull request.
 
 When the work has more than one change, ask the owner before the first task:
 

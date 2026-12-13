@@ -26,7 +26,7 @@ Run these in addition to `mise run check` whenever a change touches their area:
 ## Repository-specific invariants
 
 - **Kyo JMH exclusion:** Add every `io.getkyo` dependency via `kyo("<module>")` in `build.sbt` so published POMs exclude `org.openjdk.jmh`. `checkKyoDependencies` (in `mise run lint`) and `releaseStageVerify` both enforce this.
-- **Unaggregated modules:** `postgresIt`, `indexeddbBrowserHarness`, and `docsSite` are intentionally unaggregated from `root` so default `mise run check` stays Docker-free and browser-free; `format`, `lint:scala`, and `build` cover them explicitly.
+- **Unaggregated modules:** `postgresIt`, `indexeddbBrowserHarness`, and `docsSite` are intentionally unaggregated from `root` so default `mise run check` stays Docker-free and browser-free. `format`, `lint:scala`, and `build` cover `postgresIt*` and `indexeddbBrowserHarness` explicitly; `lint:scala` checks `docsSite/checkKyoDependencies`, and `mise run check:docs` builds and verifies `docsSite`.
 - **Zero-test guard:** `project/TestCountPlugin.scala` fails any `testFull` leg that executes zero `kyo-test` cases.
 - **sbt 2 server hygiene:** Always run `sbt shutdown` before changing `GNUPGHOME` or Sonatype environment variables, and after local verification runs.
 - **CI caching:** The `dependencies` job fills the offline dependency cache (`COURSIER_MODE=offline`) and refreshes `~/.cache/sbt` weekly on `main`. Every new job in `.github/workflows/ci.yml` needs `needs: dependencies` and must be added to `needs` of `ci-ok`.
