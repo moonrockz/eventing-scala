@@ -15,7 +15,7 @@ When `IndexedDbInlineProjection` handlers are registered and `append` commits a 
 
 #### Scenario: Projection error or undeclared target store rolls back events and earlier projection writes
 - **WHEN** projection A writes a record and projection B returns `Result.Failure(err: EventStoreError)` (including non-`StorageError` variants such as `InvalidStream`), returns `Result.Panic(cause)` (normalized into `EventStoreError.StorageError` for W3C IndexedDB callback parity), or emits an undeclared `keysToRead`, `Put`, or `Delete`
-- **THEN** the `readwrite` transaction aborts, zero events and zero read-model writes persist, and `append` aborts with projection B's exact `EventStoreError` (or `EventStoreError.StorageError` for an undeclared store)
+- **THEN** the `readwrite` transaction aborts, zero events and zero read-model writes persist, and `append` aborts with projection B's exact `EventStoreError` (or `EventStoreError.StorageError` for a panic or an undeclared store)
 
 ### Requirement: Exactly-once inline projection invocation across retries, conflicts, and empty batches
 When `append` handles an idempotent retry of an already-committed `EventId` batch, a concurrency conflict, or an empty `events` batch, the system SHALL NOT invoke registered inline projection handlers or modify projection object stores, and newly added projections via `withInlineProjection` SHALL process only events committed after registration without mutating prior store handles.
