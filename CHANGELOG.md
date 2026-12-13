@@ -7,6 +7,50 @@ is 0.x, a minor release can contain breaking changes.
 <!-- git-cliff: end of header -->
 
 
+## [0.6.0] - 2026-12-13
+
+Fallible APIs return `kyo.Result`. Update call sites that build identifiers, decide
+commands, encode or upcast events, write Given-When-Then assertions, or parse storage
+settings. Match `Result.Success` and `Result.Failure`.
+
+- **Breaking:** smart constructors, `Decider.decide`, codecs, upcasters, test-kit
+  assertions, and storage parsers return `kyo.Result`. `Decider.combine` keeps `Either`
+  for a command, event, or rejection that is a sum of two types.
+- **Documentation:** the Scaladoc site navigation and guide highlighting work on
+  Scaladoc 3.9.0.
+- **Software factory:** contributor tooling uses managed Mission Control 0.16.0 and
+  mission-control-tools 0.5.0.
+- **CI:** one job fills a complete offline dependency cache for the rest of the
+  workflow, and sbt 2 stores its task disk cache with a weekly rotation on `main`.
+
+While the version is 0.x, a minor release can contain breaking changes. Scala and Kyo
+stay on 3.9.0 and 1.0.0-RC7.
+
+### Breaking changes
+
+- Replace Either with kyo.Result across fallible contracts and parsers ([#23](https://github.com/moonrockz/eventing-scala/pull/23))
+
+### Bug fixes
+
+- *(docs)* Patch Scaladoc 3.9.0 navigation script and guide highlighting ([#22](https://github.com/moonrockz/eventing-scala/pull/22)) by @DamianReeves
+
+### Refactoring
+
+- [**breaking**] Replace Either with kyo.Result across fallible contracts and parsers ([#23](https://github.com/moonrockz/eventing-scala/pull/23)) by @DamianReeves
+
+### Build and CI
+
+- Complete offline dependency cache and sbt 2 hermetic task disk cache ([#20](https://github.com/moonrockz/eventing-scala/pull/20)) by @DamianReeves
+
+### Maintenance
+
+- *(factory)* Integrate managed Mission Control 0.16.0 and tools 0.5.0 software factory ([#21](https://github.com/moonrockz/eventing-scala/pull/21)) by @DamianReeves
+
+**Full changelog**: https://github.com/moonrockz/eventing-scala/compare/v0.5.0...v0.6.0
+
+
+
+
 ## [0.5.0] - 2026-12-12
 
 This is the first release of Eventing for Scala on Maven Central. It brings the Event Sourcing
