@@ -1,0 +1,45 @@
+{
+  "format": 1,
+  "bundle": "factory",
+  "tool": "moonrockz/mission-control-tools",
+  "version": "0.5.0",
+  "selection": {
+    "agents": [
+      "claude",
+      "codex",
+      "cursor",
+      "antigravity"
+    ],
+    "profile": [
+      "scala3-sbt-kyo"
+    ]
+  },
+  "files": {
+    ".agents/factory/SOFTWARE_FACTORY.template.md": "a009067904b659b9d2fd64756aeafa368bdcdff255fbc88c6c87f143c5d2179e",
+    ".agents/factory/profile.md": "6e5eb060639ce14114e621024f72904656f7e442bf6cd72accac103b99bc4bfe",
+    ".agents/skills/adversarial-review/SKILL.md": "02aa18d99568c8807bcbb7d8f10160e43d926a1156f08460ebbaa2f29e44e185",
+    ".agents/skills/code-review/SKILL.md": "13939146f67e62a579f76a27026b91b23ce018e85e914ba7e546fd6782e9866f",
+    ".agents/skills/delivery-manager/SKILL.md": "1e9710a9d842018f3e5646c263b69c7393b8df65aeead0512e6b10fb97e7b0ec",
+    ".agents/skills/delivery-manager/references/signals.md": "5c2f57d95c3a46bdf2a4a2729ba3952ef8c6968f9f383c399a8632fa3c6dcb8b",
+    ".agents/skills/domain-language/SKILL.md": "6d3ab574d37965c71df43402cf48e97ce19e981311643a20497fd61a2c2b9ce8",
+    ".agents/skills/mission-control/SKILL.md": "f732445a0b794263a5af732813a3db5bac4e1259a1c5e8dd3f72a78cf6d13cbc",
+    ".agents/skills/test-director/SKILL.md": "af833f306b7b8c3ac1dba44068e35f2e0f7cadd2236aa3cf49568149e21c22d2",
+    ".agents/skills/test-director/references/contracts-and-proofs.md": "5a8f58fd5964ab72981fcbbb950a035eac992fb7c41698570c76b52f4e3fe370",
+    ".agents/skills/test-director/references/focused-mode.md": "8986c4e87e389d3720875dd5418b1041f105951e689f3a878f2807a8da543743",
+    ".agents/skills/test-director/references/non-negotiables.md": "d2bd4857465bad12af7b09330fb46f58f55e7c84d0abdac84323be25b48c01d9",
+    ".agents/skills/test-director/references/rapid-prototyping-mode.md": "580efb7fdc160b547ed4fe963149650ed52d60720c0a3a6850fbf33803bb40f0",
+    ".agents/skills/test-director/references/strict-mode.md": "149cf8145f4a6340bd01a4b60956eee489a3fda96a1ff3b086d669eb1568526c",
+    ".claude/skills/adversarial-review/SKILL.md": "12ed448b2b9ddf495b9d53c6bb2a8a396b584ebb19f71a4a1cb30a83c1bfbdc2",
+    ".claude/skills/code-review/SKILL.md": "820d0e31eeca4786fcb58b66f7b495dbb7a73f2c86cfc482ef026768ceab8f80",
+    ".claude/skills/delivery-manager/SKILL.md": "4b28fc5384aeb2a490fbdd7e3dbbbe8b51830e173e214facdb820d1648e66350",
+    ".claude/skills/domain-language/SKILL.md": "95dfc6c127baa8162bc8290c7f48e16e65444ca3ab946a206ad3fc204f094e16",
+    ".claude/skills/mission-control/SKILL.md": "89fbd340bde2b6662da1f68f694d487f1b18b08d0fe31b69ea9a434322d2069d",
+    ".claude/skills/test-director/SKILL.md": "7f6289f44422a09a3ce1e35e1566b4a9a4f863ae02ae0046cd2de524da5bbb0c",
+    ".cursor/skills/adversarial-review/SKILL.md": "12ed448b2b9ddf495b9d53c6bb2a8a396b584ebb19f71a4a1cb30a83c1bfbdc2",
+    ".cursor/skills/code-review/SKILL.md": "820d0e31eeca4786fcb58b66f7b495dbb7a73f2c86cfc482ef026768ceab8f80",
+    ".cursor/skills/delivery-manager/SKILL.md": "4b28fc5384aeb2a490fbdd7e3dbbbe8b51830e173e214facdb820d1648e66350",
+    ".cursor/skills/domain-language/SKILL.md": "95dfc6c127baa8162bc8290c7f48e16e65444ca3ab946a206ad3fc204f094e16",
+    ".cursor/skills/mission-control/SKILL.md": "89fbd340bde2b6662da1f68f694d487f1b18b08d0fe31b69ea9a434322d2069d",
+    ".cursor/skills/test-director/SKILL.md": "7f6289f44422a09a3ce1e35e1566b4a9a4f863ae02ae0046cd2de524da5bbb0c"
+  }
+}

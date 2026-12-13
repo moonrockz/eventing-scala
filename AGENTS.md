@@ -17,10 +17,10 @@ Read these files when your task enters their area:
 | When your task involves | Read |
 | --- | --- |
 | The parts of the factory, the stages of a change, delivery flows and campaigns | [SOFTWARE_FACTORY.md](SOFTWARE_FACTORY.md) |
-| Mission Control commands, the factory ledger and the shared conventions | [.agents/skills/mission-control/SKILL.md](.agents/skills/mission-control/SKILL.md) |
+| Mission Control usage, language profile, and local factory rules | [.agents/skills/mission-control/SKILL.md](.agents/skills/mission-control/SKILL.md), [.agents/factory/profile.md](.agents/factory/profile.md), and [.agents/factory/local.md](.agents/factory/local.md) |
 | Writing, designing, or refactoring Scala code or tests | [CODING_STANDARDS.md](CODING_STANDARDS.md) |
 | Scala 3, sbt 2 and Kyo idioms | [.agents/skills/scala-kyo-guide/SKILL.md](.agents/skills/scala-kyo-guide/SKILL.md) |
-| Porting a capability from moonrockz/eventing | [PORTING.md](PORTING.md) and [.agents/skills/porting/SKILL.md](.agents/skills/porting/SKILL.md) |
+| Porting a capability from moonrockz/eventing | [openspec/port.yaml](openspec/port.yaml), [PORTING.md](PORTING.md) and [.agents/skills/porting/SKILL.md](.agents/skills/porting/SKILL.md) |
 | Planning or running tests, or choosing a verification mode | [.agents/skills/test-director/SKILL.md](.agents/skills/test-director/SKILL.md) |
 | Reviewing a diff, branch, or pull request | [.agents/skills/code-review/SKILL.md](.agents/skills/code-review/SKILL.md) |
 | Trying to prove a proposal, design, plan or claim wrong | [.agents/skills/adversarial-review/SKILL.md](.agents/skills/adversarial-review/SKILL.md) |
@@ -74,17 +74,16 @@ Every non-trivial feature, public API change or ported capability moves through 
 | `mise run check` | The `Strict` gate: lint, validate, build and test |
 | `mise run format` | Format the Scala sources and the sbt build |
 | `mise run lint` | `scalafmt` checks and yamllint |
-| `mise run validate` | OpenSpec schema and all specs and changes, in strict mode |
+| `mise run validate` | OpenSpec, Mission Control factory bundles, `port:status`, contracts, and release self-tests |
+| `mise run factory:converge` | Report Git delivery convergence facts against `origin/main` |
+| `mise run factory` / `factory:brief` / `factory:summary` | Mission Control factory situation and verification ledger |
+| `mise run port:status` | Validate `openspec/port.yaml` and target specs offline |
 | `mise run build` / `mise run test` | Compile every module with tests / run every test suite |
 | `mise run release:prepare -- X.Y.Z` | Prepare `release/vX.Y.Z` (`version.sbt`, `getting-started.md`, `CHANGELOG.md`) |
 | `mise run release:validate -- X.Y.Z` | Validate release version, finished changelog highlights, and docs alignment |
 | `mise run release:status` | Verify GitHub Release and all 25 Maven Central POMs |
-| `mise run openspec:setup` | Check the schema and regenerate the `openspec-*` skills |
+| `mise run openspec:setup` | Check the schema snapshot and regenerate the `openspec-*` skills |
 | `mise exec -- mission-control web .` | Open this repository in the Mission Control web UI |
-
-The factory ledger tasks (`factory`, `factory:brief`, `factory:summary`) come with the first
-`mission-control-tools` release that has the `factory` command group. See the
-[mission-control skill](.agents/skills/mission-control/SKILL.md#factory-situation-ledger).
 
 ## Verification modes
 
@@ -119,10 +118,12 @@ change, its `specs/`, `design.md` and `tasks.md` win over a scratch plan in `.de
 
 ## OpenSpec (`moonrockz-design`) and Beads (`bd`)
 
-- `openspec/specs/` holds accepted requirements, `openspec/changes/` holds change proposals, and
-  `openspec/schemas/moonrockz-design/` holds the schema from the Mission Control tools release
-  (`moonrockz-design.zip`). Do not edit the schema files by hand.
-- Run `mise run openspec:setup` to regenerate the `openspec-*` skills. Never hand-edit them.
+- `openspec/` holds accepted requirements (`openspec/specs/`), change proposals (`openspec/changes/`),
+  the cross-language port manifest (`openspec/port.yaml`), and the lock-managed `moonrockz-design`
+  schema (`openspec/schemas/moonrockz-design/`, locked in `openspec/extensions.lock.json`). Do not
+  edit managed schema files by hand; update via `mission-control-tools openspec install`.
+- Run `mise run openspec:setup` (`mission-control-tools openspec setup`) to verify the schema
+  snapshot and regenerate the `openspec-*` skills. Never hand-edit them.
 - Beads tracks all implementation work. The database is `eventing_scala` with the issue prefix
   `eventing-scala`. Sync it with `git+https://github.com/moonrockz/eventing-scala.git`
   (`refs/dolt/data`) through `bd dolt pull` and `bd dolt push`. On a fresh clone, run
@@ -130,10 +131,13 @@ change, its `specs/`, `design.md` and `tasks.md` win over a scratch plan in `.de
 
 ## Skills, agents and wrappers
 
-Canonical skills are in `.agents/skills/`. They are the single source of truth. Codex and Cursor
-read `.agents/skills/` directly. Each `.claude/skills/<name>` entry is a link to
-`.agents/skills/<name>`. Each agent file below only points to its skill. Change rules only in
-`CODING_STANDARDS.md`, `AGENTS.md`, `SOFTWARE_FACTORY.md` or `.agents/skills/`.
+Canonical skills live in `.agents/skills/`. The six portable Mission Control factory skills
+(`mission-control`, `test-director`, `code-review`, `adversarial-review`, `delivery-manager`,
+`domain-language`), `.agents/factory/profile.md` (`scala3-sbt-kyo`), and their `.claude/skills/` and
+`.cursor/skills/` wrappers are managed and locked in `.config/factory.lock.json` (verified by
+`mise run factory:check`). Local repository skills (`porting`, `scala-kyo-guide`, `release-manager`)
+are linked from `.claude/skills/`. Never hand-edit managed files; put local rules in `AGENTS.md`,
+`.agents/factory/local.md`, `CODING_STANDARDS.md`, or `SOFTWARE_FACTORY.md`.
 
 | Agent | Skill | Claude Code | Codex | Cursor |
 | --- | --- | --- | --- | --- |

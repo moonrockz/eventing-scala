@@ -14,7 +14,9 @@
 
 ## Decisions
 
-<!-- Follow a concrete user or system journey through the decisions below. Carry one worked example through the relevant stages and use diagrams where they clarify flow or boundaries. Keep this brief for small changes. -->
+<!-- Follow a concrete user or system journey through the decisions below. Carry one worked example through the relevant stages. Keep this brief for small changes. -->
+
+<!-- Supplement the prose with the diagrams that help readers. Use Mermaid state diagrams for state machines, Mermaid sequence diagrams for ordered interactions, flow diagrams for data flow, and BPMN for business processes. Explain the behavior and choices in prose. Place each diagram under a descriptive heading, link to that heading from the relevant prose, and use footnotes for supporting details or sources. -->
 
 ### AREA-1. <!-- Decision title -->
 

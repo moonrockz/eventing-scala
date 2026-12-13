@@ -213,17 +213,35 @@ artifacts:
       recovery paths. Organize the narrative around the behavior being designed,
       not the author's investigation history.
 
-      Use diagrams and worked examples where they clarify boundaries, state
-      transitions or data flow. Distinguish observed behavior, proposed interfaces
-      and assumptions. Scale this to the change: one paragraph and one example
+      Use worked examples where they clarify boundaries, state transitions or
+      data flow. Distinguish observed behavior, proposed interfaces and
+      assumptions. Scale this to the change: one paragraph and one example
       can suffice for a small change. Do not force personas, diagram quotas,
       extra sections or repeated motivation. Preserve required sections and
       decision identifiers, and keep normative contracts precise.
 
-      Write Markdown, not HTML. Follow the schema's design.md template:
-      - Use tables, fenced code blocks with a language, and Mermaid or text
-        diagrams where they help a reviewer.
-      - Keep links to proposal.md, tasks.md and change-local specs relative.
+      Write Markdown and follow the schema's design.md template. Use tables and
+      fenced code blocks with a language where helpful. Keep links to
+      proposal.md, tasks.md and change-local specs relative.
+
+      Use diagrams to supplement the prose. Explain the behavior, decisions and
+      constraints in prose so readers can understand them with the diagrams
+      hidden. Choose the diagram type that fits the subject.
+      - Use a Mermaid `stateDiagram-v2` for state machines. Show the states and
+        the events that cause transitions.
+      - Use a Mermaid `sequenceDiagram` when the order of interactions between
+        participants matters.
+      - Use a flow diagram, such as a Mermaid `flowchart`, to show where data
+        comes from, how it changes and where it goes.
+      - Use Business Process Model and Notation (BPMN) for business processes.
+        Embed a rendered diagram and link to the model source if available.
+
+      Place each diagram under a descriptive Markdown heading, such as
+      `#### Instance lifecycle`. Link to the heading from the prose that
+      explains the diagram, for example `[Instance lifecycle](#instance-lifecycle)`.
+      Use footnotes for sources or supporting details where useful. Keep the
+      prose near the relevant diagram and use the same terms in both. Use only
+      the diagrams that help readers.
 
       The tasks artifact requires design, so always create design.md. Keep it
       brief for simple work; expand these cases:

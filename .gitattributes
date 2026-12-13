@@ -1,3 +1,8 @@
 * text=auto eol=lf
 # Released by Mission Control and compared byte for byte.
-openspec/schemas/** text eol=lf
+.agents/skills/** text eol=lf
+.agents/factory/** text eol=lf
+.claude/skills/** text eol=lf
+.cursor/skills/** text eol=lf
+.grok/skills/** text eol=lf
+openspec/schemas/moonrockz-design/** text eol=lf
