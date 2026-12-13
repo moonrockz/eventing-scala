@@ -19,56 +19,48 @@ import scala.scalajs.js as sjs
 
 class BrowserIdbBackendTest extends Test:
 
-  private val fixedTs: Timestamp =
-    Timestamp.parse(1_700_000_000_000L).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustOk[E, A](res: Result[E, A]): A =
+    res match
+      case Result.Success(v) => v
+      case Result.Failure(e) => throw new AssertionError(e.toString)
+      case Result.Panic(ex)  => throw new AssertionError(ex.toString, ex)
+
+  private val fixedTs: Timestamp = mustOk(Timestamp.parse(1_700_000_000_000L))
   private val fixedClock: EventClock = EventClock.fixed(fixedTs)
 
-  private def mustDbName(s: String): IndexedDbName =
-    IndexedDbName.parse(s) match
-      case Right(v) => v
-      case Left(e)  => throw new AssertionError(e.toString)
+  private def mustDbName(s: String): IndexedDbName = mustOk(IndexedDbName.parse(s))
 
-  private def mustStoreName(s: String): ObjectStoreName =
-    ObjectStoreName.parse(s) match
-      case Right(v) => v
-      case Left(e)  => throw new AssertionError(e.toString)
+  private def mustStoreName(s: String): ObjectStoreName = mustOk(ObjectStoreName.parse(s))
 
-  private def mustSchemaVer(v: Long): IndexedDbSchemaVersion =
-    IndexedDbSchemaVersion.parse(v) match
-      case Right(ok) => ok
-      case Left(e)   => throw new AssertionError(e.toString)
+  private def mustSchemaVer(v: Long): IndexedDbSchemaVersion = mustOk(
+    IndexedDbSchemaVersion.parse(v)
+  )
 
-  private def mustStreamId(s: String): StreamId =
-    StreamId.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustStreamId(s: String): StreamId = mustOk(StreamId.parse(s))
 
-  private def mustStreamType(s: String): StreamType =
-    StreamType.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustStreamType(s: String): StreamType = mustOk(StreamType.parse(s))
 
-  private def mustEventId(s: String): EventId =
-    EventId.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustEventId(s: String): EventId = mustOk(EventId.parse(s))
 
-  private def mustEventType(s: String): EventType =
-    EventType.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustEventType(s: String): EventType = mustOk(EventType.parse(s))
 
-  private def mustGlobalPos(v: Long): GlobalPosition =
-    GlobalPosition.parse(v).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustGlobalPos(v: Long): GlobalPosition = mustOk(GlobalPosition.parse(v))
 
-  private def mustStreamVer(v: Long): StreamVersion =
-    StreamVersion.parse(v).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustStreamVer(v: Long): StreamVersion = mustOk(StreamVersion.parse(v))
 
   private def makeConfig(
       db: String,
       schemaVersion: Long = 1L,
       stores: Chunk[String] = Chunk.empty
   ): IndexedDbConfig =
-    IndexedDbConfig
-      .parse(
+    mustOk(
+      IndexedDbConfig.parse(
         database = mustDbName(db),
         clock = fixedClock,
         schemaVersion = mustSchemaVer(schemaVersion),
         projectionStores = stores.map(s => ProjectionStoreSpec(mustStoreName(s)))
       )
-      .fold(e => throw new AssertionError(e.toString), identity)
+    )
 
   private def sampleEvent(
       gp: Long,
@@ -89,7 +81,7 @@ class BrowserIdbBackendTest extends Test:
       metadata = EventMetadata.empty,
       data = Payload.Json(Structure.Value.Integer(gp))
     )
-    IdbEventRecord.fromStoredEvent(ev).fold(e => throw new AssertionError(e.toString), identity)
+    mustOk(IdbEventRecord.fromStoredEvent(ev))
 
   "BrowserIdbBackend open guards covering all 8 IndexedDbOpenError variants" - {
     "reports Unavailable when IDBFactory is missing" in {
@@ -461,11 +453,11 @@ class BrowserIdbBackendTest extends Test:
         assert(extReason == Maybe.Present(IndexedDbCloseReason.VersionChange))
         assert(b1ReasonAfterExplicit == Maybe.Present(IndexedDbCloseReason.VersionChange))
         assert(badBinPayload match
-          case Left(EventStoreError.StorageError(_)) => true
-          case _                                     => false)
+          case Result.Failure(EventStoreError.StorageError(_)) => true
+          case _                                               => false)
         assert(dualTagProj match
-          case Left(EventStoreError.StorageError(_)) => true
-          case _                                     => false)
+          case Result.Failure(EventStoreError.StorageError(_)) => true
+          case _                                               => false)
     }
   }
 
@@ -650,12 +642,14 @@ class BrowserIdbBackendTest extends Test:
             Chunk(IdbSchemaConstants.eventsStoreName, "proj_a"),
             IdbTxMode.ReadWrite(IdbDurability.Strict)
           ) { () =>
-            val boundClosed = IdbKeyRange
-              .bound(IdbTxKey.Str("k1"), IdbTxKey.Str("k3"), lowerOpen = false, upperOpen = false)
-              .fold(e => throw new AssertionError(e.toString), identity)
-            val boundOpen = IdbKeyRange
-              .bound(IdbTxKey.Str("k1"), IdbTxKey.Str("k3"), lowerOpen = true, upperOpen = true)
-              .fold(e => throw new AssertionError(e.toString), identity)
+            val boundClosed = mustOk(
+              IdbKeyRange
+                .bound(IdbTxKey.Str("k1"), IdbTxKey.Str("k3"), lowerOpen = false, upperOpen = false)
+            )
+            val boundOpen = mustOk(
+              IdbKeyRange
+                .bound(IdbTxKey.Str("k1"), IdbTxKey.Str("k3"), lowerOpen = true, upperOpen = true)
+            )
             IdbTxStep.Batch(
               Chunk(
                 IdbTxRequest.Put(

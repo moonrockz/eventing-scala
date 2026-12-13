@@ -1,5 +1,6 @@
 package moonrockz.eventing.sqlite
 
+import kyo.Result
 import kyo.test.*
 import kyo.test.prop.*
 
@@ -46,7 +47,7 @@ class SqliteConfigLaws extends PropertyTest[Any]:
   "SqliteFilePath laws" - {
     "round-trips any valid non-reserved path without control chars, surrogates, or edge whitespace" - {
       forAll(genValidPath) { raw =>
-        assert(SqliteFilePath.parse(raw).map(_.value) == Right(raw))
+        assert(SqliteFilePath.parse(raw).map(_.value) == Result.succeed(raw))
       }
     }
 
@@ -56,10 +57,12 @@ class SqliteConfigLaws extends PropertyTest[Any]:
         val leading = s"$ws$raw"
         val trailing = s"$raw$ws"
         assert(
-          SqliteFilePath.parse(leading) == Left(SqliteConfigError.InvalidPathWhitespace(leading))
+          SqliteFilePath.parse(leading) ==
+            Result.fail(SqliteConfigError.InvalidPathWhitespace(leading))
         )
         assert(
-          SqliteFilePath.parse(trailing) == Left(SqliteConfigError.InvalidPathWhitespace(trailing))
+          SqliteFilePath.parse(trailing) ==
+            Result.fail(SqliteConfigError.InvalidPathWhitespace(trailing))
         )
       }
     }
@@ -67,9 +70,15 @@ class SqliteConfigLaws extends PropertyTest[Any]:
     "Ordering[SqliteFilePath] satisfies total-order reflexivity, antisymmetry, and transitivity" - {
       forAll(genValidPath, genValidPath, genValidPath) { (aRaw, bRaw, cRaw) =>
         val ord = summon[Ordering[SqliteFilePath]]
-        val a = SqliteFilePath.parse(aRaw).fold(e => throw new AssertionError(e.toString), identity)
-        val b = SqliteFilePath.parse(bRaw).fold(e => throw new AssertionError(e.toString), identity)
-        val c = SqliteFilePath.parse(cRaw).fold(e => throw new AssertionError(e.toString), identity)
+        val a = SqliteFilePath
+          .parse(aRaw)
+          .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
+        val b = SqliteFilePath
+          .parse(bRaw)
+          .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
+        val c = SqliteFilePath
+          .parse(cRaw)
+          .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
         assert(ord.compare(a, a) == 0)
         assert(math.signum(ord.compare(a, b)) == -math.signum(ord.compare(b, a)))
         val sorted = List(a, b, c).sorted(using ord)
@@ -83,20 +92,20 @@ class SqliteConfigLaws extends PropertyTest[Any]:
   "BusyTimeout laws" - {
     "accepts every millisecond value in 0..3_600_000" - {
       forAll(genIntRange(0, BusyTimeout.maxMillis)) { ms =>
-        assert(BusyTimeout.parse(ms).map(_.millis) == Right(ms))
+        assert(BusyTimeout.parse(ms).map(_.millis) == Result.succeed(ms))
       }
     }
 
     "rejects every negative millisecond value" - {
       forAll(genIntRange(Int.MinValue, -1)) { ms =>
-        assert(BusyTimeout.parse(ms) == Left(SqliteConfigError.NegativeBusyTimeout(ms)))
+        assert(BusyTimeout.parse(ms) == Result.fail(SqliteConfigError.NegativeBusyTimeout(ms)))
       }
     }
 
     "rejects every millisecond value above maxMillis" - {
       forAll(genIntRange(BusyTimeout.maxMillis + 1, Int.MaxValue)) { ms =>
         assert(
-          BusyTimeout.parse(ms) == Left(
+          BusyTimeout.parse(ms) == Result.fail(
             SqliteConfigError.BusyTimeoutTooLarge(ms, BusyTimeout.maxMillis)
           )
         )
@@ -110,9 +119,15 @@ class SqliteConfigLaws extends PropertyTest[Any]:
         genIntRange(0, BusyTimeout.maxMillis)
       ) { (aRaw, bRaw, cRaw) =>
         val ord = summon[Ordering[BusyTimeout]]
-        val a = BusyTimeout.parse(aRaw).fold(e => throw new AssertionError(e.toString), identity)
-        val b = BusyTimeout.parse(bRaw).fold(e => throw new AssertionError(e.toString), identity)
-        val c = BusyTimeout.parse(cRaw).fold(e => throw new AssertionError(e.toString), identity)
+        val a = BusyTimeout
+          .parse(aRaw)
+          .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
+        val b = BusyTimeout
+          .parse(bRaw)
+          .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
+        val c = BusyTimeout
+          .parse(cRaw)
+          .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
         assert(ord.compare(a, a) == 0)
         assert(math.signum(ord.compare(a, b)) == -math.signum(ord.compare(b, a)))
         val sorted = List(a, b, c).sorted(using ord)

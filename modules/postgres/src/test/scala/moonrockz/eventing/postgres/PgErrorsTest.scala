@@ -3,6 +3,7 @@ package moonrockz.eventing.postgres
 import kyo.Chunk
 import kyo.Duration
 import kyo.Maybe
+import kyo.Result
 import kyo.SqlConnectionAcquireTimeoutException
 import kyo.SqlConnectionAuthenticationFailedException
 import kyo.SqlConnectionClosedException
@@ -23,19 +24,24 @@ import moonrockz.eventing.StreamId
 import moonrockz.eventing.StreamVersion
 
 class PgErrorsTest extends Test:
-  private def unwrap[E, A](either: Either[E, A]): A =
-    either.fold(e => throw new AssertionError(e.toString), identity)
+  private def unwrap[E, A](result: Result[E, A]): A =
+    result match
+      case Result.Success(v)   => v
+      case Result.Failure(err) => throw new AssertionError(err.toString)
+      case Result.Panic(cause) => throw cause
 
   "SqlState and PgErrors.classifyServerError" - {
     "validates 5-character uppercase [0-9A-Z] SQLSTATE codes and rejects invalid inputs" in {
-      assert(SqlState.parse("23505") == Right(SqlState.uniqueViolation))
-      assert(SqlState.parse("25P02") == Right(SqlState.inFailedSqlTransaction))
-      assert(SqlState.parse("40001") == Right(SqlState.serializationFailure))
-      assert(SqlState.parse("40P01") == Right(SqlState.deadlockDetected))
-      assert(SqlState.parse("") == Left(SqlStateError.InvalidLength("", 0)))
-      assert(SqlState.parse("2350") == Left(SqlStateError.InvalidLength("2350", 4)))
-      assert(SqlState.parse("235050") == Left(SqlStateError.InvalidLength("235050", 6)))
-      assert(SqlState.parse("25p02") == Left(SqlStateError.InvalidCharacter("25p02", 'p')))
+      assert(SqlState.parse("23505") == Result.Success(SqlState.uniqueViolation))
+      assert(SqlState.parse("25P02") == Result.Success(SqlState.inFailedSqlTransaction))
+      assert(SqlState.parse("40001") == Result.Success(SqlState.serializationFailure))
+      assert(SqlState.parse("40P01") == Result.Success(SqlState.deadlockDetected))
+      assert(SqlState.parse("") == Result.Failure(SqlStateError.InvalidLength("", 0)))
+      assert(SqlState.parse("2350") == Result.Failure(SqlStateError.InvalidLength("2350", 4)))
+      assert(SqlState.parse("235050") == Result.Failure(SqlStateError.InvalidLength("235050", 6)))
+      assert(
+        SqlState.parse("25p02") == Result.Failure(SqlStateError.InvalidCharacter("25p02", 'p'))
+      )
       assert(SqlState.parseOptional(Maybe.empty) == Maybe.empty)
       assert(SqlState.parseOptional(Maybe.Present("bad")) == Maybe.empty)
       assert(
@@ -119,15 +125,21 @@ class PgErrorsTest extends Test:
         PgErrors.classifySqlException(serEx) == Maybe.Present(PgErrorClass.TransientConcurrency)
       )
 
-      assert(PgAppendStatus.parse("ok") == Right(PgAppendStatus.Ok))
-      assert(PgAppendStatus.parse("idempotent") == Right(PgAppendStatus.Idempotent))
-      assert(PgAppendStatus.parse("conflict") == Right(PgAppendStatus.Conflict))
-      assert(PgAppendStatus.parse("archived") == Right(PgAppendStatus.Archived))
+      assert(PgAppendStatus.parse("ok") == Result.Success(PgAppendStatus.Ok))
+      assert(PgAppendStatus.parse("idempotent") == Result.Success(PgAppendStatus.Idempotent))
+      assert(PgAppendStatus.parse("conflict") == Result.Success(PgAppendStatus.Conflict))
+      assert(PgAppendStatus.parse("archived") == Result.Success(PgAppendStatus.Archived))
       assert(
-        PgAppendStatus.parse("invalid_stream_type") == Right(PgAppendStatus.InvalidStreamType)
+        PgAppendStatus.parse("invalid_stream_type") == Result.Success(
+          PgAppendStatus.InvalidStreamType
+        )
       )
-      assert(PgAppendStatus.parse("duplicate_event_id") == Right(PgAppendStatus.DuplicateEventId))
-      assert(PgAppendStatus.parse("unknown_status").isLeft)
+      assert(
+        PgAppendStatus.parse("duplicate_event_id") == Result.Success(
+          PgAppendStatus.DuplicateEventId
+        )
+      )
+      assert(PgAppendStatus.parse("unknown_status").isFailure)
 
       val deadlockEx = SqlServerDeadlockException(
         sqlState = "40P01",

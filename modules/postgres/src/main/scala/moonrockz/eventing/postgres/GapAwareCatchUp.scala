@@ -5,6 +5,7 @@ import kyo.Async
 import kyo.AtomicRef
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import kyo.Sync
 import kyo.`<`
 import moonrockz.eventing.BatchSize
@@ -156,15 +157,14 @@ final class GapAwareCatchUp[E] private (
       case Maybe.Absent =>
         Abort.fail(EventStoreError.StorageError("SELECT pg_current_xact_id() returned no row"))
       case Maybe.Present(row) =>
-        PgCodec.readRequiredString(row, 0).flatMap {
-          case Left(err)  => Abort.fail(err)
-          case Right(raw) =>
-            Abort.get(
-              PgXid8
-                .parse(raw)
-                .left
-                .map(e => EventStoreError.StorageError(s"corrupt pg_current_xact_id '$raw': $e"))
-            )
+        PgCodec.readRequiredString(row, 0).flatMap(Abort.get).flatMap { raw =>
+          Abort.get(
+            PgXid8
+              .parse(raw)
+              .mapFailure(e =>
+                EventStoreError.StorageError(s"corrupt pg_current_xact_id '$raw': $e")
+              )
+          )
         }
     }
 
@@ -208,20 +208,17 @@ final class GapAwareCatchUp[E] private (
       xmin <- Abort.get(
         PgXid8
           .parse(xminRaw)
-          .left
-          .map(e => EventStoreError.StorageError(s"corrupt pg_snapshot_xmin '$xminRaw': $e"))
+          .mapFailure(e => EventStoreError.StorageError(s"corrupt pg_snapshot_xmin '$xminRaw': $e"))
       )
       xmax <- Abort.get(
         PgXid8
           .parse(xmaxRaw)
-          .left
-          .map(e => EventStoreError.StorageError(s"corrupt pg_snapshot_xmax '$xmaxRaw': $e"))
+          .mapFailure(e => EventStoreError.StorageError(s"corrupt pg_snapshot_xmax '$xmaxRaw': $e"))
       )
       snapshot <- Abort.get(
         PgTxSnapshot
           .parse(xmin, xmax)
-          .left
-          .map(e => EventStoreError.StorageError(s"corrupt PostgreSQL snapshot bounds: $e"))
+          .mapFailure(e => EventStoreError.StorageError(s"corrupt PostgreSQL snapshot bounds: $e"))
       )
       firstSeqOpt <- PgCodec.readOptionalLong(first, 2).flatMap(Abort.get)
       events <- firstSeqOpt match
@@ -252,13 +249,14 @@ final class GapAwareCatchUp[E] private (
     def loop(
         idx: Int,
         acc: List[StoredEvent[E]]
-    ): Either[EventStoreError, Chunk[StoredEvent[E]]] =
-      if idx >= n then Right(Chunk.from(acc.reverse))
+    ): Result[EventStoreError, Chunk[StoredEvent[E]]] =
+      if idx >= n then Result.succeed(Chunk.from(acc.reverse))
       else
         val ev = rawEvents(idx)
         codec.decodeStored(ev) match
-          case Left(err)          => Left(EventStoreError.CodecError(err))
-          case Right(domainEvent) =>
+          case Result.Failure(err)         => Result.fail(EventStoreError.CodecError(err))
+          case panic: Result.Panic         => panic
+          case Result.Success(domainEvent) =>
             loop(idx + 1, domainEvent :: acc)
 
     Abort.get(loop(0, Nil))

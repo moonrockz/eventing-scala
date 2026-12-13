@@ -28,13 +28,13 @@ class PgLeaderCoordinationAcceptanceTest extends Test:
   private val rawPayloadCodec: EventCodec[Payload] =
     EventCodec.instance(
       encode = p =>
-        Right(
+        Result.succeed(
           EncodedEvent(
             eventType = PgTestSupport.must(moonrockz.eventing.EventType.parse("Raw")),
             payload = p
           )
         ),
-      decode = (_, p) => Right(p)
+      decode = (_, p) => Result.succeed(p)
     )
 
   "PostgreSQL dedicated-session advisory lock leader coordination" - {

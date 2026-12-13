@@ -4,6 +4,7 @@ import kyo.Abort
 import kyo.Async
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import kyo.Sync
 import kyo.`<`
 import moonrockz.eventing.EventClock
@@ -126,13 +127,13 @@ object IdbKeyRange:
       upper: IdbTxKey,
       lowerOpen: Boolean = false,
       upperOpen: Boolean = false
-  ): Either[IndexedDbCodecError, IdbKeyRange] =
+  ): Result[IndexedDbCodecError, IdbKeyRange] =
     val c = summon[Ordering[IdbTxKey]].compare(lower, upper)
     if c > 0 then
-      Left(IndexedDbCodecError.InvalidKeyRange("lower bound is greater than upper bound"))
+      Result.fail(IndexedDbCodecError.InvalidKeyRange("lower bound is greater than upper bound"))
     else if c == 0 && (lowerOpen || upperOpen) then
-      Left(IndexedDbCodecError.InvalidKeyRange("equal bounds cannot have an open endpoint"))
-    else Right(new Bound(lower, upper, lowerOpen, upperOpen))
+      Result.fail(IndexedDbCodecError.InvalidKeyRange("equal bounds cannot have an open endpoint"))
+    else Result.succeed(new Bound(lower, upper, lowerOpen, upperOpen))
 end IdbKeyRange
 
 /** Typed record persisted inside an IndexedDB object store. */

@@ -1,5 +1,8 @@
 package moonrockz.eventing.jsonl
 
+import JsonlTestSupport.*
+
+import kyo.Result
 import kyo.test.*
 import kyo.test.prop.*
 import moonrockz.eventing.ProjectionName
@@ -96,21 +99,21 @@ class ConfigAndStemLaws extends PropertyTest[Any]:
         Gen.oneOf(controlChars*),
         Gen.oneOf(sourceWhitespaces*)
       ) { (valid, ctrl, ws) =>
-        assert(JsonlRootDir.parse("") == Left(JsonlConfigError.EmptyRootDir))
-        assert(JsonlRootDir.parse(valid).map(_.value) == Right(valid))
+        assert(JsonlRootDir.parse("") == Result.Failure(JsonlConfigError.EmptyRootDir))
+        assert(JsonlRootDir.parse(valid).map(_.value) == Result.Success(valid))
         val withCtrlAndWs = s"$ws$valid$ctrl"
         assert(
-          JsonlRootDir.parse(withCtrlAndWs) == Left(
+          JsonlRootDir.parse(withCtrlAndWs) == Result.Failure(
             JsonlConfigError.InvalidRootDirControlChar(withCtrlAndWs)
           )
         )
         assert(
-          JsonlRootDir.parse(s"$ws$valid") == Left(
+          JsonlRootDir.parse(s"$ws$valid") == Result.Failure(
             JsonlConfigError.InvalidRootDirWhitespace(s"$ws$valid")
           )
         )
         assert(
-          JsonlRootDir.parse(s"$valid$ws") == Left(
+          JsonlRootDir.parse(s"$valid$ws") == Result.Failure(
             JsonlConfigError.InvalidRootDirWhitespace(s"$valid$ws")
           )
         )
@@ -120,10 +123,14 @@ class ConfigAndStemLaws extends PropertyTest[Any]:
     "LockTimeout accepts 0..3_600_000 and rejects outside" - {
       forAll(genIntRange(-10_000, 3_610_000)) { ms =>
         val parsed = LockTimeout.parse(ms)
-        if ms < 0 then assert(parsed == Left(JsonlConfigError.NegativeLockTimeout(ms)))
+        if ms < 0 then assert(parsed == Result.Failure(JsonlConfigError.NegativeLockTimeout(ms)))
         else if ms > LockTimeout.maxMillis then
-          assert(parsed == Left(JsonlConfigError.LockTimeoutTooLarge(ms, LockTimeout.maxMillis)))
-        else assert(parsed.map(_.millis) == Right(ms))
+          assert(
+            parsed == Result.Failure(
+              JsonlConfigError.LockTimeoutTooLarge(ms, LockTimeout.maxMillis)
+            )
+          )
+        else assert(parsed.map(_.millis) == Result.Success(ms))
       }
     }
 
@@ -131,20 +138,28 @@ class ConfigAndStemLaws extends PropertyTest[Any]:
       forAll(genIntRange(-5_000, 3_610_000)) { ms =>
         val parsed = StaleLockTtl.parse(ms)
         if ms < StaleLockTtl.minMillis then
-          assert(parsed == Left(JsonlConfigError.StaleLockTtlTooSmall(ms, StaleLockTtl.minMillis)))
+          assert(
+            parsed == Result.Failure(
+              JsonlConfigError.StaleLockTtlTooSmall(ms, StaleLockTtl.minMillis)
+            )
+          )
         else if ms > StaleLockTtl.maxMillis then
-          assert(parsed == Left(JsonlConfigError.StaleLockTtlTooLarge(ms, StaleLockTtl.maxMillis)))
-        else assert(parsed.map(_.millis) == Right(ms))
+          assert(
+            parsed == Result.Failure(
+              JsonlConfigError.StaleLockTtlTooLarge(ms, StaleLockTtl.maxMillis)
+            )
+          )
+        else assert(parsed.map(_.millis) == Result.Success(ms))
       }
     }
 
     "SafeFileStem always produces deterministic, safe, bounded ASCII stems for scalar-valid IDs" - {
       forAll(genValidIdent) { raw =>
-        val sid = StreamId.parse(raw).toOption.get
-        val proj = ProjectionName.parse(raw).toOption.get
-        val stem1 = SafeFileStem.forStream(sid).toOption.get.value
-        val stem2 = SafeFileStem.forStream(sid).toOption.get.value
-        val pStem = SafeFileStem.forProjection(proj).toOption.get.value
+        val sid = StreamId.parse(raw).mustOk
+        val proj = ProjectionName.parse(raw).mustOk
+        val stem1 = SafeFileStem.forStream(sid).mustOk.value
+        val stem2 = SafeFileStem.forStream(sid).mustOk.value
+        val pStem = SafeFileStem.forProjection(proj).mustOk.value
         assert(stem1 == stem2)
         assert(pStem == stem1)
         assert(stem1.length <= 66)
@@ -158,18 +173,18 @@ class ConfigAndStemLaws extends PropertyTest[Any]:
         genIntRange(0xd800, 0xdfff).map(_.toChar)
       forAll(genValidIdent, genSurrogate) { (valid, surr) =>
         val injected = s"a$surr$valid"
-        val sid = StreamId.parse(injected).toOption.get
-        val proj = ProjectionName.parse(injected).toOption.get
-        assert(SafeFileStem.forStream(sid).isLeft)
-        assert(SafeFileStem.forProjection(proj).isLeft)
+        val sid = StreamId.parse(injected).mustOk
+        val proj = ProjectionName.parse(injected).mustOk
+        assert(SafeFileStem.forStream(sid).isFailure)
+        assert(SafeFileStem.forProjection(proj).isFailure)
       }
     }
 
     "SafeFileStem distinguishes case-only identifier variants" - {
       forAll(genAlphaLower) { lower =>
         val upper = lower.toUpperCase
-        val sLower = SafeFileStem.forStream(StreamId.parse(lower).toOption.get).toOption.get
-        val sUpper = SafeFileStem.forStream(StreamId.parse(upper).toOption.get).toOption.get
+        val sLower = SafeFileStem.forStream(StreamId.parse(lower).mustOk).mustOk
+        val sUpper = SafeFileStem.forStream(StreamId.parse(upper).mustOk).mustOk
         assert(sLower != sUpper)
       }
     }

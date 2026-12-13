@@ -2,6 +2,7 @@ package moonrockz.eventing.postgres
 
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import kyo.Span
 import kyo.Sql
 import kyo.SqlSchema
@@ -283,13 +284,13 @@ object PgParam:
     */
   private[postgres] def toBoundValues(
       params: Chunk[PgParam]
-  ): Either[EventStoreError, Chunk[Sql.BoundValue[?]]] =
+  ): Result[EventStoreError, Chunk[Sql.BoundValue[?]]] =
     @tailrec
     def loop(
         idx: Int,
         acc: List[Sql.BoundValue[?]]
-    ): Either[EventStoreError, Chunk[Sql.BoundValue[?]]] =
-      if idx >= params.length then Right(Chunk.from(acc.reverse))
+    ): Result[EventStoreError, Chunk[Sql.BoundValue[?]]] =
+      if idx >= params.length then Result.succeed(Chunk.from(acc.reverse))
       else
         params(idx) match
           case PgParam.Null =>
@@ -302,7 +303,7 @@ object PgParam:
             loop(idx + 1, Sql.BoundValue(v, SqlSchema.long, "INT8") :: acc)
           case PgParam.Float64(v) =>
             if v.isNaN || v.isInfinite then
-              Left(
+              Result.fail(
                 EventStoreError.CodecError(
                   CodecError.EncodeFailed("PostgreSQL FLOAT8 parameter must be finite")
                 )
@@ -310,7 +311,7 @@ object PgParam:
             else loop(idx + 1, Sql.BoundValue(v, SqlSchema.double, "FLOAT8") :: acc)
           case PgParam.Text(v) =>
             if containsNul(v) then
-              Left(
+              Result.fail(
                 EventStoreError.CodecError(
                   CodecError.EncodeFailed(
                     "PostgreSQL TEXT parameter cannot contain NUL (\\u0000)"
@@ -322,7 +323,7 @@ object PgParam:
             loop(idx + 1, Sql.BoundValue(Span.from(v.toArray), SqlSchema.spanByte, "BYTEA") :: acc)
           case PgParam.Json(v) =>
             if containsNul(v) then
-              Left(
+              Result.fail(
                 EventStoreError.CodecError(
                   CodecError.EncodeFailed(
                     "PostgreSQL JSONB parameter cannot contain NUL (\\u0000)"

@@ -2,6 +2,7 @@ package moonrockz.eventing.postgres
 
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import kyo.Structure
 import kyo.test.*
 import kyo.test.prop.*
@@ -17,8 +18,11 @@ import moonrockz.eventing.StreamVersion
 import moonrockz.eventing.Timestamp
 
 class SequenceGapTrackerLaws extends PropertyTest[Any]:
-  private def unwrap[E, A](either: Either[E, A]): A =
-    either.fold(e => throw new AssertionError(e.toString), identity)
+  private def unwrap[E, A](result: Result[E, A]): A =
+    result match
+      case Result.Success(v)   => v
+      case Result.Failure(err) => throw new AssertionError(err.toString)
+      case Result.Panic(cause) => throw cause
 
   private def genIntRange(min: Int, max: Int): Gen[Int] =
     val span = max.toLong - min.toLong + 1L
@@ -49,7 +53,7 @@ class SequenceGapTrackerLaws extends PropertyTest[Any]:
         val bBits = if bRaw == 0L then 1L else bRaw
         val a = unwrap(PgXid8.fromUnsignedLong(aBits))
         val b = unwrap(PgXid8.fromUnsignedLong(bBits))
-        assert(PgXid8.parse(a.asString) == Right(a))
+        assert(PgXid8.parse(a.asString) == Result.Success(a))
         assert(
           math.signum(a.compareTo(b)) == math.signum(java.lang.Long.compareUnsigned(aBits, bBits))
         )

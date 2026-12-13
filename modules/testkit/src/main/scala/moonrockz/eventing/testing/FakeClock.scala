@@ -3,6 +3,7 @@ package moonrockz.eventing.testing
 import kyo.<
 import kyo.Abort
 import kyo.AtomicLong
+import kyo.Result
 import kyo.Sync
 import moonrockz.eventing.EventClock
 import moonrockz.eventing.Timestamp
@@ -36,15 +37,17 @@ final case class FakeClock private (private val millisRef: AtomicLong):
       def loop: Timestamp < (Sync & Abort[FakeClockError]) =
         millisRef.get.flatMap { current =>
           FakeClock.toTimestamp(current).addMillis(millis) match
-            case Right(next) =>
+            case Result.Success(next) =>
               millisRef.compareAndSet(current, next.epochMillis).flatMap { updated =>
                 if updated then next
                 else loop
               }
-            case Left(TimestampError.Overflow(base, delta)) =>
+            case Result.Failure(TimestampError.Overflow(base, delta)) =>
               Abort.fail(FakeClockError.Overflow(base, delta))
-            case Left(TimestampError.Negative(_)) =>
+            case Result.Failure(TimestampError.Negative(_)) =>
               Abort.fail(FakeClockError.NegativeDelta(millis))
+            case Result.Panic(cause) =>
+              Abort.panic(cause)
         }
       loop
 

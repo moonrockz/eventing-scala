@@ -21,6 +21,10 @@ import scala.util.Try
 private[jsonl] object PlatformLock:
   private val crossFamilyPoll: Duration = 5.millis
 
+  private enum RunOnceOutcome[+A]:
+    case Completed(value: A)
+    case Retry
+
   private[jsonl] lazy val localHostname: String =
     Try {
       val osMod = js.Dynamic.global.require("node:os")
@@ -97,7 +101,7 @@ private[jsonl] object PlatformLock:
           }
       }
 
-    def runOnce: Either[Unit, A] < (Async & Abort[JsonlFsError]) =
+    def runOnce: RunOnceOutcome[A] < (Async & Abort[JsonlFsError]) =
       val lockWait: Path.LockWait =
         if timeout.millis == 0 then Path.LockWait.Immediate
         else Path.LockWait.Until(deadline)
@@ -128,14 +132,14 @@ private[jsonl] object PlatformLock:
             }
             .map { lockOutcome =>
               retryFlag.get.map { shouldRetry =>
-                if shouldRetry then Left(())
+                if shouldRetry then RunOnceOutcome.Retry
                 else
                   capturedRef.get.map {
                     case Maybe.Present(Result.Failure(bodyErr)) => Abort.fail(bodyErr)
                     case Maybe.Present(Result.Panic(cause))     => Abort.panic(cause)
                     case Maybe.Present(Result.Success(value))   =>
                       lockOutcome match
-                        case Result.Success(())  => Right(value)
+                        case Result.Success(())  => RunOnceOutcome.Completed(value)
                         case Result.Failure(err) =>
                           Abort.fail(OsFileSystem.mapPlatformLockErr(lockPath, timeout, err))
                         case Result.Panic(cause) => Abort.panic(cause)
@@ -161,8 +165,8 @@ private[jsonl] object PlatformLock:
     def attemptLoop: A < (Async & Abort[JsonlFsError]) =
       waitNoPosixContender.map { _ =>
         runOnce.map {
-          case Right(v) => v
-          case Left(()) =>
+          case RunOnceOutcome.Completed(v) => v
+          case RunOnceOutcome.Retry        =>
             if timeout.millis == 0 then
               Abort.fail(JsonlFsError.LockTimeoutExceeded(lockPath, timeout))
             else

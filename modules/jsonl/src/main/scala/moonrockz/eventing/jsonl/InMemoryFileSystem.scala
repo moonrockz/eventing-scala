@@ -80,29 +80,29 @@ final class InMemoryFileSystem private (
       offset: ByteOffset,
       length: Maybe[ByteLength]
   ): Chunk[Byte] < (Async & Abort[JsonlFsError]) =
-    modifyState { state =>
+    modifyState[Result[JsonlFsError, Chunk[Byte]]] { state =>
       val next = state.copy(readRangeCalls = state.readRangeCalls + 1)
-      val outcome: Either[JsonlFsError, Chunk[Byte]] =
+      val outcome: Result[JsonlFsError, Chunk[Byte]] =
         state.files.get(path.value) match
-          case None        => Left(JsonlFsError.NotFound(path))
+          case None        => Result.fail(JsonlFsError.NotFound(path))
           case Some(entry) =>
             val total = entry.effectiveSize
             val start = offset.value
             if start > total then
-              Left(
+              Result.fail(
                 JsonlFsError.IoFailure(
                   "readRange",
                   path,
                   s"offset $start exceeds file size $total"
                 )
               )
-            else if start == total then Right(Chunk.empty)
+            else if start == total then Result.succeed(Chunk.empty)
             else
               val remaining = total - start
               length match
                 case Maybe.Absent =>
                   if remaining > Int.MaxValue.toLong then
-                    Left(
+                    Result.fail(
                       JsonlFsError.IoFailure(
                         "readRange",
                         path,
@@ -110,31 +110,28 @@ final class InMemoryFileSystem private (
                       )
                     )
                   else if total > entry.bytes.size.toLong then
-                    Left(
+                    Result.fail(
                       JsonlFsError.IoFailure(
                         "readRange",
                         path,
                         s"synthetic file read out of backing buffer bounds ($start..<$total)"
                       )
                     )
-                  else Right(entry.bytes.slice(start.toInt, total.toInt))
+                  else Result.succeed(entry.bytes.slice(start.toInt, total.toInt))
                 case Maybe.Present(reqLen) =>
                   val want = reqLen.value.toLong
                   val takeCount = if want < remaining then want else remaining
                   if start + takeCount > entry.bytes.size.toLong then
-                    Left(
+                    Result.fail(
                       JsonlFsError.IoFailure(
                         "readRange",
                         path,
                         s"synthetic file read out of backing buffer bounds ($start..+$takeCount)"
                       )
                     )
-                  else Right(entry.bytes.slice(start.toInt, (start + takeCount).toInt))
+                  else Result.succeed(entry.bytes.slice(start.toInt, (start + takeCount).toInt))
       (next, outcome)
-    }.map {
-      case Left(err)    => Abort.fail(err)
-      case Right(chunk) => chunk
-    }
+    }.map(res => Abort.get(res))
 
   override def appendBytes(
       path: FsPath,
@@ -142,7 +139,7 @@ final class InMemoryFileSystem private (
       sync: SyncPolicy
   ): Unit < (Async & Abort[JsonlFsError]) =
     val _ = sync
-    modifyState { st =>
+    modifyState[Result[JsonlFsError, Unit]] { st =>
       st.nextAppendFailure match
         case Maybe.Present(fault) =>
           val nextSt =
@@ -162,7 +159,7 @@ final class InMemoryFileSystem private (
                 nextAppendFailure = Maybe.empty
               )
             else st.copy(nextAppendFailure = Maybe.empty)
-          (nextSt, Left(JsonlFsError.IoFailure("appendBytes", path, fault.reason)))
+          (nextSt, Result.fail(JsonlFsError.IoFailure("appendBytes", path, fault.reason)))
         case Maybe.Absent =>
           val existing = st.files.get(path.value)
           val nextBytes = existing match
@@ -176,11 +173,8 @@ final class InMemoryFileSystem private (
             files = st.files.updated(path.value, FileEntry(nextBytes, gen, Maybe.empty)),
             nextGeneration = nextGen
           )
-          (nextSt, Right(()))
-    }.map {
-      case Left(err) => Abort.fail(err)
-      case Right(()) => ()
-    }
+          (nextSt, Result.unit)
+    }.map(res => Abort.get(res))
 
   override def repairPrefix(
       path: FsPath,
@@ -188,15 +182,15 @@ final class InMemoryFileSystem private (
       sync: SyncPolicy
   ): Unit < (Async & Abort[JsonlFsError]) =
     val _ = sync
-    modifyState { st =>
+    modifyState[Result[JsonlFsError, Unit]] { st =>
       st.files.get(path.value) match
-        case None        => (st, Left(JsonlFsError.NotFound(path)))
+        case None        => (st, Result.fail(JsonlFsError.NotFound(path)))
         case Some(entry) =>
           val keep = validLength.value
           if keep > entry.effectiveSize then
             (
               st,
-              Left(
+              Result.fail(
                 JsonlFsError.IoFailure(
                   "repairPrefix",
                   path,
@@ -207,7 +201,7 @@ final class InMemoryFileSystem private (
           else if keep > entry.bytes.size.toLong then
             (
               st,
-              Left(
+              Result.fail(
                 JsonlFsError.IoFailure(
                   "repairPrefix",
                   path,
@@ -220,7 +214,7 @@ final class InMemoryFileSystem private (
               case Maybe.Present(targetCall) if st.repairCalls + 1 == targetCall =>
                 (
                   st.copy(repairCalls = st.repairCalls + 1),
-                  Left(
+                  Result.fail(
                     JsonlFsError.IoFailure(
                       "repairPrefix",
                       path,
@@ -238,11 +232,8 @@ final class InMemoryFileSystem private (
                   nextGeneration = st.nextGeneration + 1L,
                   repairCalls = st.repairCalls + 1
                 )
-                (nextSt, Right(()))
-    }.map {
-      case Left(err) => Abort.fail(err)
-      case Right(()) => ()
-    }
+                (nextSt, Result.unit)
+    }.map(res => Abort.get(res))
 
   override def writeAtomic(
       path: FsPath,

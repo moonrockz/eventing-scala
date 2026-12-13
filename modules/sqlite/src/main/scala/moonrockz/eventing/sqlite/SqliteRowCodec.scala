@@ -136,17 +136,17 @@ private[sqlite] object SqliteRowCodec:
   private def encodeError(reason: String): EventStoreError =
     EventStoreError.CodecError(CodecError.EncodeFailed(reason))
 
-  private def checkNoSurrogates(field: String, text: String): Either[EventStoreError, Unit] =
+  private def checkNoSurrogates(field: String, text: String): Result[EventStoreError, Unit] =
     if SqliteFilePath.hasLoneSurrogate(text) then
-      Left(encodeError(s"$field contains a lone UTF-16 surrogate"))
-    else Right(())
+      Result.fail(encodeError(s"$field contains a lone UTF-16 surrogate"))
+    else Result.unit
 
   private def checkOptionalNoSurrogates(
       field: String,
       value: Option[String]
-  ): Either[EventStoreError, Unit] =
+  ): Result[EventStoreError, Unit] =
     value match
-      case None       => Right(())
+      case None       => Result.unit
       case Some(text) => checkNoSurrogates(field, text)
 
   /** Encodes and validates a `ProposedEvent` into a `ProposedEventRow`, canonicalizing
@@ -158,7 +158,7 @@ private[sqlite] object SqliteRowCodec:
       streamVersion: StreamVersion,
       recordedAt: Timestamp,
       event: ProposedEvent
-  ): Either[EventStoreError, ProposedEventRow] =
+  ): Result[EventStoreError, ProposedEventRow] =
     val metadata = event.metadata
     val streamTypeOpt = streamType.toOption.map(_.value)
     val corrOpt = metadata.correlationId.toOption.map(_.value)
@@ -192,7 +192,7 @@ private[sqlite] object SqliteRowCodec:
 
   /** Encodes and validates a `Snapshot` into a `SnapshotRow` before acquiring a write transaction.
     */
-  def encodeSnapshotRow(snapshot: Snapshot): Either[EventStoreError, SnapshotRow] =
+  def encodeSnapshotRow(snapshot: Snapshot): Result[EventStoreError, SnapshotRow] =
     for
       _ <- checkNoSurrogates("stream_id", snapshot.streamId.value)
       encoded <- encodePayload(snapshot.payload)
@@ -210,7 +210,7 @@ private[sqlite] object SqliteRowCodec:
   /** Validates and encodes `Payload`, returning `(kind, contentType, json, blob, canonical)`. */
   private[sqlite] def encodePayload(
       payload: Payload
-  ): Either[
+  ): Result[
     EventStoreError,
     (String, Option[String], Option[String], Option[Chunk[Byte]], Payload)
   ] =
@@ -229,10 +229,10 @@ private[sqlite] object SqliteRowCodec:
   /** Serializes custom metadata entries as a validated RFC 8259 JSON object string. */
   private[sqlite] def encodeMetadataJson(
       metadata: EventMetadata
-  ): Either[EventStoreError, String] =
+  ): Result[EventStoreError, String] =
     val entries = metadata.entries
     if entries.length > maxJsonCollectionEntries then
-      Left(
+      Result.fail(
         encodeError(
           s"metadata custom entry count ${entries.length} exceeds maximum $maxJsonCollectionEntries"
         )
@@ -242,30 +242,33 @@ private[sqlite] object SqliteRowCodec:
       def loop(
           idx: Int,
           acc: List[(String, Structure.Value)]
-      ): Either[EventStoreError, Chunk[(String, Structure.Value)]] =
-        if idx >= entries.length then Right(Chunk.from(acc.reverse))
+      ): Result[EventStoreError, Chunk[(String, Structure.Value)]] =
+        if idx >= entries.length then Result.succeed(Chunk.from(acc.reverse))
         else
           val (k, v) = entries(idx)
           if SqliteFilePath.hasLoneSurrogate(k) then
-            Left(encodeError("metadata custom key contains a lone UTF-16 surrogate"))
+            Result.fail(encodeError("metadata custom key contains a lone UTF-16 surrogate"))
           else if SqliteFilePath.hasLoneSurrogate(v) then
-            Left(encodeError(s"metadata custom value for '$k' contains a lone UTF-16 surrogate"))
+            Result.fail(
+              encodeError(s"metadata custom value for '$k' contains a lone UTF-16 surrogate")
+            )
           else loop(idx + 1, (k -> Structure.Value.Str(v)) :: acc)
 
       loop(0, Nil).flatMap(fields => encodeStructureValue(Structure.Value.Record(fields)))
 
-  private def encodeStructureValue(value: Structure.Value): Either[EventStoreError, String] =
-    Right(Json.encode(value))
+  private def encodeStructureValue(value: Structure.Value): Result[EventStoreError, String] =
+    Result.succeed(Json.encode(value))
 
-  private def decodeCanonicalJson(text: String): Either[EventStoreError, Structure.Value] =
-    validateStrictJsonText(text).left
-      .map(reason => encodeError(s"canonical JSON validation failed: $reason"))
+  private def decodeCanonicalJson(text: String): Result[EventStoreError, Structure.Value] =
+    validateStrictJsonText(text)
+      .mapFailure(reason => encodeError(s"canonical JSON validation failed: $reason"))
       .flatMap { _ =>
         Json.decode[Structure.Value](text) match
-          case Result.Success(v)   => Right(v)
-          case Result.Failure(err) => Left(encodeError(s"canonical JSON decode failed: $err"))
-          case Result.Panic(err)   =>
-            Left(
+          case Result.Success(v)   => Result.succeed(v)
+          case Result.Failure(err) =>
+            Result.fail(encodeError(s"canonical JSON decode failed: $err"))
+          case Result.Panic(err) =>
+            Result.fail(
               encodeError(
                 s"canonical JSON decode failed: ${Option(err.getMessage).getOrElse(err.toString)}"
               )
@@ -277,28 +280,30 @@ private[sqlite] object SqliteRowCodec:
     */
   private[sqlite] def validatePersistableJson(
       root: Structure.Value
-  ): Either[EventStoreError, Unit] =
+  ): Result[EventStoreError, Unit] =
     @tailrec
-    def loop(stack: List[(Structure.Value, Int)]): Either[EventStoreError, Unit] =
+    def loop(stack: List[(Structure.Value, Int)]): Result[EventStoreError, Unit] =
       stack match
-        case Nil                   => Right(())
+        case Nil                   => Result.unit
         case (node, depth) :: rest =>
           if depth > maxJsonDepth then
-            Left(encodeError(s"JSON nesting depth exceeds maximum $maxJsonDepth"))
+            Result.fail(encodeError(s"JSON nesting depth exceeds maximum $maxJsonDepth"))
           else
             node match
               case Structure.Value.Null | Structure.Value.Bool(_) | Structure.Value.Integer(_) =>
                 loop(rest)
               case Structure.Value.Decimal(d) =>
                 if d.isNaN || d.isInfinite then
-                  Left(encodeError(s"non-finite decimal value ($d) is not valid RFC 8259 JSON"))
+                  Result.fail(
+                    encodeError(s"non-finite decimal value ($d) is not valid RFC 8259 JSON")
+                  )
                 else loop(rest)
               case Structure.Value.BigNum(bd) =>
                 val sciExp = bd.precision.toLong - 1L - bd.scale.toLong
                 if math.abs(sciExp) > maxJsonExponentAbs.toLong ||
                   math.abs(bd.scale.toLong) > maxJsonExponentAbs.toLong
                 then
-                  Left(
+                  Result.fail(
                     encodeError(
                       s"JSON number exponent exceeds maximum supported magnitude $maxJsonExponentAbs"
                     )
@@ -306,14 +311,14 @@ private[sqlite] object SqliteRowCodec:
                 else loop(rest)
               case Structure.Value.Str(s) =>
                 if SqliteFilePath.hasLoneSurrogate(s) then
-                  Left(encodeError("JSON string contains a lone UTF-16 surrogate"))
+                  Result.fail(encodeError("JSON string contains a lone UTF-16 surrogate"))
                 else loop(rest)
               case Structure.Value.Sequence(items) =>
                 val nextDepth = depth + 1
                 if nextDepth > maxJsonDepth then
-                  Left(encodeError(s"JSON nesting depth exceeds maximum $maxJsonDepth"))
+                  Result.fail(encodeError(s"JSON nesting depth exceeds maximum $maxJsonDepth"))
                 else if items.length > maxJsonCollectionEntries then
-                  Left(
+                  Result.fail(
                     encodeError(
                       s"JSON array length ${items.length} exceeds maximum $maxJsonCollectionEntries"
                     )
@@ -330,9 +335,9 @@ private[sqlite] object SqliteRowCodec:
               case Structure.Value.Record(fields) =>
                 val nextDepth = depth + 1
                 if nextDepth > maxJsonDepth then
-                  Left(encodeError(s"JSON nesting depth exceeds maximum $maxJsonDepth"))
+                  Result.fail(encodeError(s"JSON nesting depth exceeds maximum $maxJsonDepth"))
                 else if fields.length > maxJsonCollectionEntries then
-                  Left(
+                  Result.fail(
                     encodeError(
                       s"JSON object entry count ${fields.length} exceeds maximum $maxJsonCollectionEntries"
                     )
@@ -343,32 +348,35 @@ private[sqlite] object SqliteRowCodec:
                       i: Int,
                       seen: Set[String],
                       acc: List[(Structure.Value, Int)]
-                  ): Either[EventStoreError, List[(Structure.Value, Int)]] =
-                    if i >= fields.length then Right(acc)
+                  ): Result[EventStoreError, List[(Structure.Value, Int)]] =
+                    if i >= fields.length then Result.succeed(acc)
                     else
                       val (k, v) = fields(i)
                       if SqliteFilePath.hasLoneSurrogate(k) then
-                        Left(encodeError("JSON object key contains a lone UTF-16 surrogate"))
+                        Result.fail(
+                          encodeError("JSON object key contains a lone UTF-16 surrogate")
+                        )
                       else if seen.contains(k) then
-                        Left(encodeError(s"JSON object contains duplicate key '$k'"))
+                        Result.fail(encodeError(s"JSON object contains duplicate key '$k'"))
                       else checkFields(i + 1, seen + k, (v, nextDepth) :: acc)
                   checkFields(0, Set.empty, rest) match
-                    case Left(err)   => Left(err)
-                    case Right(next) => loop(next)
+                    case Result.Failure(err)  => Result.fail(err)
+                    case panic: Result.Panic  => panic
+                    case Result.Success(next) => loop(next)
               case Structure.Value.Bytes(_) =>
-                Left(encodeError("Structure.Value.Bytes is not valid RFC 8259 JSON"))
+                Result.fail(encodeError("Structure.Value.Bytes is not valid RFC 8259 JSON"))
               case Structure.Value.MapEntries(_) =>
-                Left(encodeError("Structure.Value.MapEntries is not valid RFC 8259 JSON"))
+                Result.fail(encodeError("Structure.Value.MapEntries is not valid RFC 8259 JSON"))
               case Structure.Value.VariantCase(_, _) =>
-                Left(encodeError("Structure.Value.VariantCase is not valid RFC 8259 JSON"))
+                Result.fail(encodeError("Structure.Value.VariantCase is not valid RFC 8259 JSON"))
               case Structure.Value.Instant(_) =>
-                Left(encodeError("Structure.Value.Instant is not valid RFC 8259 JSON"))
+                Result.fail(encodeError("Structure.Value.Instant is not valid RFC 8259 JSON"))
               case Structure.Value.Duration(_) =>
-                Left(encodeError("Structure.Value.Duration is not valid RFC 8259 JSON"))
+                Result.fail(encodeError("Structure.Value.Duration is not valid RFC 8259 JSON"))
     loop(List((root, 0)))
 
   /** Extracts a 15-column `eventing_events` row from a `kyo.SqlRow`. */
-  def extractEventRow(row: SqlRow): Either[EventStoreError, EventRow] < Sync =
+  def extractEventRow(row: SqlRow): Result[EventStoreError, EventRow] < Sync =
     kyo.Abort
       .run[SqlException] {
         for
@@ -406,11 +414,13 @@ private[sqlite] object SqliteRowCodec:
         )
       }
       .map {
-        case Result.Success(dto) => Right(dto)
+        case Result.Success(dto) => Result.succeed(dto)
         case Result.Failure(err) =>
-          Left(EventStoreError.StorageError(s"failed to read SQLite event row: ${err.message}"))
+          Result.fail(
+            EventStoreError.StorageError(s"failed to read SQLite event row: ${err.message}")
+          )
         case Result.Panic(err) =>
-          Left(
+          Result.fail(
             EventStoreError.StorageError(
               s"failed to read SQLite event row: ${Option(err.getMessage).getOrElse(err.toString)}"
             )
@@ -418,44 +428,36 @@ private[sqlite] object SqliteRowCodec:
       }
 
   /** Converts a boundary `EventRow` DTO into a validated domain `StoredEvent[Payload]`. */
-  def decodeEventRow(row: EventRow): Either[EventStoreError, StoredEvent[Payload]] =
+  def decodeEventRow(row: EventRow): Result[EventStoreError, StoredEvent[Payload]] =
     for
       globalPos <- GlobalPosition
         .parse(row.globalPosition)
-        .left
-        .map(e => EventStoreError.StorageError(s"corrupt global_position in SQLite row: $e"))
+        .mapFailure(e => EventStoreError.StorageError(s"corrupt global_position in SQLite row: $e"))
       eventId <- EventId
         .parse(row.eventId)
-        .left
-        .map(e => EventStoreError.StorageError(s"corrupt event_id in SQLite row: $e"))
+        .mapFailure(e => EventStoreError.StorageError(s"corrupt event_id in SQLite row: $e"))
       streamId <- StreamId
         .parse(row.streamId)
-        .left
-        .map(e => EventStoreError.StorageError(s"corrupt stream_id in SQLite row: $e"))
+        .mapFailure(e => EventStoreError.StorageError(s"corrupt stream_id in SQLite row: $e"))
       streamType <- row.streamType match
-        case None       => Right(Maybe.empty[StreamType])
+        case None       => Result.succeed(Maybe.empty[StreamType])
         case Some(text) =>
           StreamType
             .parse(text)
             .map(Maybe.Present(_))
-            .left
-            .map(e => EventStoreError.StorageError(s"corrupt stream_type in SQLite row: $e"))
+            .mapFailure(e => EventStoreError.StorageError(s"corrupt stream_type in SQLite row: $e"))
       streamVersion <- StreamVersion
         .parse(row.streamVersion)
-        .left
-        .map(e => EventStoreError.StorageError(s"corrupt stream_version in SQLite row: $e"))
+        .mapFailure(e => EventStoreError.StorageError(s"corrupt stream_version in SQLite row: $e"))
       eventType <- EventType
         .parse(row.eventType)
-        .left
-        .map(e => EventStoreError.StorageError(s"corrupt event_type in SQLite row: $e"))
+        .mapFailure(e => EventStoreError.StorageError(s"corrupt event_type in SQLite row: $e"))
       schemaVersion <- SchemaVersion
         .parse(row.schemaVersion)
-        .left
-        .map(e => EventStoreError.StorageError(s"corrupt schema_version in SQLite row: $e"))
+        .mapFailure(e => EventStoreError.StorageError(s"corrupt schema_version in SQLite row: $e"))
       recordedAt <- Timestamp
         .parse(row.recordedAt)
-        .left
-        .map(e => EventStoreError.StorageError(s"corrupt recorded_at in SQLite row: $e"))
+        .mapFailure(e => EventStoreError.StorageError(s"corrupt recorded_at in SQLite row: $e"))
       metadata <- decodeMetadata(row.correlationId, row.causationId, row.metadataJson)
       payload <- decodePayload(row.payloadKind, row.contentType, row.payloadJson, row.payloadBlob)
     yield StoredEvent(
@@ -472,7 +474,7 @@ private[sqlite] object SqliteRowCodec:
     )
 
   /** Extracts an 8-column `eventing_snapshots` row from a `kyo.SqlRow`. */
-  def extractSnapshotRow(row: SqlRow): Either[EventStoreError, SnapshotRow] < Sync =
+  def extractSnapshotRow(row: SqlRow): Result[EventStoreError, SnapshotRow] < Sync =
     kyo.Abort
       .run[SqlException] {
         for
@@ -496,11 +498,13 @@ private[sqlite] object SqliteRowCodec:
         )
       }
       .map {
-        case Result.Success(dto) => Right(dto)
+        case Result.Success(dto) => Result.succeed(dto)
         case Result.Failure(err) =>
-          Left(EventStoreError.StorageError(s"failed to read SQLite snapshot row: ${err.message}"))
+          Result.fail(
+            EventStoreError.StorageError(s"failed to read SQLite snapshot row: ${err.message}")
+          )
         case Result.Panic(err) =>
-          Left(
+          Result.fail(
             EventStoreError.StorageError(
               s"failed to read SQLite snapshot row: ${Option(err.getMessage).getOrElse(err.toString)}"
             )
@@ -508,28 +512,28 @@ private[sqlite] object SqliteRowCodec:
       }
 
   /** Converts a boundary `SnapshotRow` DTO into a validated domain `Snapshot`. */
-  def decodeSnapshotRow(row: SnapshotRow): Either[EventStoreError, Snapshot] =
+  def decodeSnapshotRow(row: SnapshotRow): Result[EventStoreError, Snapshot] =
     for
       streamId <- StreamId
         .parse(row.streamId)
-        .left
-        .map(e => EventStoreError.StorageError(s"corrupt stream_id in SQLite snapshot row: $e"))
+        .mapFailure(e =>
+          EventStoreError.StorageError(s"corrupt stream_id in SQLite snapshot row: $e")
+        )
       streamVersion <- StreamVersion
         .parse(row.streamVersion)
-        .left
-        .map(e =>
+        .mapFailure(e =>
           EventStoreError.StorageError(s"corrupt stream_version in SQLite snapshot row: $e")
         )
       schemaVersion <- SchemaVersion
         .parse(row.schemaVersion)
-        .left
-        .map(e =>
+        .mapFailure(e =>
           EventStoreError.StorageError(s"corrupt schema_version in SQLite snapshot row: $e")
         )
       recordedAt <- Timestamp
         .parse(row.recordedAt)
-        .left
-        .map(e => EventStoreError.StorageError(s"corrupt recorded_at in SQLite snapshot row: $e"))
+        .mapFailure(e =>
+          EventStoreError.StorageError(s"corrupt recorded_at in SQLite snapshot row: $e")
+        )
       payload <- decodePayload(row.payloadKind, row.contentType, row.payloadJson, row.payloadBlob)
     yield Snapshot(
       streamId = streamId,
@@ -544,24 +548,26 @@ private[sqlite] object SqliteRowCodec:
       correlationRaw: Option[String],
       causationRaw: Option[String],
       metadataJson: String
-  ): Either[EventStoreError, EventMetadata] =
+  ): Result[EventStoreError, EventMetadata] =
     for
       corr <- correlationRaw match
-        case None       => Right(Maybe.empty[CorrelationId])
+        case None       => Result.succeed(Maybe.empty[CorrelationId])
         case Some(text) =>
           CorrelationId
             .parse(text)
             .map(Maybe.Present(_))
-            .left
-            .map(e => EventStoreError.StorageError(s"corrupt correlation_id in SQLite row: $e"))
+            .mapFailure(e =>
+              EventStoreError.StorageError(s"corrupt correlation_id in SQLite row: $e")
+            )
       caus <- causationRaw match
-        case None       => Right(Maybe.empty[CausationId])
+        case None       => Result.succeed(Maybe.empty[CausationId])
         case Some(text) =>
           CausationId
             .parse(text)
             .map(Maybe.Present(_))
-            .left
-            .map(e => EventStoreError.StorageError(s"corrupt causation_id in SQLite row: $e"))
+            .mapFailure(e =>
+              EventStoreError.StorageError(s"corrupt causation_id in SQLite row: $e")
+            )
       parsed <- decodeStoredJson("metadata_json", metadataJson)
       custom <- parsed match
         case Structure.Value.Record(fields) =>
@@ -569,21 +575,21 @@ private[sqlite] object SqliteRowCodec:
           def collect(
               idx: Int,
               acc: Map[String, String]
-          ): Either[EventStoreError, Map[String, String]] =
-            if idx >= fields.length then Right(acc)
+          ): Result[EventStoreError, Map[String, String]] =
+            if idx >= fields.length then Result.succeed(acc)
             else
               fields(idx) match
                 case (k, Structure.Value.Str(v)) =>
                   collect(idx + 1, acc.updated(k, v))
                 case (k, _) =>
-                  Left(
+                  Result.fail(
                     EventStoreError.StorageError(
                       s"corrupt metadata_json entry '$k': expected string value"
                     )
                   )
           collect(0, Map.empty)
         case _ =>
-          Left(EventStoreError.StorageError("corrupt metadata_json: expected JSON object"))
+          Result.fail(EventStoreError.StorageError("corrupt metadata_json: expected JSON object"))
     yield EventMetadata(correlationId = corr, causationId = caus, custom = custom)
 
   /** Decodes boundary payload columns back into `Payload`. */
@@ -592,14 +598,14 @@ private[sqlite] object SqliteRowCodec:
       contentTypeRaw: Option[String],
       payloadJsonRaw: Option[String],
       payloadBlobRaw: Option[Chunk[Byte]]
-  ): Either[EventStoreError, Payload] =
+  ): Result[EventStoreError, Payload] =
     payloadKind match
       case "json" =>
         (contentTypeRaw, payloadJsonRaw, payloadBlobRaw) match
           case (None, Some(text), None) =>
             decodeStoredJson("payload_json", text).map(Payload.Json.apply)
           case _ =>
-            Left(
+            Result.fail(
               EventStoreError.StorageError("inconsistent payload columns for json SQLite row")
             )
       case "binary" =>
@@ -608,28 +614,29 @@ private[sqlite] object SqliteRowCodec:
             ContentType
               .parse(ctText)
               .map(ct => Payload.Binary(bytes, ct))
-              .left
-              .map(e => EventStoreError.StorageError(s"corrupt content_type in SQLite row: $e"))
+              .mapFailure(e =>
+                EventStoreError.StorageError(s"corrupt content_type in SQLite row: $e")
+              )
           case _ =>
-            Left(
+            Result.fail(
               EventStoreError.StorageError("inconsistent payload columns for binary SQLite row")
             )
       case other =>
-        Left(EventStoreError.StorageError(s"unknown payload_kind in SQLite row: $other"))
+        Result.fail(EventStoreError.StorageError(s"unknown payload_kind in SQLite row: $other"))
 
   private def decodeStoredJson(
       column: String,
       text: String
-  ): Either[EventStoreError, Structure.Value] =
-    validateStrictJsonText(text).left
-      .map(reason => EventStoreError.StorageError(s"corrupt $column in SQLite row: $reason"))
+  ): Result[EventStoreError, Structure.Value] =
+    validateStrictJsonText(text)
+      .mapFailure(reason => EventStoreError.StorageError(s"corrupt $column in SQLite row: $reason"))
       .flatMap { _ =>
         Json.decode[Structure.Value](text) match
-          case Result.Success(v)   => Right(v)
+          case Result.Success(v)   => Result.succeed(v)
           case Result.Failure(err) =>
-            Left(EventStoreError.StorageError(s"corrupt $column in SQLite row: $err"))
+            Result.fail(EventStoreError.StorageError(s"corrupt $column in SQLite row: $err"))
           case Result.Panic(err) =>
-            Left(
+            Result.fail(
               EventStoreError.StorageError(
                 s"corrupt $column in SQLite row: ${Option(err.getMessage).getOrElse(err.toString)}"
               )
@@ -639,7 +646,7 @@ private[sqlite] object SqliteRowCodec:
   /** Strict RFC 8259 JSON lexical, nesting-depth, collection-size, exponent, surrogate, and
     * recursive duplicate-decoded-key validator (aligned with Wave C `JsonlCodec`).
     */
-  private[sqlite] def validateStrictJsonText(text: String): Either[String, Unit] =
+  private[sqlite] def validateStrictJsonText(text: String): Result[String, Unit] =
     val len = text.length
 
     enum ContainerFrame:
@@ -664,29 +671,29 @@ private[sqlite] object SqliteRowCodec:
       else if c >= 'A' && c <= 'F' then 10 + (c - 'A')
       else -1
 
-    def parseHex4(pos: Int): Either[String, Int] =
-      if len - pos < 4 then Left("truncated \\u escape")
+    def parseHex4(pos: Int): Result[String, Int] =
+      if len - pos < 4 then Result.fail("truncated \\u escape")
       else
         val d0 = hexDigit(text.charAt(pos))
         val d1 = hexDigit(text.charAt(pos + 1))
         val d2 = hexDigit(text.charAt(pos + 2))
         val d3 = hexDigit(text.charAt(pos + 3))
-        if d0 < 0 || d1 < 0 || d2 < 0 || d3 < 0 then Left("invalid hex digit in \\u escape")
-        else Right((d0 << 12) | (d1 << 8) | (d2 << 4) | d3)
+        if d0 < 0 || d1 < 0 || d2 < 0 || d3 < 0 then Result.fail("invalid hex digit in \\u escape")
+        else Result.succeed((d0 << 12) | (d1 << 8) | (d2 << 4) | d3)
 
     /** Parses and unescapes a strict RFC 8259 string starting at opening `"` at `start`. */
-    def scanString(start: Int, collectDecoded: Boolean): Either[String, (Int, String)] =
+    def scanString(start: Int, collectDecoded: Boolean): Result[String, (Int, String)] =
       @tailrec
-      def loop(i: Int, acc: List[Char]): Either[String, (Int, String)] =
-        if i >= len then Left("unterminated JSON string")
+      def loop(i: Int, acc: List[Char]): Result[String, (Int, String)] =
+        if i >= len then Result.fail("unterminated JSON string")
         else
           val c = text.charAt(i)
           if c == '"' then
             val decoded = if collectDecoded then acc.reverse.mkString else ""
-            Right((i + 1, decoded))
-          else if c < 0x20 then Left("unescaped control character in JSON string")
+            Result.succeed((i + 1, decoded))
+          else if c < 0x20 then Result.fail("unescaped control character in JSON string")
           else if c == '\\' then
-            if i + 1 >= len then Left("truncated escape sequence in JSON string")
+            if i + 1 >= len then Result.fail("truncated escape sequence in JSON string")
             else
               text.charAt(i + 1) match
                 case '"'  => loop(i + 2, if collectDecoded then '"' :: acc else acc)
@@ -699,8 +706,9 @@ private[sqlite] object SqliteRowCodec:
                 case 't'  => loop(i + 2, if collectDecoded then '\t' :: acc else acc)
                 case 'u'  =>
                   parseHex4(i + 2) match
-                    case Left(err) => Left(err)
-                    case Right(u)  =>
+                    case Result.Failure(err) => Result.fail(err)
+                    case panic: Result.Panic => panic
+                    case Result.Success(u)   =>
                       val ch = u.toChar
                       if Character.isHighSurrogate(ch) then
                         if len - (i + 6) >= 6 &&
@@ -708,38 +716,39 @@ private[sqlite] object SqliteRowCodec:
                           text.charAt(i + 7) == 'u'
                         then
                           parseHex4(i + 8) match
-                            case Left(err) => Left(err)
-                            case Right(u2) =>
+                            case Result.Failure(err) => Result.fail(err)
+                            case panic: Result.Panic => panic
+                            case Result.Success(u2)  =>
                               val ch2 = u2.toChar
                               if Character.isLowSurrogate(ch2) then
                                 val nextAcc = if collectDecoded then ch2 :: ch :: acc else acc
                                 loop(i + 12, nextAcc)
-                              else Left("lone high surrogate escape in JSON string")
-                        else Left("lone high surrogate escape in JSON string")
+                              else Result.fail("lone high surrogate escape in JSON string")
+                        else Result.fail("lone high surrogate escape in JSON string")
                       else if Character.isLowSurrogate(ch) then
-                        Left("lone low surrogate escape in JSON string")
+                        Result.fail("lone low surrogate escape in JSON string")
                       else loop(i + 6, if collectDecoded then ch :: acc else acc)
                 case other =>
-                  Left(s"invalid escape '\\$other' in JSON string")
+                  Result.fail(s"invalid escape '\\$other' in JSON string")
           else if Character.isHighSurrogate(c) then
             if i + 1 < len && Character.isLowSurrogate(text.charAt(i + 1)) then
               val nextAcc = if collectDecoded then text.charAt(i + 1) :: c :: acc else acc
               loop(i + 2, nextAcc)
-            else Left("lone high surrogate in JSON string")
-          else if Character.isLowSurrogate(c) then Left("lone low surrogate in JSON string")
+            else Result.fail("lone high surrogate in JSON string")
+          else if Character.isLowSurrogate(c) then Result.fail("lone low surrogate in JSON string")
           else loop(i + 1, if collectDecoded then c :: acc else acc)
 
       loop(start + 1, Nil)
 
     /** Parses a strict RFC 8259 JSON number starting at `start`. */
-    def scanNumber(start: Int): Either[String, Int] =
+    def scanNumber(start: Int): Result[String, Int] =
       @tailrec
       def digits(i: Int): Int =
         if i < len && text.charAt(i) >= '0' && text.charAt(i) <= '9' then digits(i + 1)
         else i
 
       val i0 = if start < len && text.charAt(start) == '-' then start + 1 else start
-      if i0 >= len then Left("expected digit in JSON number")
+      if i0 >= len then Result.fail("expected digit in JSON number")
       else
         val first = text.charAt(i0)
         val afterInt =
@@ -748,14 +757,14 @@ private[sqlite] object SqliteRowCodec:
             else i0 + 1
           else if first >= '1' && first <= '9' then digits(i0 + 1)
           else -1
-        if afterInt < 0 then Left("invalid integer part in JSON number")
+        if afterInt < 0 then Result.fail("invalid integer part in JSON number")
         else
           val afterFrac =
             if afterInt < len && text.charAt(afterInt) == '.' then
               val dEnd = digits(afterInt + 1)
               if dEnd == afterInt + 1 then -1 else dEnd
             else afterInt
-          if afterFrac < 0 then Left("expected fraction digit after '.' in JSON number")
+          if afterFrac < 0 then Result.fail("expected fraction digit after '.' in JSON number")
           else if afterFrac < len && (text.charAt(afterFrac) == 'e' || text.charAt(
               afterFrac
             ) == 'E')
@@ -766,7 +775,7 @@ private[sqlite] object SqliteRowCodec:
               then afterFrac + 2
               else afterFrac + 1
             val expEnd = digits(signPos)
-            if expEnd == signPos then Left("expected exponent digit in JSON number")
+            if expEnd == signPos then Result.fail("expected exponent digit in JSON number")
             else
               @tailrec
               def parseExpMag(pos: Int, acc: Long): Long =
@@ -774,9 +783,9 @@ private[sqlite] object SqliteRowCodec:
                 else parseExpMag(pos + 1, acc * 10L + (text.charAt(pos) - '0').toLong)
               val mag = parseExpMag(signPos, 0L)
               if mag > maxJsonExponentAbs.toLong then
-                Left(s"JSON number exponent exceeds maximum magnitude $maxJsonExponentAbs")
-              else Right(expEnd)
-          else Right(afterFrac)
+                Result.fail(s"JSON number exponent exceeds maximum magnitude $maxJsonExponentAbs")
+              else Result.succeed(expEnd)
+          else Result.succeed(afterFrac)
 
     enum ScanMode:
       case ExpectValue
@@ -789,16 +798,16 @@ private[sqlite] object SqliteRowCodec:
         pos: Int,
         depth: Int,
         stack: List[ContainerFrame]
-    ): Either[String, Unit] =
+    ): Result[String, Unit] =
       mode match
         case ScanMode.ExpectValue =>
           val i = skipWs(pos)
-          if i >= len then Left("unexpected end of JSON input")
+          if i >= len then Result.fail("unexpected end of JSON input")
           else
             text.charAt(i) match
               case '{' =>
                 if depth + 1 > maxJsonDepth then
-                  Left(s"JSON nesting depth exceeds maximum $maxJsonDepth")
+                  Result.fail(s"JSON nesting depth exceeds maximum $maxJsonDepth")
                 else
                   runScan(
                     ScanMode.StepContainer,
@@ -808,7 +817,7 @@ private[sqlite] object SqliteRowCodec:
                   )
               case '[' =>
                 if depth + 1 > maxJsonDepth then
-                  Left(s"JSON nesting depth exceeds maximum $maxJsonDepth")
+                  Result.fail(s"JSON nesting depth exceeds maximum $maxJsonDepth")
                 else
                   runScan(
                     ScanMode.StepContainer,
@@ -818,32 +827,34 @@ private[sqlite] object SqliteRowCodec:
                   )
               case '"' =>
                 scanString(i, collectDecoded = false) match
-                  case Left(err)        => Left(err)
-                  case Right((next, _)) => runScan(ScanMode.AfterValue, next, depth, stack)
+                  case Result.Failure(err)       => Result.fail(err)
+                  case panic: Result.Panic       => panic
+                  case Result.Success((next, _)) => runScan(ScanMode.AfterValue, next, depth, stack)
               case 't' =>
                 if text.regionMatches(i, "true", 0, 4) then
                   runScan(ScanMode.AfterValue, i + 4, depth, stack)
-                else Left("invalid literal in JSON")
+                else Result.fail("invalid literal in JSON")
               case 'f' =>
                 if text.regionMatches(i, "false", 0, 5) then
                   runScan(ScanMode.AfterValue, i + 5, depth, stack)
-                else Left("invalid literal in JSON")
+                else Result.fail("invalid literal in JSON")
               case 'n' =>
                 if text.regionMatches(i, "null", 0, 4) then
                   runScan(ScanMode.AfterValue, i + 4, depth, stack)
-                else Left("invalid literal in JSON")
+                else Result.fail("invalid literal in JSON")
               case c if c == '-' || (c >= '0' && c <= '9') =>
                 scanNumber(i) match
-                  case Left(err)   => Left(err)
-                  case Right(next) => runScan(ScanMode.AfterValue, next, depth, stack)
+                  case Result.Failure(err)  => Result.fail(err)
+                  case panic: Result.Panic  => panic
+                  case Result.Success(next) => runScan(ScanMode.AfterValue, next, depth, stack)
               case other =>
-                Left(s"unexpected character '$other' in JSON")
+                Result.fail(s"unexpected character '$other' in JSON")
         case ScanMode.AfterValue =>
           stack match
             case Nil =>
               val end = skipWs(pos)
-              if end == len then Right(())
-              else Left("trailing characters after JSON value")
+              if end == len then Result.unit
+              else Result.fail("trailing characters after JSON value")
             case _ =>
               runScan(ScanMode.StepContainer, pos, depth, stack)
         case ScanMode.StepContainer =>
@@ -851,17 +862,18 @@ private[sqlite] object SqliteRowCodec:
             case Nil => runScan(ScanMode.AfterValue, pos, depth, Nil)
             case ContainerFrame.ObjExpectKeyOrEnd(keys, count) :: rest =>
               val i = skipWs(pos)
-              if i >= len then Left("unterminated JSON object")
+              if i >= len then Result.fail("unterminated JSON object")
               else if text.charAt(i) == '}' then
                 runScan(ScanMode.AfterValue, i + 1, depth - 1, rest)
               else if text.charAt(i) == '"' then
                 if count + 1 > maxJsonCollectionEntries then
-                  Left(s"JSON object exceeds maximum $maxJsonCollectionEntries entries")
+                  Result.fail(s"JSON object exceeds maximum $maxJsonCollectionEntries entries")
                 else
                   scanString(i, collectDecoded = true) match
-                    case Left(err)          => Left(err)
-                    case Right((next, key)) =>
-                      if keys.contains(key) then Left(s"duplicate JSON object key '$key'")
+                    case Result.Failure(err)         => Result.fail(err)
+                    case panic: Result.Panic         => panic
+                    case Result.Success((next, key)) =>
+                      if keys.contains(key) then Result.fail(s"duplicate JSON object key '$key'")
                       else
                         runScan(
                           ScanMode.StepContainer,
@@ -869,18 +881,19 @@ private[sqlite] object SqliteRowCodec:
                           depth,
                           ContainerFrame.ObjExpectColon(keys + key, count + 1) :: rest
                         )
-              else Left("expected string key or '}' in JSON object")
+              else Result.fail("expected string key or '}' in JSON object")
             case ContainerFrame.ObjExpectKey(keys, count) :: rest =>
               val i = skipWs(pos)
-              if i >= len then Left("unterminated JSON object")
+              if i >= len then Result.fail("unterminated JSON object")
               else if text.charAt(i) == '"' then
                 if count + 1 > maxJsonCollectionEntries then
-                  Left(s"JSON object exceeds maximum $maxJsonCollectionEntries entries")
+                  Result.fail(s"JSON object exceeds maximum $maxJsonCollectionEntries entries")
                 else
                   scanString(i, collectDecoded = true) match
-                    case Left(err)          => Left(err)
-                    case Right((next, key)) =>
-                      if keys.contains(key) then Left(s"duplicate JSON object key '$key'")
+                    case Result.Failure(err)         => Result.fail(err)
+                    case panic: Result.Panic         => panic
+                    case Result.Success((next, key)) =>
+                      if keys.contains(key) then Result.fail(s"duplicate JSON object key '$key'")
                       else
                         runScan(
                           ScanMode.StepContainer,
@@ -888,10 +901,11 @@ private[sqlite] object SqliteRowCodec:
                           depth,
                           ContainerFrame.ObjExpectColon(keys + key, count + 1) :: rest
                         )
-              else Left("expected string key after ',' in JSON object")
+              else Result.fail("expected string key after ',' in JSON object")
             case ContainerFrame.ObjExpectColon(keys, count) :: rest =>
               val i = skipWs(pos)
-              if i >= len || text.charAt(i) != ':' then Left("expected ':' after JSON object key")
+              if i >= len || text.charAt(i) != ':' then
+                Result.fail("expected ':' after JSON object key")
               else
                 runScan(
                   ScanMode.ExpectValue,
@@ -901,7 +915,7 @@ private[sqlite] object SqliteRowCodec:
                 )
             case ContainerFrame.ObjExpectCommaOrEnd(keys, count) :: rest =>
               val i = skipWs(pos)
-              if i >= len then Left("unterminated JSON object")
+              if i >= len then Result.fail("unterminated JSON object")
               else
                 text.charAt(i) match
                   case ',' =>
@@ -914,14 +928,14 @@ private[sqlite] object SqliteRowCodec:
                   case '}' =>
                     runScan(ScanMode.AfterValue, i + 1, depth - 1, rest)
                   case _ =>
-                    Left("expected ',' or '}' in JSON object")
+                    Result.fail("expected ',' or '}' in JSON object")
             case ContainerFrame.ArrExpectValueOrEnd(count) :: rest =>
               val i = skipWs(pos)
-              if i >= len then Left("unterminated JSON array")
+              if i >= len then Result.fail("unterminated JSON array")
               else if text.charAt(i) == ']' then
                 runScan(ScanMode.AfterValue, i + 1, depth - 1, rest)
               else if count + 1 > maxJsonCollectionEntries then
-                Left(s"JSON array exceeds maximum $maxJsonCollectionEntries elements")
+                Result.fail(s"JSON array exceeds maximum $maxJsonCollectionEntries elements")
               else
                 runScan(
                   ScanMode.ExpectValue,
@@ -931,12 +945,12 @@ private[sqlite] object SqliteRowCodec:
                 )
             case ContainerFrame.ArrExpectCommaOrEnd(count) :: rest =>
               val i = skipWs(pos)
-              if i >= len then Left("unterminated JSON array")
+              if i >= len then Result.fail("unterminated JSON array")
               else
                 text.charAt(i) match
                   case ',' =>
                     if count + 1 > maxJsonCollectionEntries then
-                      Left(s"JSON array exceeds maximum $maxJsonCollectionEntries elements")
+                      Result.fail(s"JSON array exceeds maximum $maxJsonCollectionEntries elements")
                     else
                       runScan(
                         ScanMode.ExpectValue,
@@ -947,7 +961,7 @@ private[sqlite] object SqliteRowCodec:
                   case ']' =>
                     runScan(ScanMode.AfterValue, i + 1, depth - 1, rest)
                   case _ =>
-                    Left("expected ',' or ']' in JSON array")
+                    Result.fail("expected ',' or ']' in JSON array")
 
     runScan(ScanMode.ExpectValue, 0, 0, Nil)
 end SqliteRowCodec

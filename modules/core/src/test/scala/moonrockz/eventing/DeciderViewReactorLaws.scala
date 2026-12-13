@@ -2,6 +2,7 @@ package moonrockz.eventing
 
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import kyo.test.*
 import kyo.test.prop.*
 
@@ -60,33 +61,33 @@ class DeciderViewReactorLaws extends PropertyTest[Any]:
       decide = (cmd, state) =>
         (cmd, state) match
           case (LawAccountCmd.Open(amount), LawAccountState.Unopened) =>
-            if amount < 0 then Left(LawAccountRejection.NonPositiveAmount)
-            else Right(Chunk(LawAccountEvent.Opened(amount)))
+            if amount < 0 then Result.fail(LawAccountRejection.NonPositiveAmount)
+            else Result.succeed(Chunk(LawAccountEvent.Opened(amount)))
           case (LawAccountCmd.Open(_), LawAccountState.Open(_, _)) =>
-            Left(LawAccountRejection.AlreadyOpened)
+            Result.fail(LawAccountRejection.AlreadyOpened)
           case (LawAccountCmd.Open(_), LawAccountState.Closed(_, _)) =>
-            Left(LawAccountRejection.AlreadyClosed)
+            Result.fail(LawAccountRejection.AlreadyClosed)
           case (LawAccountCmd.Deposit(amount), LawAccountState.Open(_, _)) =>
-            if amount <= 0 then Left(LawAccountRejection.NonPositiveAmount)
-            else Right(Chunk(LawAccountEvent.Deposited(amount)))
+            if amount <= 0 then Result.fail(LawAccountRejection.NonPositiveAmount)
+            else Result.succeed(Chunk(LawAccountEvent.Deposited(amount)))
           case (LawAccountCmd.Deposit(_), LawAccountState.Unopened) =>
-            Left(LawAccountRejection.NotOpen)
+            Result.fail(LawAccountRejection.NotOpen)
           case (LawAccountCmd.Deposit(_), LawAccountState.Closed(_, _)) =>
-            Left(LawAccountRejection.AlreadyClosed)
+            Result.fail(LawAccountRejection.AlreadyClosed)
           case (LawAccountCmd.Withdraw(amount), LawAccountState.Open(balance, _)) =>
-            if amount <= 0 then Left(LawAccountRejection.NonPositiveAmount)
-            else if amount > balance then Left(LawAccountRejection.InsufficientFunds)
-            else Right(Chunk(LawAccountEvent.Withdrawn(amount)))
+            if amount <= 0 then Result.fail(LawAccountRejection.NonPositiveAmount)
+            else if amount > balance then Result.fail(LawAccountRejection.InsufficientFunds)
+            else Result.succeed(Chunk(LawAccountEvent.Withdrawn(amount)))
           case (LawAccountCmd.Withdraw(_), LawAccountState.Unopened) =>
-            Left(LawAccountRejection.NotOpen)
+            Result.fail(LawAccountRejection.NotOpen)
           case (LawAccountCmd.Withdraw(_), LawAccountState.Closed(_, _)) =>
-            Left(LawAccountRejection.AlreadyClosed)
+            Result.fail(LawAccountRejection.AlreadyClosed)
           case (LawAccountCmd.Close, LawAccountState.Unopened) =>
-            Left(LawAccountRejection.NotOpen)
+            Result.fail(LawAccountRejection.NotOpen)
           case (LawAccountCmd.Close, LawAccountState.Open(_, _)) =>
-            Right(Chunk(LawAccountEvent.Closed))
+            Result.succeed(Chunk(LawAccountEvent.Closed))
           case (LawAccountCmd.Close, LawAccountState.Closed(_, _)) =>
-            Right(Chunk.empty),
+            Result.succeed(Chunk.empty),
       evolve = (state, event) =>
         (state, event) match
           case (LawAccountState.Unopened, LawAccountEvent.Opened(amount)) =>
@@ -111,13 +112,13 @@ class DeciderViewReactorLaws extends PropertyTest[Any]:
       decide = (cmd, state) =>
         (cmd, state) match
           case (LawTagCmd.AddTag(code), LawTagState.Open(_)) =>
-            Right(Chunk(LawTagEvent.TagAdded(code)))
+            Result.succeed(Chunk(LawTagEvent.TagAdded(code)))
           case (LawTagCmd.AddTag(_), LawTagState.Sealed(_)) =>
-            Left(LawTagRejection.TagAlreadySealed)
+            Result.fail(LawTagRejection.TagAlreadySealed)
           case (LawTagCmd.Seal, LawTagState.Open(_)) =>
-            Right(Chunk(LawTagEvent.Sealed))
+            Result.succeed(Chunk(LawTagEvent.Sealed))
           case (LawTagCmd.Seal, LawTagState.Sealed(_)) =>
-            Right(Chunk.empty),
+            Result.succeed(Chunk.empty),
       evolve = (state, event) =>
         (state, event) match
           case (LawTagState.Open(checksum), LawTagEvent.TagAdded(code)) =>
@@ -244,7 +245,7 @@ class DeciderViewReactorLaws extends PropertyTest[Any]:
         val decision = decider.decideFrom(both, cmd)
 
         val noOpInvariant = decision match
-          case Right(emitted) if emitted.isEmpty =>
+          case Result.Success(emitted) if emitted.isEmpty =>
             decider.foldFrom(foldedBoth, emitted) == foldedBoth
           case _ => true
 
@@ -352,9 +353,9 @@ class DeciderViewReactorLaws extends PropertyTest[Any]:
         val productState = combined.fold(interleaved)
         val expectedDecision = cmd match
           case Left(c1) =>
-            left.decide(c1, expectedLeftState).left.map(Left(_)).map(_.map(Left(_)))
+            left.decide(c1, expectedLeftState).mapFailure(Left(_)).map(_.map(Left(_)))
           case Right(c2) =>
-            right.decide(c2, expectedRightState).left.map(Right(_)).map(_.map(Right(_)))
+            right.decide(c2, expectedRightState).mapFailure(Right(_)).map(_.map(Right(_)))
 
         assert(
           productState == (expectedLeftState, expectedRightState) &&

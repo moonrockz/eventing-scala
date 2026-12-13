@@ -1,5 +1,7 @@
 package moonrockz.eventing.jsonl
 
+import JsonlTestSupport.*
+
 import java.nio.charset.StandardCharsets
 import kyo.*
 import kyo.test.*
@@ -10,15 +12,15 @@ class JsonlStoreTest extends Test[Async]:
   private def utf8(s: String): Chunk[Byte] =
     Chunk.from(s.getBytes(StandardCharsets.UTF_8))
 
-  private def sid(raw: String): StreamId = StreamId.parse(raw).toOption.get
-  private def st(raw: String): StreamType = StreamType.parse(raw).toOption.get
-  private def eid(raw: String): EventId = EventId.parse(raw).toOption.get
-  private def et(raw: String): EventType = EventType.parse(raw).toOption.get
-  private def proj(raw: String): ProjectionName = ProjectionName.parse(raw).toOption.get
-  private def sv(v: Long): StreamVersion = StreamVersion.parse(v).toOption.get
-  private def gp(p: Long): GlobalPosition = GlobalPosition.parse(p).toOption.get
-  private def ts(t: Long): Timestamp = Timestamp.parse(t).toOption.get
-  private def root(raw: String): JsonlRootDir = JsonlRootDir.parse(raw).toOption.get
+  private def sid(raw: String): StreamId = StreamId.parse(raw).mustOk
+  private def st(raw: String): StreamType = StreamType.parse(raw).mustOk
+  private def eid(raw: String): EventId = EventId.parse(raw).mustOk
+  private def et(raw: String): EventType = EventType.parse(raw).mustOk
+  private def proj(raw: String): ProjectionName = ProjectionName.parse(raw).mustOk
+  private def sv(v: Long): StreamVersion = StreamVersion.parse(v).mustOk
+  private def gp(p: Long): GlobalPosition = GlobalPosition.parse(p).mustOk
+  private def ts(t: Long): Timestamp = Timestamp.parse(t).mustOk
+  private def root(raw: String): JsonlRootDir = JsonlRootDir.parse(raw).mustOk
 
   private def proposed(id: String, n: Long): ProposedEvent =
     ProposedEvent(
@@ -81,7 +83,7 @@ class JsonlStoreTest extends Test[Async]:
         )
         mismatch <- Abort.run[JsonlOpenError](JsonlStore.open(fs, cfgSingle))
         // Future version with known layout token.
-        manifestPath = FsPath.fromRootDir(dir).join("manifest.json").toOption.get
+        manifestPath = FsPath.fromRootDir(dir).join("manifest.json").mustOk
         v2Known = utf8("""{"format_version":2,"layout":"per_stream"}""")
         _ <- fs.injectRawFile(manifestPath, v2Known)
         resV2Known <- Abort.run[JsonlOpenError](JsonlStore.open(fs, cfgPer))
@@ -148,7 +150,7 @@ class JsonlStoreTest extends Test[Async]:
         page <- Abort.run[EventStoreError](
           es.readStream(
             sid("s1"),
-            ReadStreamOptions.default.withBatchSize(Maybe.Present(BatchSize.parse(1).toOption.get))
+            ReadStreamOptions.default.withBatchSize(Maybe.Present(BatchSize.parse(1).mustOk))
           )
         )
         readsAfter <- fs.readRangeCalls
@@ -158,8 +160,8 @@ class JsonlStoreTest extends Test[Async]:
         all <- Abort.run[EventStoreError](reopened.eventStore.readAll(ReadAllOptions.default))
         _ <- Abort.run[EventStoreError](reopened.close)
       yield
-        val stem1 = SafeFileStem.forStream(sid("s1")).toOption.get.value
-        val stem2 = SafeFileStem.forStream(sid("s2")).toOption.get.value
+        val stem1 = SafeFileStem.forStream(sid("s1")).mustOk.value
+        val stem2 = SafeFileStem.forStream(sid("s2")).mustOk.value
         assert(
           paths == Chunk(
             "/store/per-stream/manifest.json",
@@ -182,34 +184,34 @@ class JsonlStoreTest extends Test[Async]:
         clock <- FakeClock.init(ts(1_700_000_000_000L))
         // 1. SingleLog with global positions [2, 1] across distinct streams MUST fail on open (P1-5).
         singleDir = root("/store/bad-single")
-        singlePath = FsPath.fromRootDir(singleDir).join("events.jsonl").toOption.get
-        manifestSingle = FsPath.fromRootDir(singleDir).join("manifest.json").toOption.get
+        singlePath = FsPath.fromRootDir(singleDir).join("events.jsonl").mustOk
+        manifestSingle = FsPath.fromRootDir(singleDir).join("manifest.json").mustOk
         _ <- fs.injectRawFile(
           manifestSingle,
           utf8("""{"format_version":1,"layout":"single_log"}""")
         )
-        lineGp2 = JsonlCodec.encodeEventBatch(Chunk(makeStored("s1", 1, 2, "e-gp2"))).toOption.get
-        lineGp1 = JsonlCodec.encodeEventBatch(Chunk(makeStored("s2", 1, 1, "e-gp1"))).toOption.get
+        lineGp2 = JsonlCodec.encodeEventBatch(Chunk(makeStored("s1", 1, 2, "e-gp2"))).mustOk
+        lineGp1 = JsonlCodec.encodeEventBatch(Chunk(makeStored("s2", 1, 1, "e-gp1"))).mustOk
         _ <- fs.injectRawFile(singlePath, lineGp2 ++ lineGp1)
         badSingleOpen <- Abort.run[JsonlOpenError](
           JsonlStore.open(fs, JsonlConfig.directory(singleDir, clock.clock, JsonlLayout.SingleLog))
         )
         // 2. PerStream with stream s1's event placed under s2's filename MUST fail on open (P1-5).
         perDir = root("/store/bad-per")
-        manifestPer = FsPath.fromRootDir(perDir).join("manifest.json").toOption.get
-        stem2 = SafeFileStem.forStream(sid("s2")).toOption.get.value
+        manifestPer = FsPath.fromRootDir(perDir).join("manifest.json").mustOk
+        stem2 = SafeFileStem.forStream(sid("s2")).mustOk.value
         wrongFile = FsPath
           .fromRootDir(perDir)
           .join("streams")
-          .toOption
+          .toMaybe
           .get
           .join(s"$stem2.jsonl")
-          .toOption
+          .toMaybe
           .get
         _ <- fs.injectRawFile(manifestPer, utf8("""{"format_version":1,"layout":"per_stream"}"""))
         _ <- fs.injectRawFile(
           wrongFile,
-          JsonlCodec.encodeEventBatch(Chunk(makeStored("s1", 1, 1, "e-misfiled"))).toOption.get
+          JsonlCodec.encodeEventBatch(Chunk(makeStored("s1", 1, 1, "e-misfiled"))).mustOk
         )
         badPerOpen <- Abort.run[JsonlOpenError](
           JsonlStore.open(fs, JsonlConfig.directory(perDir, clock.clock, JsonlLayout.PerStream))
@@ -231,18 +233,18 @@ class JsonlStoreTest extends Test[Async]:
         clock <- FakeClock.init(ts(1_700_000_000_000L))
         dir = root("/store/validate-before-repair")
         cfg = JsonlConfig.directory(dir, clock.clock, JsonlLayout.PerStream)
-        streamsDir = FsPath.fromRootDir(dir).join("streams").toOption.get
-        stemA = SafeFileStem.forStream(sid("sa")).toOption.get.value
-        stemB = SafeFileStem.forStream(sid("sb")).toOption.get.value
-        fileA = streamsDir.join(s"$stemA.jsonl").toOption.get
-        fileB = streamsDir.join(s"$stemB.jsonl").toOption.get
+        streamsDir = FsPath.fromRootDir(dir).join("streams").mustOk
+        stemA = SafeFileStem.forStream(sid("sa")).mustOk.value
+        stemB = SafeFileStem.forStream(sid("sb")).mustOk.value
+        fileA = streamsDir.join(s"$stemA.jsonl").mustOk
+        fileB = streamsDir.join(s"$stemB.jsonl").mustOk
         _ <- fs.injectRawFile(
-          FsPath.fromRootDir(dir).join("manifest.json").toOption.get,
+          FsPath.fromRootDir(dir).join("manifest.json").mustOk,
           utf8("""{"format_version":1,"layout":"per_stream"}""")
         )
-        validA = JsonlCodec.encodeEventBatch(Chunk(makeStored("sa", 1, 1, "dup-id"))).toOption.get
+        validA = JsonlCodec.encodeEventBatch(Chunk(makeStored("sa", 1, 1, "dup-id"))).mustOk
         tornA = validA ++ utf8("""{"v":1,"torn""")
-        dupB = JsonlCodec.encodeEventBatch(Chunk(makeStored("sb", 1, 2, "dup-id"))).toOption.get
+        dupB = JsonlCodec.encodeEventBatch(Chunk(makeStored("sb", 1, 2, "dup-id"))).mustOk
         _ <- fs.injectRawFile(fileA, tornA)
         _ <- fs.injectRawFile(fileB, dupB)
         openErr <- Abort.run[JsonlOpenError](JsonlStore.open(fs, cfg))
@@ -250,7 +252,7 @@ class JsonlStoreTest extends Test[Async]:
         rawAAfterConflict <- fs.rawFile(fileA)
 
         // Now fix fileB to have a distinct ID AND a torn tail, and fail the 2nd repair call.
-        validB = JsonlCodec.encodeEventBatch(Chunk(makeStored("sb", 1, 2, "unique-b"))).toOption.get
+        validB = JsonlCodec.encodeEventBatch(Chunk(makeStored("sb", 1, 2, "unique-b"))).mustOk
         tornB = validB ++ utf8("""{"v":1,"tornB""")
         _ <- fs.injectRawFile(fileB, tornB)
         _ <- fs.setFailRepairOnCall(Maybe.Present(2))
@@ -293,10 +295,10 @@ class JsonlStoreTest extends Test[Async]:
         fs <- InMemoryFileSystem.init
         clock <- FakeClock.init(ts(1_700_000_000_000L))
         dir = root("/store/eof-v2")
-        manifestPath = FsPath.fromRootDir(dir).join("manifest.json").toOption.get
-        logPath = FsPath.fromRootDir(dir).join("events.jsonl").toOption.get
+        manifestPath = FsPath.fromRootDir(dir).join("manifest.json").mustOk
+        logPath = FsPath.fromRootDir(dir).join("events.jsonl").mustOk
         _ <- fs.injectRawFile(manifestPath, utf8("""{"format_version":1,"layout":"single_log"}"""))
-        validPrefix = JsonlCodec.encodeEventBatch(Chunk(makeStored("s1", 1, 1, "e1"))).toOption.get
+        validPrefix = JsonlCodec.encodeEventBatch(Chunk(makeStored("s1", 1, 1, "e1"))).mustOk
         v2Line = utf8(
           """{"v":2,"global_position":2,"stream_id":"s1","stream_version":2,"event_id":"e2","event_type":"t1","schema_version":1,"recorded_at":1700000000002,"payload":{"json":{"n":2}}}""" + "\n"
         )
@@ -349,11 +351,11 @@ class JsonlStoreTest extends Test[Async]:
             .append(sid("s1"), ExpectedVersion.NoStream, Chunk(proposed("e-stale", 9)))
         )
         // Equal-size atomic replacement (bumps generation) triggers full rebuild on handle A.
-        logPath = FsPath.fromRootDir(dir).join("events.jsonl").toOption.get
-        origLine = JsonlCodec.encodeEventBatch(Chunk(makeStored("s1", 1, 1, "e1", 1))).toOption.get
+        logPath = FsPath.fromRootDir(dir).join("events.jsonl").mustOk
+        origLine = JsonlCodec.encodeEventBatch(Chunk(makeStored("s1", 1, 1, "e1", 1))).mustOk
         replSameSize = JsonlCodec
           .encodeEventBatch(Chunk(makeStored("s1", 1, 1, "e9", 9)))
-          .toOption
+          .toMaybe
           .get
         _ <- fs.injectRawFile(logPath, replSameSize)
         afterSameSize <- Abort.run[EventStoreError](
@@ -362,7 +364,7 @@ class JsonlStoreTest extends Test[Async]:
         // Larger replacement with different prefix triggers full rebuild.
         replLarger = JsonlCodec
           .encodeEventBatch(Chunk(makeStored("s1", 1, 1, "e7", 7), makeStored("s1", 2, 2, "e8", 8)))
-          .toOption
+          .toMaybe
           .get
         _ <- fs.injectRawFile(logPath, replLarger)
         afterLarger <- Abort.run[EventStoreError](
@@ -371,14 +373,14 @@ class JsonlStoreTest extends Test[Async]:
         // Equal-size in-place overwrite keeping SAME generation is caught by decoded record identity check!
         evilSameId = JsonlCodec
           .encodeEventBatch(Chunk(makeStored("s1", 1, 1, "x7", 7), makeStored("s1", 2, 2, "x8", 8)))
-          .toOption
+          .toMaybe
           .get
         _ <- fs.injectRawFileKeepingIdentity(logPath, evilSameId)
         tamperRead <- Abort.run[EventStoreError](handleA.eventStore.readAll(ReadAllOptions.default))
         // File shrink (truncating to smaller valid prefix) triggers full rebuild.
         shrunkToOne = JsonlCodec
           .encodeEventBatch(Chunk(makeStored("s1", 1, 1, "e7", 7)))
-          .toOption
+          .toMaybe
           .get
         _ <- fs.injectRawFile(logPath, shrunkToOne)
         afterShrink <- Abort.run[EventStoreError](
@@ -420,7 +422,7 @@ class JsonlStoreTest extends Test[Async]:
           store.eventStore.append(sid("s1"), ExpectedVersion.NoStream, Chunk(proposed("e1", 1)))
         )
         callsAfterInitial <- clockCalls.get
-        logPath = FsPath.fromRootDir(dir).join("events.jsonl").toOption.get
+        logPath = FsPath.fromRootDir(dir).join("events.jsonl").mustOk
         // Inject torn tail: Strict open rejects with CorruptLog and zero repairs.
         tornBytes = utf8("""{"v":1,"cut""")
         _ <- fs.injectRawAppend(logPath, tornBytes)
@@ -507,15 +509,15 @@ class JsonlStoreTest extends Test[Async]:
             )
           )
         )
-        logPath = FsPath.fromRootDir(dir).join("events.jsonl").toOption.get
-        snapStem = SafeFileStem.forStream(sid("s1")).toOption.get.value
+        logPath = FsPath.fromRootDir(dir).join("events.jsonl").mustOk
+        snapStem = SafeFileStem.forStream(sid("s1")).mustOk.value
         snapPath = FsPath
           .fromRootDir(dir)
           .join("snapshots")
-          .toOption
+          .toMaybe
           .get
           .join(s"$snapStem.json")
-          .toOption
+          .toMaybe
           .get
         rawLogAfterBad <- fs.rawFile(logPath)
         rawSnapAfterBad <- fs.rawFile(snapPath)
@@ -574,13 +576,13 @@ class JsonlStoreTest extends Test[Async]:
         // Byte-offset overflow during append writes zero bytes and leaves index untouched.
         _ <- fs.injectSyntheticLargeFile(
           logPath,
-          ByteOffset.parse(Long.MaxValue - 10L).toOption.get
+          ByteOffset.parse(Long.MaxValue - 10L).mustOk
         )
         synthStat <- Abort
           .run[JsonlFsError](fs.fileStat(logPath))
           .map {
             case Result.Success(Maybe.Present(s)) => s
-            case _ => FileStat(ByteOffset.parse(Long.MaxValue - 10L).toOption.get)
+            case _ => FileStat(ByteOffset.parse(Long.MaxValue - 10L).mustOk)
           }
         idxBeforeOverflow <- store.indexRef.get
         _ <- store.indexRef.set(idxBeforeOverflow.withWatermark(logPath, synthStat))
@@ -669,10 +671,10 @@ class JsonlStoreTest extends Test[Async]:
         snapBin = Snapshot(
           streamId = sid("snap-s1"),
           streamVersion = sv(9),
-          schemaVersion = SchemaVersion.parse(2).toOption.get,
+          schemaVersion = SchemaVersion.parse(2).mustOk,
           payload = Payload.Binary(
             Chunk(1.toByte, 2.toByte, 3.toByte),
-            ContentType.parse("application/octet-stream").toOption.get
+            ContentType.parse("application/octet-stream").mustOk
           ),
           recordedAt = ts(1_700_000_000_002L)
         )
@@ -687,14 +689,14 @@ class JsonlStoreTest extends Test[Async]:
         )
         _ <- Abort.run[EventStoreError](reopenedSnapStore.close)
         // Tamper snapshot file with different stream_id -> key mismatch rejected on load AND save.
-        snapStem = SafeFileStem.forStream(sid("snap-s1")).toOption.get.value
+        snapStem = SafeFileStem.forStream(sid("snap-s1")).mustOk.value
         snapPath = FsPath
           .fromRootDir(dir)
           .join("snapshots")
-          .toOption
+          .toMaybe
           .get
           .join(s"$snapStem.json")
-          .toOption
+          .toMaybe
           .get
         _ <- fs.injectRawFile(
           snapPath,
@@ -705,14 +707,14 @@ class JsonlStoreTest extends Test[Async]:
         snapMismatchLoad <- Abort.run[EventStoreError](store.snapshotStore.load(sid("snap-s1")))
         snapMismatchSave <- Abort.run[EventStoreError](store.snapshotStore.save(snapBin))
         // Tamper checkpoint file with different projection_name -> key mismatch rejected on load AND save.
-        cpStem = SafeFileStem.forProjection(proj("proj-a")).toOption.get.value
+        cpStem = SafeFileStem.forProjection(proj("proj-a")).mustOk.value
         cpPath = FsPath
           .fromRootDir(dir)
           .join("checkpoints")
-          .toOption
+          .toMaybe
           .get
           .join(s"$cpStem.json")
-          .toOption
+          .toMaybe
           .get
         _ <- fs.injectRawFile(
           cpPath,
@@ -872,7 +874,7 @@ class JsonlStoreTest extends Test[Async]:
                   )
                 case Maybe.Present(req) =>
                   val capped =
-                    if req == ByteLength.defaultScanChunkSize then ByteLength.parse(48).toOption.get
+                    if req == ByteLength.defaultScanChunkSize then ByteLength.parse(48).mustOk
                     else req
                   inner.readRange(path, offset, Maybe.Present(capped))
             else inner.readRange(path, offset, length)
@@ -914,7 +916,7 @@ class JsonlStoreTest extends Test[Async]:
             Chunk(proposed("e3", 3))
           )
         )
-        logPath = FsPath.fromRootDir(dir).join("events.jsonl").toOption.get
+        logPath = FsPath.fromRootDir(dir).join("events.jsonl").mustOk
         _ <- Abort.run[JsonlFsError](
           inner.appendBytes(logPath, utf8("{\"v\":1,torn"), SyncPolicy.NoSync)
         )

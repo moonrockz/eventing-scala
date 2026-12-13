@@ -1,6 +1,7 @@
 package moonrockz.eventing.jsonl
 
 import java.nio.charset.StandardCharsets
+import kyo.Result
 import moonrockz.eventing.ProjectionName
 import moonrockz.eventing.StreamId
 import scala.annotation.tailrec
@@ -73,9 +74,9 @@ object SafeFileStem:
     if trimmed.isEmpty then "id"
     else trimmed.reverse.mkString
 
-  private def derive(raw: String, field: String): Either[JsonlFormatError, SafeFileStem] =
+  private def derive(raw: String, field: String): Result[JsonlFormatError, SafeFileStem] =
     if hasLoneSurrogate(raw) then
-      Left(
+      Result.fail(
         JsonlFormatError.InvalidField(
           field,
           "identifier contains an unpaired UTF-16 surrogate"
@@ -84,14 +85,14 @@ object SafeFileStem:
     else
       val slug = buildReadableSlug(raw)
       val digest = formatHex64(fnv1a64Utf8(raw))
-      Right(s"$slug--$digest")
+      Result.succeed(s"$slug--$digest")
 
   /** Derives a deterministic `SafeFileStem` for a scalar-valid `StreamId`. */
-  def forStream(streamId: StreamId): Either[JsonlFormatError, SafeFileStem] =
+  def forStream(streamId: StreamId): Result[JsonlFormatError, SafeFileStem] =
     derive(streamId.value, "stream_id")
 
   /** Derives a deterministic `SafeFileStem` for a scalar-valid `ProjectionName`. */
-  def forProjection(projection: ProjectionName): Either[JsonlFormatError, SafeFileStem] =
+  def forProjection(projection: ProjectionName): Result[JsonlFormatError, SafeFileStem] =
     derive(projection.value, "projection_name")
 
   extension (stem: SafeFileStem)

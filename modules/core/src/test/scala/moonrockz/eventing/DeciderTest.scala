@@ -2,6 +2,7 @@ package moonrockz.eventing
 
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import kyo.test.*
 
 class DeciderTest extends Test[Any]:
@@ -53,14 +54,14 @@ class DeciderTest extends Test[Any]:
       decide = (cmd, state) =>
         (cmd, state) match
           case (CounterCmd.Increment(delta), CounterState.Active(_)) =>
-            if delta <= 0 then Left(CounterRejection.NonPositiveDelta)
-            else Right(Chunk(CounterEvent.Incremented(delta)))
+            if delta <= 0 then Result.fail(CounterRejection.NonPositiveDelta)
+            else Result.succeed(Chunk(CounterEvent.Incremented(delta)))
           case (CounterCmd.Increment(_), CounterState.Done(_)) =>
-            Left(CounterRejection.AlreadyFinished)
+            Result.fail(CounterRejection.AlreadyFinished)
           case (CounterCmd.Finish, CounterState.Active(_)) =>
-            Right(Chunk(CounterEvent.Finished))
+            Result.succeed(Chunk(CounterEvent.Finished))
           case (CounterCmd.Finish, CounterState.Done(_)) =>
-            Right(Chunk.empty),
+            Result.succeed(Chunk.empty),
       evolve = (state, event) =>
         (state, event) match
           case (CounterState.Active(total), CounterEvent.Incremented(delta)) =>
@@ -82,10 +83,11 @@ class DeciderTest extends Test[Any]:
       initial = FlagState.Inactive,
       decide = (cmd, state) =>
         (cmd, state) match
-          case (FlagCmd.Activate, FlagState.Inactive)   => Right(Chunk(FlagEvent.Activated))
-          case (FlagCmd.Activate, FlagState.Active)     => Left(FlagRejection.AlreadyActive)
-          case (FlagCmd.Deactivate, FlagState.Active)   => Right(Chunk(FlagEvent.Deactivated))
-          case (FlagCmd.Deactivate, FlagState.Inactive) => Right(Chunk.empty),
+          case (FlagCmd.Activate, FlagState.Inactive) => Result.succeed(Chunk(FlagEvent.Activated))
+          case (FlagCmd.Activate, FlagState.Active)   => Result.fail(FlagRejection.AlreadyActive)
+          case (FlagCmd.Deactivate, FlagState.Active) =>
+            Result.succeed(Chunk(FlagEvent.Deactivated))
+          case (FlagCmd.Deactivate, FlagState.Inactive) => Result.succeed(Chunk.empty),
       evolve = (_, event) =>
         event match
           case FlagEvent.Activated   => FlagState.Active
@@ -111,27 +113,29 @@ class DeciderTest extends Test[Any]:
       assert(decider.fold(combined) == decider.foldFrom(decider.fold(xs), ys))
       assert(decider.evolve(decider.initial, CounterEvent.Incremented(4)) == CounterState.Active(4))
       assert(
-        decider.decideFrom(xs, CounterCmd.Increment(0)) == Left(CounterRejection.NonPositiveDelta)
+        decider.decideFrom(xs, CounterCmd.Increment(0)) ==
+          Result.Failure(CounterRejection.NonPositiveDelta)
       )
       assert(
-        decider.decideFrom(xs, CounterCmd.Increment(7)) == Right(Chunk(CounterEvent.Incremented(7)))
+        decider.decideFrom(xs, CounterCmd.Increment(7)) ==
+          Result.Success(Chunk(CounterEvent.Incremented(7)))
       )
       assert(!decider.isTerminal(decider.fold(xs)))
 
       val doneHistory = Chunk(CounterEvent.Incremented(2), CounterEvent.Finished)
       val doneState = decider.fold(doneHistory)
       assert(decider.isTerminal(doneState))
-      assert(decider.decide(CounterCmd.Finish, doneState) == Right(Chunk.empty))
+      assert(decider.decide(CounterCmd.Finish, doneState) == Result.Success(Chunk.empty))
       assert(decider.foldFrom(doneState, Chunk.empty) == doneState)
       assert(
-        decider.decideFrom(doneHistory, CounterCmd.Increment(1)) == Left(
+        decider.decideFrom(doneHistory, CounterCmd.Increment(1)) == Result.Failure(
           CounterRejection.AlreadyFinished
         )
       )
 
       val defaultTerminalDecider = Decider[Int, Int, Int, String](
         initial = 0,
-        decide = (_, _) => Right(Chunk.empty),
+        decide = (_, _) => Result.succeed(Chunk.empty),
         evolve = (s, e) => s + e
       )
       assert(!defaultTerminalDecider.isTerminal(10))
@@ -162,21 +166,21 @@ class DeciderTest extends Test[Any]:
       assert(state == CounterState.Active(10))
       assert(!adapted.isTerminal(state))
       assert(
-        adapted.decideFrom(history, WrappedCmd.Bump(5)) == Right(
+        adapted.decideFrom(history, WrappedCmd.Bump(5)) == Result.Success(
           Chunk(SharedEvent.Counter(CounterEvent.Incremented(5)))
         )
       )
       assert(
-        adapted.decideFrom(history, WrappedCmd.Bump(0)) == Left(
+        adapted.decideFrom(history, WrappedCmd.Bump(0)) == Result.Failure(
           WrappedRejection.CounterFailed(CounterRejection.NonPositiveDelta)
         )
       )
 
       val closed = adapted.foldFrom(state, Chunk(SharedEvent.Counter(CounterEvent.Finished)))
       assert(adapted.isTerminal(closed))
-      assert(adapted.decide(WrappedCmd.Stop, closed) == Right(Chunk.empty))
+      assert(adapted.decide(WrappedCmd.Stop, closed) == Result.Success(Chunk.empty))
       assert(
-        adapted.decide(WrappedCmd.Bump(1), closed) == Left(
+        adapted.decide(WrappedCmd.Bump(1), closed) == Result.Failure(
           WrappedRejection.CounterFailed(CounterRejection.AlreadyFinished)
         )
       )
@@ -197,30 +201,33 @@ class DeciderTest extends Test[Any]:
       assert(!product.isTerminal(state))
 
       assert(
-        product.decide(Left(CounterCmd.Increment(3)), state) == Right(
+        product.decide(Left(CounterCmd.Increment(3)), state) == Result.Success(
           Chunk(Left(CounterEvent.Incremented(3)))
         )
       )
       assert(
-        product.decide(Left(CounterCmd.Increment(-1)), state) == Left(
+        product.decide(Left(CounterCmd.Increment(-1)), state) == Result.Failure(
           Left(CounterRejection.NonPositiveDelta)
         )
       )
 
       assert(
-        product.decide(Right(FlagCmd.Activate), state) == Left(Right(FlagRejection.AlreadyActive))
+        product.decide(Right(FlagCmd.Activate), state) ==
+          Result.Failure(Right(FlagRejection.AlreadyActive))
       )
       assert(
-        product.decide(Right(FlagCmd.Deactivate), state) == Right(
+        product.decide(Right(FlagCmd.Deactivate), state) == Result.Success(
           Chunk(Right(FlagEvent.Deactivated))
         )
       )
-      assert(product.decide(Right(FlagCmd.Deactivate), product.initial) == Right(Chunk.empty))
+      assert(
+        product.decide(Right(FlagCmd.Deactivate), product.initial) == Result.Success(Chunk.empty)
+      )
 
       val bothTerminal = product.foldFrom(state, Chunk(Left(CounterEvent.Finished)))
       assert(bothTerminal == (CounterState.Done(15), FlagState.Active))
       assert(product.isTerminal(bothTerminal))
-      assert(product.decide(Left(CounterCmd.Finish), bothTerminal) == Right(Chunk.empty))
+      assert(product.decide(Left(CounterCmd.Finish), bothTerminal) == Result.Success(Chunk.empty))
 
       val leftOnlyTerminal = product.foldFrom(bothTerminal, Chunk(Right(FlagEvent.Deactivated)))
       assert(!product.isTerminal(leftOnlyTerminal))

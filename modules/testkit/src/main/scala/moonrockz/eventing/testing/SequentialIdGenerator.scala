@@ -57,13 +57,14 @@ final case class SequentialIdGenerator private (
 
     reserveNext.flatMap { n =>
       EventId.parse(s"$prefix-$n") match
-        case Right(id) => id
-        case Left(err) =>
+        case Result.Success(id)  => id
+        case Result.Failure(err) =>
           Abort.panic(
             new AssertionError(
               s"validated SequentialIdGenerator prefix produced invalid EventId: $err"
             )
           )
+        case Result.Panic(cause) => Abort.panic(cause)
     }
 
   /** Generates the next sequential `EventId` for the `IdGenerator` port.
@@ -93,32 +94,32 @@ object SequentialIdGenerator:
   /** Validates `prefix` with the exact identifier whitespace and control-character rules and the
     * 236-unit length bound.
     */
-  def parsePrefix(prefix: String): Either[SequentialIdGeneratorError, String] =
+  def parsePrefix(prefix: String): Result[SequentialIdGeneratorError, String] =
     EventId.parse(prefix) match
-      case Left(IdentifierError(_, input, IdentifierRule.Empty)) =>
-        Left(SequentialIdGeneratorError.EmptyPrefix(input))
-      case Left(IdentifierError(_, input, IdentifierRule.SurroundingWhitespace)) =>
-        Left(SequentialIdGeneratorError.SurroundingWhitespace(input))
-      case Left(IdentifierError(_, input, IdentifierRule.ControlCharacter)) =>
-        Left(SequentialIdGeneratorError.ControlCharacter(input))
-      case Left(IdentifierError(_, input, IdentifierRule.TooLong(_, actual))) =>
-        Left(SequentialIdGeneratorError.PrefixTooLong(input, maxPrefixLength, actual))
-      case Left(IdentifierError(_, input, IdentifierRule.InvalidContentTypeFormat)) =>
-        Left(SequentialIdGeneratorError.EmptyPrefix(input))
-      case Right(valid) =>
+      case Result.Failure(IdentifierError(_, input, IdentifierRule.Empty)) =>
+        Result.fail(SequentialIdGeneratorError.EmptyPrefix(input))
+      case Result.Failure(IdentifierError(_, input, IdentifierRule.SurroundingWhitespace)) =>
+        Result.fail(SequentialIdGeneratorError.SurroundingWhitespace(input))
+      case Result.Failure(IdentifierError(_, input, IdentifierRule.ControlCharacter)) =>
+        Result.fail(SequentialIdGeneratorError.ControlCharacter(input))
+      case Result.Failure(IdentifierError(_, input, IdentifierRule.TooLong(_, actual))) =>
+        Result.fail(SequentialIdGeneratorError.PrefixTooLong(input, maxPrefixLength, actual))
+      case Result.Failure(IdentifierError(_, input, IdentifierRule.InvalidContentTypeFormat)) =>
+        Result.fail(SequentialIdGeneratorError.EmptyPrefix(input))
+      case Result.Success(valid) =>
         val raw = valid.value
         if raw.length > maxPrefixLength then
-          Left(SequentialIdGeneratorError.PrefixTooLong(raw, maxPrefixLength, raw.length))
-        else Right(raw)
+          Result.fail(SequentialIdGeneratorError.PrefixTooLong(raw, maxPrefixLength, raw.length))
+        else Result.succeed(raw)
+      case panic: Result.Panic => panic
 
   /** Initializes a `SequentialIdGenerator` with validated `prefix` (default `"evt"`). */
   def init(
       prefix: String = "evt"
   ): SequentialIdGenerator < (Sync & Abort[SequentialIdGeneratorError]) =
-    parsePrefix(prefix) match
-      case Left(err)    => Abort.fail(err)
-      case Right(valid) =>
-        AtomicLong.init(0L).map(new SequentialIdGenerator(valid, _))
+    Abort.get(parsePrefix(prefix)).flatMap { valid =>
+      AtomicLong.init(0L).map(new SequentialIdGenerator(valid, _))
+    }
 
   /** Initializes a `SequentialIdGenerator` with the default `"evt"` prefix. */
   def default: SequentialIdGenerator < Sync =
@@ -128,8 +129,7 @@ object SequentialIdGenerator:
       prefix: String,
       startCount: Long
   ): SequentialIdGenerator < (Sync & Abort[SequentialIdGeneratorError]) =
-    parsePrefix(prefix) match
-      case Left(err)    => Abort.fail(err)
-      case Right(valid) =>
-        AtomicLong.init(startCount).map(new SequentialIdGenerator(valid, _))
+    Abort.get(parsePrefix(prefix)).flatMap { valid =>
+      AtomicLong.init(startCount).map(new SequentialIdGenerator(valid, _))
+    }
 end SequentialIdGenerator

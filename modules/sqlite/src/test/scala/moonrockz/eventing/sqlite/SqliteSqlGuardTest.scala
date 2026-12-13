@@ -1,5 +1,6 @@
 package moonrockz.eventing.sqlite
 
+import kyo.Result
 import kyo.test.Test
 import moonrockz.eventing.EventStoreError
 
@@ -24,7 +25,7 @@ class SqliteSqlGuardTest extends Test:
         "CREATE TABLE IF NOT EXISTS t (id TEXT PRIMARY KEY, n INTEGER NOT NULL) STRICT"
       )
       valid.foreach { sql =>
-        assert(SqliteSqlGuard.validate(sql) == Right(()))
+        assert(SqliteSqlGuard.validate(sql) == Result.unit)
       }
     }
 
@@ -44,8 +45,8 @@ class SqliteSqlGuardTest extends Test:
       )
       invalid.foreach { sql =>
         assert(SqliteSqlGuard.validate(sql) match
-          case Left(EventStoreError.StorageError(_)) => true
-          case _                                     => false)
+          case Result.Failure(EventStoreError.StorageError(_)) => true
+          case _                                               => false)
       }
     }
 
@@ -79,8 +80,8 @@ class SqliteSqlGuardTest extends Test:
       )
       invalid.foreach { sql =>
         assert(SqliteSqlGuard.validate(sql) match
-          case Left(EventStoreError.StorageError(_)) => true
-          case _                                     => false)
+          case Result.Failure(EventStoreError.StorageError(_)) => true
+          case _                                               => false)
       }
     }
 
@@ -95,8 +96,8 @@ class SqliteSqlGuardTest extends Test:
       )
       invalid.foreach { sql =>
         assert(SqliteSqlGuard.validate(sql) match
-          case Left(EventStoreError.StorageError(_)) => true
-          case _                                     => false)
+          case Result.Failure(EventStoreError.StorageError(_)) => true
+          case _                                               => false)
       }
     }
 
@@ -111,8 +112,8 @@ class SqliteSqlGuardTest extends Test:
       )
       invalid.foreach { sql =>
         assert(SqliteSqlGuard.validate(sql) match
-          case Left(EventStoreError.StorageError(_)) => true
-          case _                                     => false)
+          case Result.Failure(EventStoreError.StorageError(_)) => true
+          case _                                               => false)
       }
     }
   }

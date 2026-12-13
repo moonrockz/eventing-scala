@@ -36,8 +36,11 @@ private[postgres] object PgTestSupport:
   val defaultStartTimestamp: Timestamp =
     must(Timestamp.parse(1_700_000_000_000L))
 
-  def must[E, A](either: Either[E, A]): A =
-    either.fold(e => throw new AssertionError(e.toString), identity)
+  def must[E, A](result: Result[E, A]): A =
+    result match
+      case Result.Success(v)   => v
+      case Result.Failure(err) => throw new AssertionError(err.toString)
+      case Result.Panic(cause) => throw cause
 
   /** Builds `PgConnectionConfig` from `EVENTING_PG_*` environment variables. */
   def connectionConfig(
@@ -134,8 +137,12 @@ private[postgres] object PgTestSupport:
           _ <- Scope.ensure {
             Async.uninterruptible {
               dropSchemaIfExists(connCfg, schema).flatMap {
-                case Right(()) => ((): Unit < Async)
-                case Left(err) => cleanupErrRef.set(Some(err))
+                case Result.Success(())  => ((): Unit < Async)
+                case Result.Failure(err) => cleanupErrRef.set(Some(err))
+                case Result.Panic(cause) =>
+                  cleanupErrRef.set(
+                    Some(EventStoreError.StorageError(s"schema cleanup panic: ${cause.getMessage}"))
+                  )
               }
             }
           }
@@ -170,7 +177,7 @@ private[postgres] object PgTestSupport:
   def dropSchemaIfExists(
       connCfg: PgConnectionConfig,
       schema: PgSchemaName
-  ): Either[EventStoreError, Unit] < Async =
+  ): Result[EventStoreError, Unit] < Async =
     val cleanupPoolCfg = must(PoolConfig.parse(minConnections = 1, maxConnections = 1))
     Abort
       .run[EventStoreError] {
@@ -182,10 +189,10 @@ private[postgres] object PgTestSupport:
         }
       }
       .map {
-        case Result.Success(_)   => Right(())
-        case Result.Failure(err) => Left(err)
+        case Result.Success(_)   => Result.unit
+        case Result.Failure(err) => Result.fail(err)
         case Result.Panic(err)   =>
-          Left(EventStoreError.StorageError(s"schema cleanup panic: ${err.getMessage}"))
+          Result.fail(EventStoreError.StorageError(s"schema cleanup panic: ${err.getMessage}"))
       }
 
   /** Checks whether `schema` exists in `information_schema.schemata`. */

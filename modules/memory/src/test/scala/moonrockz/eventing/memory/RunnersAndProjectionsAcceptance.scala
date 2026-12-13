@@ -42,31 +42,47 @@ class RunnersAndProjectionsAcceptance extends Test[Any]:
   private final case class BalanceView(balance: Int, eventCount: Int)
 
   private def mustStreamId(raw: String): StreamId =
-    StreamId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    StreamId
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustStreamType(raw: String): StreamType =
-    StreamType.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    StreamType
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustEventId(raw: String): EventId =
-    EventId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    EventId.parse(raw).fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustEventType(raw: String): EventType =
-    EventType.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    EventType
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustProjection(raw: String): ProjectionName =
-    ProjectionName.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    ProjectionName
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustStreamVersion(raw: Long): StreamVersion =
-    StreamVersion.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    StreamVersion
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustGlobalPosition(raw: Long): GlobalPosition =
-    GlobalPosition.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    GlobalPosition
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustBatchSize(raw: Int): BatchSize =
-    BatchSize.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    BatchSize
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustRetryPolicy(maxAttempts: Int): RetryPolicy =
-    RetryPolicy.parse(maxAttempts).fold(e => throw new AssertionError(e.toString), identity)
+    RetryPolicy
+      .parse(maxAttempts)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private val openedType = mustEventType("account.opened.v1")
   private val depositedV1Type = mustEventType("account.deposited.v1")
@@ -74,26 +90,28 @@ class RunnersAndProjectionsAcceptance extends Test[Any]:
   private val withdrawnType = mustEventType("account.withdrawn.v1")
   private val closedType = mustEventType("account.closed.v1")
   private val schemaV2 =
-    SchemaVersion.first.next.fold(e => throw new AssertionError(e.toString), identity)
+    SchemaVersion.first.next
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private val bankDecider: Decider[BankCommand, BankState, BankEvent, BankRejection] =
     Decider(
       initial = BankState.Empty,
       decide = (cmd, state) =>
         (cmd, state) match
-          case (BankCommand.Open(amt), BankState.Empty)      => Right(Chunk(BankEvent.Opened(amt)))
-          case (BankCommand.Open(_), _)                      => Left(BankRejection.AlreadyOpen)
+          case (BankCommand.Open(amt), BankState.Empty) =>
+            Result.succeed(Chunk(BankEvent.Opened(amt)))
+          case (BankCommand.Open(_), _) => Result.fail(BankRejection.AlreadyOpen)
           case (BankCommand.Deposit(amt), BankState.Open(_)) =>
-            Right(Chunk(BankEvent.Deposited(amt, "USD")))
-          case (BankCommand.Deposit(_), _) => Left(BankRejection.NotOpen)
+            Result.succeed(Chunk(BankEvent.Deposited(amt, "USD")))
+          case (BankCommand.Deposit(_), _) => Result.fail(BankRejection.NotOpen)
           case (BankCommand.Withdraw(amt), BankState.Open(b)) if amt <= b =>
-            Right(Chunk(BankEvent.Withdrawn(amt)))
+            Result.succeed(Chunk(BankEvent.Withdrawn(amt)))
           case (BankCommand.Withdraw(amt), BankState.Open(b)) =>
-            Left(BankRejection.InsufficientFunds(b, amt))
-          case (BankCommand.Withdraw(_), _)             => Left(BankRejection.NotOpen)
-          case (BankCommand.Close, BankState.Open(_))   => Right(Chunk(BankEvent.Closed))
-          case (BankCommand.Close, BankState.Closed(_)) => Right(Chunk.empty)
-          case (BankCommand.Close, BankState.Empty)     => Left(BankRejection.NotOpen),
+            Result.fail(BankRejection.InsufficientFunds(b, amt))
+          case (BankCommand.Withdraw(_), _)             => Result.fail(BankRejection.NotOpen)
+          case (BankCommand.Close, BankState.Open(_))   => Result.succeed(Chunk(BankEvent.Closed))
+          case (BankCommand.Close, BankState.Closed(_)) => Result.succeed(Chunk.empty)
+          case (BankCommand.Close, BankState.Empty)     => Result.fail(BankRejection.NotOpen),
       evolve = (state, evt) =>
         (state, evt) match
           case (_, BankEvent.Opened(amt))                     => BankState.Open(amt)
@@ -121,7 +139,7 @@ class RunnersAndProjectionsAcceptance extends Test[Any]:
   private given bankCodec: EventCodec[BankEvent] = EventCodec.instance(
     encode = {
       case BankEvent.Opened(amt) =>
-        Right(
+        Result.succeed(
           EncodedEvent(
             openedType,
             payload = Payload.Json(
@@ -130,7 +148,7 @@ class RunnersAndProjectionsAcceptance extends Test[Any]:
           )
         )
       case BankEvent.Deposited(amt, cur) =>
-        Right(
+        Result.succeed(
           EncodedEvent(
             depositedV2Type,
             schemaVersion = schemaV2,
@@ -145,7 +163,7 @@ class RunnersAndProjectionsAcceptance extends Test[Any]:
           )
         )
       case BankEvent.Withdrawn(amt) =>
-        Right(
+        Result.succeed(
           EncodedEvent(
             withdrawnType,
             payload = Payload.Json(
@@ -154,26 +172,32 @@ class RunnersAndProjectionsAcceptance extends Test[Any]:
           )
         )
       case BankEvent.Closed =>
-        Right(EncodedEvent(closedType, payload = Payload.Json(Structure.Value.Record(Chunk.empty))))
+        Result.succeed(
+          EncodedEvent(closedType, payload = Payload.Json(Structure.Value.Record(Chunk.empty)))
+        )
     },
     decode = (et, payload) =>
       (et, payload) match
         case (t, Payload.Json(Structure.Value.Record(fs))) if t == openedType =>
           fs.collectFirst { case ("amount", Structure.Value.Integer(a)) =>
             BankEvent.Opened(a.toInt)
-          }.toRight(CodecError.MalformedPayload(t, "missing amount"))
+          } match
+            case Some(v) => Result.succeed(v)
+            case None    => Result.fail(CodecError.MalformedPayload(t, "missing amount"))
         case (t, Payload.Json(Structure.Value.Record(fs))) if t == depositedV2Type =>
           val a = fs.collectFirst { case ("amount", Structure.Value.Integer(v)) => v.toInt }
           val c = fs.collectFirst { case ("currency", Structure.Value.Str(s)) => s }
           (a, c) match
-            case (Some(amt), Some(cur)) => Right(BankEvent.Deposited(amt, cur))
-            case _ => Left(CodecError.MalformedPayload(t, "missing deposit fields"))
+            case (Some(amt), Some(cur)) => Result.succeed(BankEvent.Deposited(amt, cur))
+            case _ => Result.fail(CodecError.MalformedPayload(t, "missing deposit fields"))
         case (t, Payload.Json(Structure.Value.Record(fs))) if t == withdrawnType =>
           fs.collectFirst { case ("amount", Structure.Value.Integer(a)) =>
             BankEvent.Withdrawn(a.toInt)
-          }.toRight(CodecError.MalformedPayload(t, "missing amount"))
-        case (t, Payload.Json(_)) if t == closedType => Right(BankEvent.Closed)
-        case (t, _)                                  => Left(CodecError.UnknownEventType(t))
+          } match
+            case Some(v) => Result.succeed(v)
+            case None    => Result.fail(CodecError.MalformedPayload(t, "missing amount"))
+        case (t, Payload.Json(_)) if t == closedType => Result.succeed(BankEvent.Closed)
+        case (t, _)                                  => Result.fail(CodecError.UnknownEventType(t))
   )
 
   private val depositV1Upcaster: Upcaster =
@@ -193,8 +217,10 @@ class RunnersAndProjectionsAcceptance extends Test[Any]:
                 )
               )
             )
-          }.toRight(CodecError.UpcastFailed(depositedV1Type, "missing amount"))
-        case _ => Left(CodecError.UpcastFailed(depositedV1Type, "expected JSON record"))
+          } match
+            case Some(upcasted) => Result.succeed(upcasted)
+            case None => Result.fail(CodecError.UpcastFailed(depositedV1Type, "missing amount"))
+        case _ => Result.fail(CodecError.UpcastFailed(depositedV1Type, "expected JSON record"))
       }
     )
 
@@ -202,9 +228,11 @@ class RunnersAndProjectionsAcceptance extends Test[Any]:
     SnapshotCodec.instance[BankState](SchemaVersion.first)(
       encode = {
         case BankState.Empty =>
-          Right(Payload.Json(Structure.Value.Record(Chunk("k" -> Structure.Value.Str("empty")))))
+          Result.succeed(
+            Payload.Json(Structure.Value.Record(Chunk("k" -> Structure.Value.Str("empty"))))
+          )
         case BankState.Open(b) =>
-          Right(
+          Result.succeed(
             Payload.Json(
               Structure.Value.Record(
                 Chunk("k" -> Structure.Value.Str("open"), "b" -> Structure.Value.Integer(b.toLong))
@@ -212,7 +240,7 @@ class RunnersAndProjectionsAcceptance extends Test[Any]:
             )
           )
         case BankState.Closed(b) =>
-          Right(
+          Result.succeed(
             Payload.Json(
               Structure.Value.Record(
                 Chunk(
@@ -226,23 +254,28 @@ class RunnersAndProjectionsAcceptance extends Test[Any]:
       decode = {
         case Payload.Json(Structure.Value.Record(fs)) =>
           fs.collectFirst { case ("k", Structure.Value.Str(k)) => k } match
-            case Some("empty") => Right(BankState.Empty)
+            case Some("empty") => Result.succeed(BankState.Empty)
             case Some("open")  =>
-              fs.collectFirst { case ("b", Structure.Value.Integer(b)) => BankState.Open(b.toInt) }
-                .toRight(CodecError.MalformedPayload(openedType, "missing b"))
+              fs.collectFirst { case ("b", Structure.Value.Integer(b)) =>
+                BankState.Open(b.toInt)
+              } match
+                case Some(v) => Result.succeed(v)
+                case None    => Result.fail(CodecError.MalformedPayload(openedType, "missing b"))
             case Some("closed") =>
               fs.collectFirst { case ("b", Structure.Value.Integer(b)) =>
                 BankState.Closed(b.toInt)
-              }.toRight(CodecError.MalformedPayload(openedType, "missing b"))
-            case _ => Left(CodecError.MalformedPayload(openedType, "bad kind"))
-        case _ => Left(CodecError.MalformedPayload(openedType, "expected record"))
+              } match
+                case Some(v) => Result.succeed(v)
+                case None    => Result.fail(CodecError.MalformedPayload(openedType, "missing b"))
+            case _ => Result.fail(CodecError.MalformedPayload(openedType, "bad kind"))
+        case _ => Result.fail(CodecError.MalformedPayload(openedType, "expected record"))
       }
     )
 
   private given viewSnapCodec: SnapshotCodec[BalanceView] =
     SnapshotCodec.instance[BalanceView](SchemaVersion.first)(
       encode = v =>
-        Right(
+        Result.succeed(
           Payload.Json(
             Structure.Value.Record(
               Chunk(
@@ -257,16 +290,16 @@ class RunnersAndProjectionsAcceptance extends Test[Any]:
           val b = fs.collectFirst { case ("b", Structure.Value.Integer(x)) => x.toInt }
           val c = fs.collectFirst { case ("c", Structure.Value.Integer(x)) => x.toInt }
           (b, c) match
-            case (Some(bv), Some(cv)) => Right(BalanceView(bv, cv))
-            case _ => Left(CodecError.MalformedPayload(openedType, "missing view fields"))
-        case _ => Left(CodecError.MalformedPayload(openedType, "expected record"))
+            case (Some(bv), Some(cv)) => Result.succeed(BalanceView(bv, cv))
+            case _ => Result.fail(CodecError.MalformedPayload(openedType, "missing view fields"))
+        case _ => Result.fail(CodecError.MalformedPayload(openedType, "expected record"))
       }
     )
 
   private def encodeEvt(id: String, evt: BankEvent): ProposedEvent =
     bankCodec
       .encode(evt)
-      .fold(e => throw new AssertionError(e.toString), identity)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
       .toProposedEvent(mustEventId(id))
 
   /** Spying wrapper over `InMemoryEventStore` for observing append counts, read start versions, and
@@ -438,7 +471,7 @@ class RunnersAndProjectionsAcceptance extends Test[Any]:
         _ <- inner.appendSync(sid, ExpectedVersion.NoStream, seed)
         snapAt5 = stateSnapCodec
           .encodeSnapshot(sid, mustStreamVersion(5L), BankState.Open(140), Timestamp.zero)
-          .fold(e => throw new AssertionError(e.toString), identity)
+          .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
         _ <- snapshots.saveSync(snapAt5)
         attempts <- AtomicInt.init(0)
         starts <- AtomicRef.init(Chunk.empty[Maybe[StreamVersion]])
@@ -499,7 +532,7 @@ class RunnersAndProjectionsAcceptance extends Test[Any]:
         _ <- inner.appendSync(sid, ExpectedVersion.NoStream, seed)
         snapAt3 = viewSnapCodec
           .encodeSnapshot(sid, mustStreamVersion(3L), BalanceView(150, 3), Timestamp.zero)
-          .fold(e => throw new AssertionError(e.toString), identity)
+          .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
         _ <- snapshots.saveSync(snapAt3)
         attempts <- AtomicInt.init(0)
         starts <- AtomicRef.init(Chunk.empty[Maybe[StreamVersion]])

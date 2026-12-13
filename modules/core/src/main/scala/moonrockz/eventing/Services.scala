@@ -17,7 +17,7 @@ trait EventClock:
 
 object EventClock:
   private val maxTimestamp: Timestamp =
-    Timestamp.parse(Long.MaxValue).fold(_ => Timestamp.zero, identity)
+    Timestamp.parse(Long.MaxValue).getOrElse(Timestamp.zero)
 
   private val maxRepresentableInstant: Instant =
     Instant.fromJava(java.time.Instant.ofEpochMilli(Long.MaxValue))
@@ -48,7 +48,7 @@ object EventClock:
     else if instant >= maxRepresentableInstant then maxTimestamp
     else
       val millis = instant.toJava.toEpochMilli
-      Timestamp.parse(millis).fold(_ => Timestamp.zero, identity)
+      Timestamp.parse(millis).getOrElse(Timestamp.zero)
 end EventClock
 
 /** Explicit identifier generator port supplying `EventId` values under Kyo `Sync` without reading

@@ -16,31 +16,47 @@ import kyo.test.*
 
 class EventStoreContractTest extends Test[Any]:
   private def mustStreamId(raw: String): StreamId =
-    StreamId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    StreamId
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustStreamType(raw: String): StreamType =
-    StreamType.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    StreamType
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustEventId(raw: String): EventId =
-    EventId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    EventId.parse(raw).fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustEventType(raw: String): EventType =
-    EventType.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    EventType
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustProjection(raw: String): ProjectionName =
-    ProjectionName.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    ProjectionName
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustBatchSize(raw: Int): BatchSize =
-    BatchSize.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    BatchSize
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustTimestamp(raw: Long): Timestamp =
-    Timestamp.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    Timestamp
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustStreamVersion(raw: Long): StreamVersion =
-    StreamVersion.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    StreamVersion
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustGlobalPosition(raw: Long): GlobalPosition =
-    GlobalPosition.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    GlobalPosition
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   "ReadStreamOptions and ReadAllOptions" - {
     "provide defaults and return updated copies without mutating originals" in {
@@ -201,12 +217,12 @@ class EventStoreContractTest extends Test[Any]:
 
   "RetryPolicy" - {
     "enforces positive attempt bounds and exposes noRetry and default presets" in {
-      assert(RetryPolicy.parse(-1) == Left(RetryPolicyError.NonPositiveMaxAttempts(-1)))
-      assert(RetryPolicy.parse(0) == Left(RetryPolicyError.NonPositiveMaxAttempts(0)))
-      assert(RetryPolicy.parse(1) == Right(RetryPolicy.noRetry))
+      assert(RetryPolicy.parse(-1) == Result.Failure(RetryPolicyError.NonPositiveMaxAttempts(-1)))
+      assert(RetryPolicy.parse(0) == Result.Failure(RetryPolicyError.NonPositiveMaxAttempts(0)))
+      assert(RetryPolicy.parse(1) == Result.Success(RetryPolicy.noRetry))
       assert(RetryPolicy.noRetry.maxAttempts == 1)
       assert(RetryPolicy.default.maxAttempts == 3)
-      assert(RetryPolicy.parse(3) == Right(RetryPolicy.default))
+      assert(RetryPolicy.parse(3) == Result.Success(RetryPolicy.default))
     }
   }
 

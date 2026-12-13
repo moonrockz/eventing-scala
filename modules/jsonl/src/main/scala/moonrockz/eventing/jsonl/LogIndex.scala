@@ -2,6 +2,7 @@ package moonrockz.eventing.jsonl
 
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import moonrockz.eventing.*
 import scala.annotation.tailrec
 
@@ -47,11 +48,11 @@ private[jsonl] final case class LogIndex(
       rec: IndexedRecord,
       layout: JsonlLayout,
       expectedStreamPath: Maybe[FsPath]
-  ): Either[String, LogIndex] =
+  ): Result[String, LogIndex] =
     if knownEventIds.contains(rec.eventId) then
-      Left(s"duplicate EventId '${rec.eventId.value}' in log index")
+      Result.fail(s"duplicate EventId '${rec.eventId.value}' in log index")
     else if knownPositions.contains(rec.globalPosition) then
-      Left(s"duplicate GlobalPosition ${rec.globalPosition.toLong} in log index")
+      Result.fail(s"duplicate GlobalPosition ${rec.globalPosition.toLong} in log index")
     else
       val layoutError: Maybe[String] = layout match
         case JsonlLayout.SingleLog =>
@@ -76,18 +77,18 @@ private[jsonl] final case class LogIndex(
                 case _ => Maybe.empty
 
       layoutError match
-        case Maybe.Present(err) => Left(err)
+        case Maybe.Present(err) => Result.fail(err)
         case Maybe.Absent       =>
           val existingOpt = streams.get(rec.streamId)
           val expectedVersion = existingOpt.map(_.records.size.toLong + 1L).getOrElse(1L)
           if rec.streamVersion.toLong != expectedVersion then
-            Left(
+            Result.fail(
               s"non-contiguous StreamVersion for stream '${rec.streamId.value}': expected $expectedVersion, found ${rec.streamVersion.toLong}"
             )
           else
             val typeMismatch = existingOpt.exists(_.streamType != rec.streamType)
             if typeMismatch then
-              Left(
+              Result.fail(
                 s"conflicting StreamType for stream '${rec.streamId.value}' in log history"
               )
             else
@@ -101,7 +102,7 @@ private[jsonl] final case class LogIndex(
               val nextStreamPaths = layout match
                 case JsonlLayout.PerStream => streamPaths.updated(rec.filePath, rec.streamId)
                 case JsonlLayout.SingleLog => streamPaths
-              Right(
+              Result.succeed(
                 copy(
                   streams = streams.updated(rec.streamId, nextStream),
                   streamPaths = nextStreamPaths,
@@ -122,7 +123,7 @@ private[jsonl] final case class LogIndex(
       fullRebuild: Boolean,
       layout: JsonlLayout,
       streamsDir: FsPath
-  ): Either[(FsPath, String), LogIndex] =
+  ): Result[(FsPath, String), LogIndex] =
     val base = if fullRebuild then LogIndex.empty else this
 
     @tailrec
@@ -130,8 +131,8 @@ private[jsonl] final case class LogIndex(
         fileIdx: Int,
         acc: LogIndex,
         insertedAny: Boolean
-    ): Either[(FsPath, String), (LogIndex, Boolean)] =
-      if fileIdx >= updates.size then Right((acc, insertedAny))
+    ): Result[(FsPath, String), (LogIndex, Boolean)] =
+      if fileIdx >= updates.size then Result.succeed((acc, insertedAny))
       else
         val update = updates(fileIdx)
         val recs = update.records
@@ -141,29 +142,28 @@ private[jsonl] final case class LogIndex(
             recIdx: Int,
             innerAcc: LogIndex,
             innerInserted: Boolean
-        ): Either[(FsPath, String), (LogIndex, Boolean)] =
+        ): Result[(FsPath, String), (LogIndex, Boolean)] =
           if recIdx >= recs.size then
-            Right((innerAcc.withWatermark(update.path, update.watermark), innerInserted))
+            Result.succeed((innerAcc.withWatermark(update.path, update.watermark), innerInserted))
           else
             val scanned = recs(recIdx)
             val evt = scanned.event
-            val expectedPathRes: Either[String, Maybe[FsPath]] = layout match
-              case JsonlLayout.SingleLog => Right(Maybe.empty)
+            val expectedPathRes: Result[String, Maybe[FsPath]] = layout match
+              case JsonlLayout.SingleLog => Result.succeed(Maybe.empty)
               case JsonlLayout.PerStream =>
                 for
                   stem <- SafeFileStem
                     .forStream(evt.streamId)
-                    .left
-                    .map(_.toString)
+                    .mapFailure(_.toString)
                   canonical <- streamsDir
                     .join(s"${stem.value}.jsonl")
-                    .left
-                    .map(_.toString)
+                    .mapFailure(_.toString)
                 yield Maybe.Present(canonical)
 
             expectedPathRes match
-              case Left(err)           => Left((update.path, err))
-              case Right(expectedPath) =>
+              case Result.Failure(err)          => Result.fail((update.path, err))
+              case panic: Result.Panic          => panic
+              case Result.Success(expectedPath) =>
                 val indexed = IndexedRecord(
                   globalPosition = evt.globalPosition,
                   streamId = evt.streamId,
@@ -175,12 +175,14 @@ private[jsonl] final case class LogIndex(
                   byteLength = scanned.byteLength
                 )
                 innerAcc.insertRecord(indexed, layout, expectedPath) match
-                  case Left(err)   => Left((update.path, err))
-                  case Right(next) => applyRecs(recIdx + 1, next, innerInserted = true)
+                  case Result.Failure(err)  => Result.fail((update.path, err))
+                  case panic: Result.Panic  => panic
+                  case Result.Success(next) => applyRecs(recIdx + 1, next, innerInserted = true)
 
         applyRecs(0, acc, insertedAny) match
-          case Left(err)            => Left(err)
-          case Right((next, added)) => applyFiles(fileIdx + 1, next, added)
+          case Result.Failure(err)           => Result.fail(err)
+          case panic: Result.Panic           => panic
+          case Result.Success((next, added)) => applyFiles(fileIdx + 1, next, added)
 
     applyFiles(0, base, insertedAny = false).map { case (built, insertedAny) =>
       if layout == JsonlLayout.PerStream && insertedAny then

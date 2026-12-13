@@ -1,6 +1,7 @@
 package moonrockz.eventing
 
 import kyo.Maybe
+import kyo.Result
 import kyo.test.*
 
 class VersionsTest extends Test[Any]:
@@ -9,101 +10,113 @@ class VersionsTest extends Test[Any]:
       val ord = summon[Ordering[StreamVersion]]
       val first = StreamVersion.first
       assert(first.toLong == 1L)
-      assert(StreamVersion.parse(1L) == Right(first))
+      assert(StreamVersion.parse(1L) == Result.Success(first))
       val second = first.next
-      assert(second.map(_.toLong) == Right(2L))
-      assert(second.map(s => ord.compare(first, s) < 0) == Right(true))
+      assert(second.map(_.toLong) == Result.Success(2L))
+      assert(second.map(s => ord.compare(first, s) < 0) == Result.Success(true))
 
       List(0L, -1L, Long.MinValue).foreach { bad =>
-        assert(StreamVersion.parse(bad) == Left(NonPositiveError(NumericKind.StreamVersion, bad)))
+        assert(
+          StreamVersion.parse(bad) ==
+            Result.Failure(NonPositiveError(NumericKind.StreamVersion, bad))
+        )
       }
 
       val maxOverflow = StreamVersion.parse(Long.MaxValue).flatMap(_.next)
-      assert(maxOverflow == Left(OverflowError(NumericKind.StreamVersion)))
+      assert(maxOverflow == Result.Failure(OverflowError(NumericKind.StreamVersion)))
     }
 
     "GlobalPosition accepts positive values, orders strictly, and rejects non-positive or overflow" in {
       val ord = summon[Ordering[GlobalPosition]]
       val first = GlobalPosition.first
       assert(first.toLong == 1L)
-      assert(GlobalPosition.parse(1L) == Right(first))
+      assert(GlobalPosition.parse(1L) == Result.Success(first))
       val second = first.next
-      assert(second.map(_.toLong) == Right(2L))
-      assert(second.map(s => ord.compare(first, s) < 0) == Right(true))
+      assert(second.map(_.toLong) == Result.Success(2L))
+      assert(second.map(s => ord.compare(first, s) < 0) == Result.Success(true))
 
       List(0L, -1L, Long.MinValue).foreach { bad =>
-        assert(GlobalPosition.parse(bad) == Left(NonPositiveError(NumericKind.GlobalPosition, bad)))
+        assert(
+          GlobalPosition.parse(bad) ==
+            Result.Failure(NonPositiveError(NumericKind.GlobalPosition, bad))
+        )
       }
 
       val maxOverflow = GlobalPosition.parse(Long.MaxValue).flatMap(_.next)
-      assert(maxOverflow == Left(OverflowError(NumericKind.GlobalPosition)))
+      assert(maxOverflow == Result.Failure(OverflowError(NumericKind.GlobalPosition)))
     }
 
     "SchemaVersion accepts positive values, orders strictly, and rejects non-positive or overflow" in {
       val ord = summon[Ordering[SchemaVersion]]
       val first = SchemaVersion.first
       assert(first.toInt == 1)
-      assert(SchemaVersion.parse(1) == Right(first))
+      assert(SchemaVersion.parse(1) == Result.Success(first))
       val second = first.next
-      assert(second.map(_.toInt) == Right(2))
-      assert(second.map(s => ord.compare(first, s) < 0) == Right(true))
+      assert(second.map(_.toInt) == Result.Success(2))
+      assert(second.map(s => ord.compare(first, s) < 0) == Result.Success(true))
 
       List(0, -1, Int.MinValue).foreach { bad =>
         assert(
-          SchemaVersion.parse(bad) == Left(NonPositiveError(NumericKind.SchemaVersion, bad.toLong))
+          SchemaVersion.parse(bad) ==
+            Result.Failure(NonPositiveError(NumericKind.SchemaVersion, bad.toLong))
         )
       }
 
       val maxVal = SchemaVersion.parse(Int.MaxValue)
-      assert(maxVal.map(_.toInt) == Right(Int.MaxValue))
-      assert(maxVal.flatMap(_.next) == Left(OverflowError(NumericKind.SchemaVersion)))
+      assert(maxVal.map(_.toInt) == Result.Success(Int.MaxValue))
+      assert(maxVal.flatMap(_.next) == Result.Failure(OverflowError(NumericKind.SchemaVersion)))
     }
 
     "SnapshotVersion accepts positive values, orders strictly, and rejects non-positive or overflow" in {
       val ord = summon[Ordering[SnapshotVersion]]
       val first = SnapshotVersion.first
       assert(first.toLong == 1L)
-      assert(SnapshotVersion.parse(1L) == Right(first))
+      assert(SnapshotVersion.parse(1L) == Result.Success(first))
       val second = first.next
-      assert(second.map(_.toLong) == Right(2L))
-      assert(second.map(s => ord.compare(first, s) < 0) == Right(true))
+      assert(second.map(_.toLong) == Result.Success(2L))
+      assert(second.map(s => ord.compare(first, s) < 0) == Result.Success(true))
 
       List(0L, -1L, Long.MinValue).foreach { bad =>
         assert(
-          SnapshotVersion.parse(bad) == Left(NonPositiveError(NumericKind.SnapshotVersion, bad))
+          SnapshotVersion.parse(bad) ==
+            Result.Failure(NonPositiveError(NumericKind.SnapshotVersion, bad))
         )
       }
 
       val maxVal = SnapshotVersion.parse(Long.MaxValue)
-      assert(maxVal.map(_.toLong) == Right(Long.MaxValue))
-      assert(maxVal.flatMap(_.next) == Left(OverflowError(NumericKind.SnapshotVersion)))
+      assert(maxVal.map(_.toLong) == Result.Success(Long.MaxValue))
+      assert(maxVal.flatMap(_.next) == Result.Failure(OverflowError(NumericKind.SnapshotVersion)))
     }
 
     "BatchSize accepts positive values, orders strictly, and rejects non-positive or overflow" in {
       val ord = summon[Ordering[BatchSize]]
       val first = BatchSize.first
       assert(first.toInt == 1)
-      assert(BatchSize.parse(1) == Right(first))
+      assert(BatchSize.parse(1) == Result.Success(first))
       val second = first.next
-      assert(second.map(_.toInt) == Right(2))
-      assert(second.map(s => ord.compare(first, s) < 0) == Right(true))
+      assert(second.map(_.toInt) == Result.Success(2))
+      assert(second.map(s => ord.compare(first, s) < 0) == Result.Success(true))
 
       val typical = BatchSize.parse(100)
-      assert(typical.map(_.toInt) == Right(100))
+      assert(typical.map(_.toInt) == Result.Success(100))
       val orderCheck =
         for
           s <- second
           t <- typical
         yield ord.compare(s, t) < 0
-      assert(orderCheck == Right(true))
+      assert(orderCheck == Result.Success(true))
 
       List(0, -1, Int.MinValue).foreach { bad =>
-        assert(BatchSize.parse(bad) == Left(NonPositiveError(NumericKind.BatchSize, bad.toLong)))
+        assert(
+          BatchSize.parse(bad) == Result.Failure(
+            NonPositiveError(NumericKind.BatchSize, bad.toLong)
+          )
+        )
       }
 
       val maxVal = BatchSize.parse(Int.MaxValue)
-      assert(maxVal.map(_.toInt) == Right(Int.MaxValue))
-      assert(maxVal.flatMap(_.next) == Left(OverflowError(NumericKind.BatchSize)))
+      assert(maxVal.map(_.toInt) == Result.Success(Int.MaxValue))
+      assert(maxVal.flatMap(_.next) == Result.Failure(OverflowError(NumericKind.BatchSize)))
     }
   }
 
@@ -123,7 +136,7 @@ class VersionsTest extends Test[Any]:
           ExpectedVersion.Exact(v1).matches(Maybe.Present(v1)),
           ExpectedVersion.Exact(v1).matches(Maybe.Present(v2))
         )
-      assert(result == Right((true, true, true, false, false, true, false, true, false)))
+      assert(result == Result.Success((true, true, true, false, false, true, false, true, false)))
     }
   }
 end VersionsTest

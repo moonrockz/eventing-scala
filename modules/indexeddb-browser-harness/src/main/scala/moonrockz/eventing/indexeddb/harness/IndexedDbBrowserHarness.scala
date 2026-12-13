@@ -28,8 +28,14 @@ import scala.scalajs.js.typedarray.Uint8Array
   * `globalThis.__eventingHarness` by the Scala-served HTML module bootstrap.
   */
 object IndexedDbBrowserHarness:
+  private def mustOk[E, A](res: Result[E, A]): A =
+    res match
+      case Result.Success(v) => v
+      case Result.Failure(e) => throw new IllegalStateException(e.toString)
+      case Result.Panic(ex)  => throw new IllegalStateException(ex.toString, ex)
+
   private val fixedTs: Timestamp =
-    Timestamp.parse(1_700_000_000_000L).fold(e => throw new AssertionError(e.toString), identity)
+    mustOk(Timestamp.parse(1_700_000_000_000L))
   private val fixedClock: EventClock = EventClock.fixed(fixedTs)
 
   private val tabBStoreRef = new AtomicReference[Option[IndexedDbStore]](None)
@@ -39,49 +45,29 @@ object IndexedDbBrowserHarness:
   private val barrierDbRef = new AtomicReference[Option[js.Dynamic]](None)
   private val barrierDoneRef = new AtomicReference[Option[ScalaPromise[Unit]]](None)
 
-  private def mustDb(s: String): IndexedDbName =
-    IndexedDbName.parse(s) match
-      case Right(v) => v
-      case Left(e)  => throw new IllegalStateException(e.toString)
+  private def mustDb(s: String): IndexedDbName = mustOk(IndexedDbName.parse(s))
 
-  private def mustStore(s: String): ObjectStoreName =
-    ObjectStoreName.parse(s) match
-      case Right(v) => v
-      case Left(e)  => throw new IllegalStateException(e.toString)
+  private def mustStore(s: String): ObjectStoreName = mustOk(ObjectStoreName.parse(s))
 
-  private def mustChannel(s: String): BroadcastChannelName =
-    BroadcastChannelName.parse(s) match
-      case Right(v) => v
-      case Left(e)  => throw new IllegalStateException(e.toString)
+  private def mustChannel(s: String): BroadcastChannelName = mustOk(BroadcastChannelName.parse(s))
 
-  private def mustVer(v: Long): IndexedDbSchemaVersion =
-    IndexedDbSchemaVersion.parse(v) match
-      case Right(ok) => ok
-      case Left(e)   => throw new IllegalStateException(e.toString)
+  private def mustVer(v: Long): IndexedDbSchemaVersion = mustOk(IndexedDbSchemaVersion.parse(v))
 
-  private def mustStreamId(s: String): StreamId =
-    StreamId.parse(s).fold(e => throw new IllegalStateException(e.toString), identity)
+  private def mustStreamId(s: String): StreamId = mustOk(StreamId.parse(s))
 
-  private def mustStreamType(s: String): StreamType =
-    StreamType.parse(s).fold(e => throw new IllegalStateException(e.toString), identity)
+  private def mustStreamType(s: String): StreamType = mustOk(StreamType.parse(s))
 
-  private def mustEventId(s: String): EventId =
-    EventId.parse(s).fold(e => throw new IllegalStateException(e.toString), identity)
+  private def mustEventId(s: String): EventId = mustOk(EventId.parse(s))
 
-  private def mustEventType(s: String): EventType =
-    EventType.parse(s).fold(e => throw new IllegalStateException(e.toString), identity)
+  private def mustEventType(s: String): EventType = mustOk(EventType.parse(s))
 
-  private def mustContentType(s: String): ContentType =
-    ContentType.parse(s).fold(e => throw new IllegalStateException(e.toString), identity)
+  private def mustContentType(s: String): ContentType = mustOk(ContentType.parse(s))
 
-  private def mustGlobalPos(v: Long): GlobalPosition =
-    GlobalPosition.parse(v).fold(e => throw new IllegalStateException(e.toString), identity)
+  private def mustGlobalPos(v: Long): GlobalPosition = mustOk(GlobalPosition.parse(v))
 
-  private def mustStreamVer(v: Long): StreamVersion =
-    StreamVersion.parse(v).fold(e => throw new IllegalStateException(e.toString), identity)
+  private def mustStreamVer(v: Long): StreamVersion = mustOk(StreamVersion.parse(v))
 
-  private def mustProjName(s: String): ProjectionName =
-    ProjectionName.parse(s).fold(e => throw new IllegalStateException(e.toString), identity)
+  private def mustProjName(s: String): ProjectionName = mustOk(ProjectionName.parse(s))
 
   /** Application/test harness edge discharging Kyo `Async` into a JS `Promise`.
     *
@@ -112,15 +98,15 @@ object IndexedDbBrowserHarness:
       extraStores: Chunk[String] = Chunk.empty
   ): IndexedDbConfig =
     val stores = Chunk("account_balances", "account_summaries") ++ extraStores
-    IndexedDbConfig
-      .parse(
+    mustOk(
+      IndexedDbConfig.parse(
         database = mustDb(dbName),
         clock = fixedClock,
         schemaVersion = mustVer(schemaVersion),
         projectionStores = stores.map(s => ProjectionStoreSpec(mustStore(s))),
         broadcastChannel = Maybe.Present(mustChannel(channelName))
       )
-      .fold(e => throw new IllegalStateException(e.toString), identity)
+    )
 
   /** Named ES module factory exported to the HTML bootstrap (`globalThis.__eventingHarness`). */
   @JSExportTopLevel("createEventingHarness")
@@ -192,7 +178,7 @@ object IndexedDbBrowserHarness:
                 case _                                => acc
             case _ => acc
         }
-        Right(
+        Result.succeed(
           Chunk(
             IdbProjectionOp.Put(
               balStore,
@@ -213,9 +199,9 @@ object IndexedDbBrowserHarness:
           case _                                                                  => -1L
         val deletedObserved = snap.get(IdbProjectionKey(balStore, "obsolete")).isEmpty
         if bal > 600L then
-          Left(EventStoreError.InvalidStream(mustStreamId("acct-42"), "cap exceeded"))
+          Result.fail(EventStoreError.InvalidStream(mustStreamId("acct-42"), "cap exceeded"))
         else
-          Right(
+          Result.succeed(
             Chunk(
               IdbProjectionOp.Put(
                 sumStore,
@@ -252,11 +238,7 @@ object IndexedDbBrowserHarness:
           )
         )
         meta = EventMetadata(
-          correlationId = Maybe.Present(
-            CorrelationId
-              .parse("corr-e2e")
-              .fold(e => throw new IllegalStateException(e.toString), identity)
-          ),
+          correlationId = Maybe.Present(mustOk(CorrelationId.parse("corr-e2e"))),
           custom = Map("tab" -> "A")
         )
         firstRes <- store.eventStore.append(
@@ -724,9 +706,7 @@ object IndexedDbBrowserHarness:
       p.future
     }
 
-    val cfg = IndexedDbConfig
-      .parse(database = mustDb(dbName), clock = fixedClock)
-      .fold(e => throw new IllegalStateException(e.toString), identity)
+    val cfg = mustOk(IndexedDbConfig.parse(database = mustDb(dbName), clock = fixedClock))
 
     for
       _ <- seedEff

@@ -43,15 +43,15 @@ class CoreAndAdaptersExamplesTest extends Test:
       decide = (command, balance) =>
         command match
           case BankCommand.Deposit(amount) if amount <= 0L =>
-            Left(BankRejection.NonPositiveAmount(amount))
+            Result.fail(BankRejection.NonPositiveAmount(amount))
           case BankCommand.Deposit(amount) =>
-            Right(Chunk(BankEvent.Deposited(amount)))
+            Result.succeed(Chunk(BankEvent.Deposited(amount)))
           case BankCommand.Withdraw(amount) if amount <= 0L =>
-            Left(BankRejection.NonPositiveAmount(amount))
+            Result.fail(BankRejection.NonPositiveAmount(amount))
           case BankCommand.Withdraw(amount) if amount > balance =>
-            Left(BankRejection.InsufficientFunds(balance, amount))
+            Result.fail(BankRejection.InsufficientFunds(balance, amount))
           case BankCommand.Withdraw(amount) =>
-            Right(Chunk(BankEvent.Withdrawn(amount))),
+            Result.succeed(Chunk(BankEvent.Withdrawn(amount))),
       evolve = (balance, event) =>
         event match
           case BankEvent.Deposited(amount) => balance + amount
@@ -61,7 +61,7 @@ class CoreAndAdaptersExamplesTest extends Test:
   private given bankCodec: EventCodec[BankEvent] = EventCodec.instance(
     encode = {
       case BankEvent.Deposited(amount) =>
-        Right(
+        Result.succeed(
           EncodedEvent(
             depositedType,
             SchemaVersion.first,
@@ -69,7 +69,7 @@ class CoreAndAdaptersExamplesTest extends Test:
           )
         )
       case BankEvent.Withdrawn(amount) =>
-        Right(
+        Result.succeed(
           EncodedEvent(
             withdrawnType,
             SchemaVersion.first,
@@ -82,25 +82,29 @@ class CoreAndAdaptersExamplesTest extends Test:
         case Payload.Json(Structure.Value.Record(fields)) =>
           fields.toMap.get("amount") match
             case Some(Structure.Value.Integer(amount)) =>
-              if eventType == depositedType then Right(BankEvent.Deposited(amount))
-              else if eventType == withdrawnType then Right(BankEvent.Withdrawn(amount))
-              else Left(CodecError.UnknownEventType(eventType))
+              if eventType == depositedType then Result.succeed(BankEvent.Deposited(amount))
+              else if eventType == withdrawnType then Result.succeed(BankEvent.Withdrawn(amount))
+              else Result.fail(CodecError.UnknownEventType(eventType))
             case _ =>
-              Left(CodecError.MalformedPayload(eventType, "missing integer field 'amount'"))
+              Result.fail(CodecError.MalformedPayload(eventType, "missing integer field 'amount'"))
         case Payload.Json(_) =>
-          Left(CodecError.MalformedPayload(eventType, "expected JSON object"))
+          Result.fail(CodecError.MalformedPayload(eventType, "expected JSON object"))
         case Payload.Binary(_, _) =>
-          Left(CodecError.PayloadMismatch(eventType, PayloadKind.Json, PayloadKind.Binary))
+          Result.fail(CodecError.PayloadMismatch(eventType, PayloadKind.Json, PayloadKind.Binary))
   )
 
   private val renameLegacyDeposit: Upcaster =
     Upcaster.forEventType(
       legacyDepositedType,
-      payload => Right((depositedType, payload))
+      payload => Result.succeed((depositedType, payload))
     )
 
-  private def must[E, A](res: Either[E, A]): A =
-    res.fold(e => throw new AssertionError(s"Unexpected Left($e)"), identity)
+  private def must[E, A](res: Result[E, A]): A =
+    res.fold(
+      identity,
+      e => throw new AssertionError(s"Unexpected Failure($e)"),
+      cause => throw cause
+    )
 
   private def runNoError[E, A](
       effect: A < (Async & Abort[E])
@@ -117,13 +121,13 @@ class CoreAndAdaptersExamplesTest extends Test:
         Given(bankDecider, Chunk.empty)
           .when(BankCommand.Deposit(100L))
           .thenEvents(Chunk(BankEvent.Deposited(100L)))
-      assert(depositedCheck.isRight)
+      assert(depositedCheck.isSuccess)
 
       val overdraftCheck =
         Given(bankDecider, Chunk(BankEvent.Deposited(50L)))
           .when(BankCommand.Withdraw(80L))
           .thenRejected(BankRejection.InsufficientFunds(50L, 80L))
-      assert(overdraftCheck.isRight)
+      assert(overdraftCheck.isSuccess)
 
       val balanceView: View[Long, BankEvent] =
         View(0L, bankDecider.evolve)
@@ -145,7 +149,7 @@ class CoreAndAdaptersExamplesTest extends Test:
         legacyDepositedType,
         Payload.Json(Structure.Value.Record(Chunk("amount" -> Structure.Value.Integer(75L))))
       )
-      assert(decodedLegacy == Right(BankEvent.Deposited(75L)))
+      assert(decodedLegacy == Result.Success(BankEvent.Deposited(75L)))
     }
 
     "runs DeciderRunner, Projections, and CatchUpRunner against InMemoryEventStore" in {
@@ -293,7 +297,7 @@ class CoreAndAdaptersExamplesTest extends Test:
         lastGlobalPosition = must(GlobalPosition.parse(9007199254740993L)),
         eventCount = must(BatchSize.parse(2))
       )
-      assert(EventNotification.parseJson(notification.toJsonString) == Right(notification))
+      assert(EventNotification.parseJson(notification.toJsonString) == Result.Success(notification))
 
       val layout = PgSchemaLayout.fromConfig(PgStoreConfig(EventClock.fixed(Timestamp.zero)))
       assert(layout.eventsTable.nonEmpty && layout.appendEventsFunction.nonEmpty)
@@ -369,7 +373,7 @@ class CoreAndAdaptersExamplesTest extends Test:
             engine = baseEngine.withInlineProjection(
               IndexedDbInlineProjection(project =
                 (events, _) =>
-                  Right(
+                  Result.succeed(
                     Chunk(
                       IdbProjectionOp.Put(
                         projStore,

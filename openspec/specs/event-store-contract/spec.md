@@ -92,11 +92,11 @@ The system SHALL define open Kyo-effectful `CheckpointStore` (`load`, `save` key
 The system SHALL provide a `DeciderRunner` that loads stream history (optionally starting from a `Snapshot` and folding only tail events after the snapshot version), applies upcasters and `EventCodec`, folds state, evaluates `Decider.decide`, appends emitted events using optimistic concurrency and explicit `IdGenerator` identifiers, and retries on `EventStoreError.ConcurrencyConflict` up to a validated `RetryPolicy`.
 
 #### Scenario: Accepted idempotent no-op skips store append
-- **WHEN** `Decider.decide` returns `Right(Chunk.empty)` during `DeciderRunner.execute`
+- **WHEN** `Decider.decide` returns `Result.Success(Chunk.empty)` during `DeciderRunner.execute`
 - **THEN** `DeciderRunner` returns `CommandOutcome.NoOp(state)` and does not call `EventStore.append`
 
 #### Scenario: Domain rejection skips store append
-- **WHEN** `Decider.decide` returns `Left(rejection)` during `DeciderRunner.execute`
+- **WHEN** `Decider.decide` returns `Result.Failure(rejection)` during `DeciderRunner.execute`
 - **THEN** `DeciderRunner` returns `CommandOutcome.Rejected(rejection)` and leaves the event store unchanged
 
 #### Scenario: Concurrency conflict retries up to configured limit

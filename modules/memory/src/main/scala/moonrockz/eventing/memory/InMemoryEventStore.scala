@@ -6,6 +6,7 @@ import kyo.Async
 import kyo.AtomicRef
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import kyo.Sync
 import moonrockz.eventing.*
 
@@ -44,9 +45,10 @@ final class InMemoryEventStore private[memory] (
     def loop(cachedRecordedAt: Maybe[Timestamp]): AppendResult < (Sync & Abort[EventStoreError]) =
       stateRef.get.flatMap { current =>
         current.validateAndPrepareAppend(streamId, expectedVersion, events, streamType) match
-          case Left(err)                             => Abort.fail(err)
-          case Right(AppendPlan.AlreadyDone(result)) => result
-          case Right(commit: AppendPlan.Commit)      =>
+          case Result.Failure(err)                            => Abort.fail(err)
+          case Result.Panic(cause)                            => Abort.panic(cause)
+          case Result.Success(AppendPlan.AlreadyDone(result)) => result
+          case Result.Success(commit: AppendPlan.Commit)      =>
             val tsEffect: Timestamp < Sync = cachedRecordedAt match
               case Maybe.Present(ts) => ts
               case Maybe.Absent      => clock.now

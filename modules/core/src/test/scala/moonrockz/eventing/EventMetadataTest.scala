@@ -2,6 +2,7 @@ package moonrockz.eventing
 
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import kyo.test.*
 import scala.collection.mutable
 
@@ -50,7 +51,7 @@ class EventMetadataTest extends Test[Any]:
           assert(removed.correlationId == Maybe.Present(corr))
           true
 
-      assert(checks == Right(true))
+      assert(checks == Result.Success(true))
     }
 
     "isolates caller-owned mutable Map after construction" in {
@@ -70,7 +71,7 @@ class EventMetadataTest extends Test[Any]:
           (meta.get("region"), meta.get("injected"), meta.entries)
 
       assert(
-        result == Right(
+        result == Result.Success(
           (
             Maybe.Present("us-east"),
             Maybe.empty,

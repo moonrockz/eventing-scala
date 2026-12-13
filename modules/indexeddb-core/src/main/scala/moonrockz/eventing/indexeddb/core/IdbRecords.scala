@@ -3,6 +3,7 @@ package moonrockz.eventing.indexeddb.core
 import kyo.Chunk
 import kyo.Json
 import kyo.Maybe
+import kyo.Result
 import kyo.Structure
 import moonrockz.eventing.CausationId
 import moonrockz.eventing.ContentType
@@ -33,7 +34,7 @@ enum IdbPayloadDto:
   case Binary(contentType: String, bytes: Chunk[Byte])
 
   /** Converts this wire DTO back into a validated domain `Payload`. */
-  def toPayload: Either[IndexedDbCodecError, Payload] =
+  def toPayload: Result[IndexedDbCodecError, Payload] =
     this match
       case IdbPayloadDto.Json(raw) =>
         IdbJsonCodec.decodeStrictJson(raw).map(Payload.Json.apply)
@@ -42,8 +43,7 @@ enum IdbPayloadDto:
           _ <- IdbJsonCodec.checkNoLoneSurrogate("content_type", contentType)
           ct <- ContentType
             .parse(contentType)
-            .left
-            .map(err => IndexedDbCodecError.InvalidRecord(s"invalid content_type: $err"))
+            .mapFailure(err => IndexedDbCodecError.InvalidRecord(s"invalid content_type: $err"))
         yield Payload.Binary(IdbPayloadDto.cloneBytes(bytes), ct)
 end IdbPayloadDto
 
@@ -58,7 +58,7 @@ object IdbPayloadDto:
     */
   def fromPayloadCanonical(
       payload: Payload
-  ): Either[IndexedDbCodecError, (IdbPayloadDto, Payload)] =
+  ): Result[IndexedDbCodecError, (IdbPayloadDto, Payload)] =
     payload match
       case Payload.Json(value) =>
         IdbJsonCodec.encodeCanonicalJson(value).map { case (encoded, canonical) =>
@@ -71,7 +71,7 @@ object IdbPayloadDto:
         }
 
   /** Validates and encodes a domain `Payload` into an `IdbPayloadDto`. */
-  def fromPayload(payload: Payload): Either[IndexedDbCodecError, IdbPayloadDto] =
+  def fromPayload(payload: Payload): Result[IndexedDbCodecError, IdbPayloadDto] =
     fromPayloadCanonical(payload).map(_._1)
 end IdbPayloadDto
 
@@ -82,39 +82,37 @@ final case class IdbMetadataDto(
     custom: Chunk[(String, String)]
 ):
   /** Converts this DTO back into a validated domain `EventMetadata`. */
-  def toMetadata: Either[IndexedDbCodecError, EventMetadata] =
+  def toMetadata: Result[IndexedDbCodecError, EventMetadata] =
     for
       corr <- correlationId match
-        case Maybe.Absent     => Right(Maybe.empty[CorrelationId])
+        case Maybe.Absent     => Result.succeed(Maybe.empty[CorrelationId])
         case Maybe.Present(s) =>
           CorrelationId
             .parse(s)
             .map(Maybe.Present(_))
-            .left
-            .map(err => IndexedDbCodecError.InvalidRecord(s"invalid correlation_id: $err"))
+            .mapFailure(err => IndexedDbCodecError.InvalidRecord(s"invalid correlation_id: $err"))
       caus <- causationId match
-        case Maybe.Absent     => Right(Maybe.empty[CausationId])
+        case Maybe.Absent     => Result.succeed(Maybe.empty[CausationId])
         case Maybe.Present(s) =>
           CausationId
             .parse(s)
             .map(Maybe.Present(_))
-            .left
-            .map(err => IndexedDbCodecError.InvalidRecord(s"invalid causation_id: $err"))
+            .mapFailure(err => IndexedDbCodecError.InvalidRecord(s"invalid causation_id: $err"))
       customMap <-
         @tailrec
         def loop(
             idx: Int,
             acc: Map[String, String]
-        ): Either[IndexedDbCodecError, Map[String, String]] =
-          if idx >= custom.length then Right(acc)
+        ): Result[IndexedDbCodecError, Map[String, String]] =
+          if idx >= custom.length then Result.succeed(acc)
           else
             val (k, v) = custom(idx)
             if IdbJsonCodec.hasLoneSurrogate(k) then
-              Left(
+              Result.fail(
                 IndexedDbCodecError.InvalidRecord("metadata custom key contains a lone surrogate")
               )
             else if IdbJsonCodec.hasLoneSurrogate(v) then
-              Left(
+              Result.fail(
                 IndexedDbCodecError.InvalidRecord(
                   s"metadata custom value for '$k' contains a lone surrogate"
                 )
@@ -126,29 +124,29 @@ end IdbMetadataDto
 
 object IdbMetadataDto:
   /** Converts domain `EventMetadata` into a validated `IdbMetadataDto`. */
-  def fromMetadata(meta: EventMetadata): Either[IndexedDbCodecError, IdbMetadataDto] =
+  def fromMetadata(meta: EventMetadata): Result[IndexedDbCodecError, IdbMetadataDto] =
     val entries = meta.entries
     val corrOpt = meta.correlationId.map(_.value)
     val causOpt = meta.causationId.map(_.value)
     for
       _ <- corrOpt match
         case Maybe.Present(s) => IdbJsonCodec.checkNoLoneSurrogate("correlation_id", s)
-        case Maybe.Absent     => Right(())
+        case Maybe.Absent     => Result.unit
       _ <- causOpt match
         case Maybe.Present(s) => IdbJsonCodec.checkNoLoneSurrogate("causation_id", s)
-        case Maybe.Absent     => Right(())
+        case Maybe.Absent     => Result.unit
       _ <-
         @tailrec
-        def checkEntries(idx: Int): Either[IndexedDbCodecError, Unit] =
-          if idx >= entries.length then Right(())
+        def checkEntries(idx: Int): Result[IndexedDbCodecError, Unit] =
+          if idx >= entries.length then Result.unit
           else
             val (k, v) = entries(idx)
             if IdbJsonCodec.hasLoneSurrogate(k) then
-              Left(
+              Result.fail(
                 IndexedDbCodecError.InvalidRecord("metadata custom key contains a lone surrogate")
               )
             else if IdbJsonCodec.hasLoneSurrogate(v) then
-              Left(
+              Result.fail(
                 IndexedDbCodecError.InvalidRecord(
                   s"metadata custom value for '$k' contains a lone surrogate"
                 )
@@ -161,22 +159,22 @@ end IdbMetadataDto
 private[core] object IdbDecimalCodec:
   /** Parses a strict base-10 non-negative `Long` with no leading/trailing whitespace or `+` sign.
     */
-  def parseStrictNonNegativeLong(field: String, text: String): Either[IndexedDbCodecError, Long] =
-    if text.isEmpty then Left(IndexedDbCodecError.InvalidRecord(s"empty $field"))
+  def parseStrictNonNegativeLong(field: String, text: String): Result[IndexedDbCodecError, Long] =
+    if text.isEmpty then Result.fail(IndexedDbCodecError.InvalidRecord(s"empty $field"))
     else if text.length > 1 && text.charAt(0) == '0' then
-      Left(IndexedDbCodecError.InvalidRecord(s"invalid $field `$text`: leading zero"))
+      Result.fail(IndexedDbCodecError.InvalidRecord(s"invalid $field `$text`: leading zero"))
     else
       @tailrec
-      def loop(idx: Int, acc: Long): Either[IndexedDbCodecError, Long] =
-        if idx >= text.length then Right(acc)
+      def loop(idx: Int, acc: Long): Result[IndexedDbCodecError, Long] =
+        if idx >= text.length then Result.succeed(acc)
         else
           val c = text.charAt(idx)
           if c < '0' || c > '9' then
-            Left(IndexedDbCodecError.InvalidRecord(s"invalid $field `$text`"))
+            Result.fail(IndexedDbCodecError.InvalidRecord(s"invalid $field `$text`"))
           else
             val d = (c - '0').toLong
             if acc > (Long.MaxValue - d) / 10L then
-              Left(IndexedDbCodecError.InvalidRecord(s"overflow in $field `$text`"))
+              Result.fail(IndexedDbCodecError.InvalidRecord(s"overflow in $field `$text`"))
             else loop(idx + 1, acc * 10L + d)
       loop(0, 0L)
 end IdbDecimalCodec
@@ -201,65 +199,57 @@ final case class IdbEventRecord(
     payload: IdbPayloadDto
 ):
   /** Converts this wire record back into a validated domain `StoredEvent[Payload]`. */
-  def toStoredEvent: Either[IndexedDbCodecError, StoredEvent[Payload]] =
+  def toStoredEvent: Result[IndexedDbCodecError, StoredEvent[Payload]] =
     for
       gpKeyRaw <- IdbKeys.decodeInt64Key(globalPosKey)
       gpRaw <- IdbDecimalCodec.parseStrictNonNegativeLong("global_position", globalPosition)
       _ <-
-        if gpKeyRaw == gpRaw then Right(())
+        if gpKeyRaw == gpRaw then Result.unit
         else
-          Left(
+          Result.fail(
             IndexedDbCodecError.InvalidRecord(
               s"global_pos_key ($gpKeyRaw) does not match global_position ($gpRaw)"
             )
           )
       gp <- GlobalPosition
         .parse(gpRaw)
-        .left
-        .map(err => IndexedDbCodecError.InvalidRecord(s"invalid global_position: $err"))
+        .mapFailure(err => IndexedDbCodecError.InvalidRecord(s"invalid global_position: $err"))
       svKeyRaw <- IdbKeys.decodeInt64Key(streamVersionKey)
       svRaw <- IdbDecimalCodec.parseStrictNonNegativeLong("stream_version", streamVersion)
       _ <-
-        if svKeyRaw == svRaw then Right(())
+        if svKeyRaw == svRaw then Result.unit
         else
-          Left(
+          Result.fail(
             IndexedDbCodecError.InvalidRecord(
               s"stream_version_key ($svKeyRaw) does not match stream_version ($svRaw)"
             )
           )
       sv <- StreamVersion
         .parse(svRaw)
-        .left
-        .map(err => IndexedDbCodecError.InvalidRecord(s"invalid stream_version: $err"))
+        .mapFailure(err => IndexedDbCodecError.InvalidRecord(s"invalid stream_version: $err"))
       sid <- StreamId
         .parse(streamId)
-        .left
-        .map(err => IndexedDbCodecError.InvalidRecord(s"invalid stream_id: $err"))
+        .mapFailure(err => IndexedDbCodecError.InvalidRecord(s"invalid stream_id: $err"))
       st <- streamType match
-        case Maybe.Absent     => Right(Maybe.empty[StreamType])
+        case Maybe.Absent     => Result.succeed(Maybe.empty[StreamType])
         case Maybe.Present(s) =>
           StreamType
             .parse(s)
             .map(Maybe.Present(_))
-            .left
-            .map(err => IndexedDbCodecError.InvalidRecord(s"invalid stream_type: $err"))
+            .mapFailure(err => IndexedDbCodecError.InvalidRecord(s"invalid stream_type: $err"))
       eid <- EventId
         .parse(eventId)
-        .left
-        .map(err => IndexedDbCodecError.InvalidRecord(s"invalid event_id: $err"))
+        .mapFailure(err => IndexedDbCodecError.InvalidRecord(s"invalid event_id: $err"))
       et <- EventType
         .parse(eventType)
-        .left
-        .map(err => IndexedDbCodecError.InvalidRecord(s"invalid event_type: $err"))
+        .mapFailure(err => IndexedDbCodecError.InvalidRecord(s"invalid event_type: $err"))
       schVer <- SchemaVersion
         .parse(schemaVersion)
-        .left
-        .map(err => IndexedDbCodecError.InvalidRecord(s"invalid schema_version: $err"))
+        .mapFailure(err => IndexedDbCodecError.InvalidRecord(s"invalid schema_version: $err"))
       tsRaw <- IdbDecimalCodec.parseStrictNonNegativeLong("recorded_at", recordedAt)
       ts <- Timestamp
         .parse(tsRaw)
-        .left
-        .map(err => IndexedDbCodecError.InvalidRecord(s"invalid recorded_at: $err"))
+        .mapFailure(err => IndexedDbCodecError.InvalidRecord(s"invalid recorded_at: $err"))
       meta <- metadata.toMetadata
       data <- payload.toPayload
     yield StoredEvent(
@@ -282,19 +272,19 @@ object IdbEventRecord:
     */
   def fromStoredEventCanonical(
       event: StoredEvent[Payload]
-  ): Either[IndexedDbCodecError, (IdbEventRecord, StoredEvent[Payload])] =
+  ): Result[IndexedDbCodecError, (IdbEventRecord, StoredEvent[Payload])] =
     val stOpt = event.streamType.map(_.value)
     for
       _ <- IdbJsonCodec.checkNoLoneSurrogate("event_id", event.eventId.value)
       _ <- IdbJsonCodec.checkNoLoneSurrogate("stream_id", event.streamId.value)
       _ <- stOpt match
         case Maybe.Present(s) => IdbJsonCodec.checkNoLoneSurrogate("stream_type", s)
-        case Maybe.Absent     => Right(())
+        case Maybe.Absent     => Result.unit
       _ <- IdbJsonCodec.checkNoLoneSurrogate("event_type", event.eventType.value)
       metaDto <- IdbMetadataDto.fromMetadata(event.metadata)
       payloadPair <- IdbPayloadDto.fromPayloadCanonical(event.data)
-      (payloadDto, canonicalPayload) = payloadPair
     yield
+      val (payloadDto, canonicalPayload) = payloadPair
       val rec = IdbEventRecord(
         globalPosKey = IdbKeys.globalPositionKey(event.globalPosition),
         globalPosition = event.globalPosition.toLong.toString,
@@ -313,20 +303,19 @@ object IdbEventRecord:
       (rec, canonicalEvent)
 
   /** Encodes a `StoredEvent[Payload]` into an `IdbEventRecord`. */
-  def fromStoredEvent(event: StoredEvent[Payload]): Either[IndexedDbCodecError, IdbEventRecord] =
+  def fromStoredEvent(event: StoredEvent[Payload]): Result[IndexedDbCodecError, IdbEventRecord] =
     fromStoredEventCanonical(event).map(_._1)
 end IdbEventRecord
 
 /** Persisted IndexedDB checkpoint record DTO stored in `eventing_checkpoints`. */
 final case class IdbCheckpointRecord(position: String):
   /** Decodes this DTO back into a validated `GlobalPosition`. */
-  def toGlobalPosition: Either[IndexedDbCodecError, GlobalPosition] =
+  def toGlobalPosition: Result[IndexedDbCodecError, GlobalPosition] =
     for
       raw <- IdbDecimalCodec.parseStrictNonNegativeLong("checkpoint.position", position)
       gp <- GlobalPosition
         .parse(raw)
-        .left
-        .map(err => IndexedDbCodecError.InvalidRecord(s"invalid checkpoint position: $err"))
+        .mapFailure(err => IndexedDbCodecError.InvalidRecord(s"invalid checkpoint position: $err"))
     yield gp
 end IdbCheckpointRecord
 
@@ -344,22 +333,23 @@ final case class IdbSnapshotRecord(
     payload: IdbPayloadDto
 ):
   /** Decodes this DTO for `streamId` back into a validated domain `Snapshot`. */
-  def toSnapshot(streamId: StreamId): Either[IndexedDbCodecError, Snapshot] =
+  def toSnapshot(streamId: StreamId): Result[IndexedDbCodecError, Snapshot] =
     for
       svRaw <- IdbDecimalCodec.parseStrictNonNegativeLong("snapshot.stream_version", streamVersion)
       sv <- StreamVersion
         .parse(svRaw)
-        .left
-        .map(err => IndexedDbCodecError.InvalidRecord(s"invalid snapshot stream_version: $err"))
+        .mapFailure(err =>
+          IndexedDbCodecError.InvalidRecord(s"invalid snapshot stream_version: $err")
+        )
       schVer <- SchemaVersion
         .parse(schemaVersion)
-        .left
-        .map(err => IndexedDbCodecError.InvalidRecord(s"invalid snapshot schema_version: $err"))
+        .mapFailure(err =>
+          IndexedDbCodecError.InvalidRecord(s"invalid snapshot schema_version: $err")
+        )
       tsRaw <- IdbDecimalCodec.parseStrictNonNegativeLong("snapshot.recorded_at", recordedAt)
       ts <- Timestamp
         .parse(tsRaw)
-        .left
-        .map(err => IndexedDbCodecError.InvalidRecord(s"invalid snapshot recorded_at: $err"))
+        .mapFailure(err => IndexedDbCodecError.InvalidRecord(s"invalid snapshot recorded_at: $err"))
       data <- payload.toPayload
     yield Snapshot(
       streamId = streamId,
@@ -372,7 +362,7 @@ end IdbSnapshotRecord
 
 object IdbSnapshotRecord:
   /** Validates and encodes a domain `Snapshot` into an `IdbSnapshotRecord`. */
-  def fromSnapshot(snapshot: Snapshot): Either[IndexedDbCodecError, IdbSnapshotRecord] =
+  def fromSnapshot(snapshot: Snapshot): Result[IndexedDbCodecError, IdbSnapshotRecord] =
     for
       _ <- IdbJsonCodec.checkNoLoneSurrogate("stream_id", snapshot.streamId.value)
       payloadDto <- IdbPayloadDto.fromPayload(snapshot.payload)
@@ -392,14 +382,14 @@ enum IdbProjectionValue:
   /** Validates and canonicalizes this projection value (returning canonical `Structure.Value` for
     * JSON and an isolated byte copy for Binary).
     */
-  def canonicalize: Either[IndexedDbCodecError, IdbProjectionValue] =
+  def canonicalize: Result[IndexedDbCodecError, IdbProjectionValue] =
     this match
       case IdbProjectionValue.Json(value) =>
         IdbJsonCodec.encodeCanonicalJson(value).map { case (_, canonical) =>
           IdbProjectionValue.Json(canonical)
         }
       case IdbProjectionValue.Binary(bytes) =>
-        Right(IdbProjectionValue.Binary(IdbPayloadDto.cloneBytes(bytes)))
+        Result.succeed(IdbProjectionValue.Binary(IdbPayloadDto.cloneBytes(bytes)))
 end IdbProjectionValue
 
 /** Identifies a single record in a declared custom projection object store.
@@ -478,11 +468,16 @@ trait IndexedDbInlineProjection:
 
   /** Computes declarative `Put` and `Delete` operations from the committed batch and pre-fetched
     * snapshot without async suspension or side effects.
+    *
+    * Returning `Result.Failure(err)` aborts the enclosing IndexedDB `readwrite` transaction
+    * atomically and preserves `err`. Returning `Result.Panic(cause)` also aborts the transaction
+    * atomically and normalizes into `EventStoreError.StorageError` for W3C IndexedDB callback
+    * parity across `InMemoryIdbBackend` and `BrowserIdbBackend`.
     */
   def project(
       events: Chunk[StoredEvent[Payload]],
       snapshot: IdbProjectionSnapshot
-  ): Either[EventStoreError, Chunk[IdbProjectionOp]]
+  ): Result[EventStoreError, Chunk[IdbProjectionOp]]
 end IndexedDbInlineProjection
 
 object IndexedDbInlineProjection:
@@ -494,7 +489,7 @@ object IndexedDbInlineProjection:
       project: (
           Chunk[StoredEvent[Payload]],
           IdbProjectionSnapshot
-      ) => Either[EventStoreError, Chunk[IdbProjectionOp]]
+      ) => Result[EventStoreError, Chunk[IdbProjectionOp]]
   ): IndexedDbInlineProjection =
     val keysFn = keysToRead
     val projectFn = project
@@ -505,7 +500,7 @@ object IndexedDbInlineProjection:
       override def project(
           events: Chunk[StoredEvent[Payload]],
           snapshot: IdbProjectionSnapshot
-      ): Either[EventStoreError, Chunk[IdbProjectionOp]] =
+      ): Result[EventStoreError, Chunk[IdbProjectionOp]] =
         projectFn(events, snapshot)
 end IndexedDbInlineProjection
 
@@ -545,11 +540,11 @@ object CommitNotification:
       firstPosition: GlobalPosition,
       lastPosition: GlobalPosition,
       streamVersion: StreamVersion
-  ): Either[IndexedDbCodecError, CommitNotification] =
+  ): Result[IndexedDbCodecError, CommitNotification] =
     if firstPosition.toLong > lastPosition.toLong then
-      Left(IndexedDbCodecError.InvalidCommitRange(firstPosition, lastPosition))
+      Result.fail(IndexedDbCodecError.InvalidCommitRange(firstPosition, lastPosition))
     else
-      Right(
+      Result.succeed(
         new CommitNotification(
           database = database,
           streamId = streamId,
@@ -566,9 +561,9 @@ object CommitNotification:
     */
   def parseUntrusted(text: String): Maybe[CommitNotification] =
     IdbJsonCodec.decodeStrictJson(text) match
-      case Right(Structure.Value.Record(fields)) =>
+      case Result.Success(Structure.Value.Record(fields)) =>
         val map = fields.toMap
-        val parsed: Either[IndexedDbCodecError, CommitNotification] =
+        val parsed: Result[IndexedDbCodecError, CommitNotification] =
           for
             dbStr <- requireStringField(map, "database")
             sidStr <- requireStringField(map, "stream_id")
@@ -578,35 +573,29 @@ object CommitNotification:
             stOpt <- optionalStringField(map, "stream_type")
             db <- IndexedDbName
               .parse(dbStr)
-              .left
-              .map(e => IndexedDbCodecError.InvalidRecord(e.toString))
+              .mapFailure(e => IndexedDbCodecError.InvalidRecord(e.toString))
             sid <- StreamId
               .parse(sidStr)
-              .left
-              .map(e => IndexedDbCodecError.InvalidRecord(e.toString))
+              .mapFailure(e => IndexedDbCodecError.InvalidRecord(e.toString))
             st <- stOpt match
-              case Maybe.Absent     => Right(Maybe.empty[StreamType])
+              case Maybe.Absent     => Result.succeed(Maybe.empty[StreamType])
               case Maybe.Present(s) =>
                 StreamType
                   .parse(s)
                   .map(Maybe.Present(_))
-                  .left
-                  .map(e => IndexedDbCodecError.InvalidRecord(e.toString))
+                  .mapFailure(e => IndexedDbCodecError.InvalidRecord(e.toString))
             fpRaw <- IdbDecimalCodec.parseStrictNonNegativeLong("first_position", fpStr)
             lpRaw <- IdbDecimalCodec.parseStrictNonNegativeLong("last_position", lpStr)
             svRaw <- IdbDecimalCodec.parseStrictNonNegativeLong("stream_version", svStr)
             fp <- GlobalPosition
               .parse(fpRaw)
-              .left
-              .map(e => IndexedDbCodecError.InvalidRecord(e.toString))
+              .mapFailure(e => IndexedDbCodecError.InvalidRecord(e.toString))
             lp <- GlobalPosition
               .parse(lpRaw)
-              .left
-              .map(e => IndexedDbCodecError.InvalidRecord(e.toString))
+              .mapFailure(e => IndexedDbCodecError.InvalidRecord(e.toString))
             sv <- StreamVersion
               .parse(svRaw)
-              .left
-              .map(e => IndexedDbCodecError.InvalidRecord(e.toString))
+              .mapFailure(e => IndexedDbCodecError.InvalidRecord(e.toString))
             notif <- parse(
               database = db,
               streamId = sid,
@@ -617,25 +606,28 @@ object CommitNotification:
             )
           yield notif
         parsed match
-          case Right(n) => Maybe.Present(n)
-          case Left(_)  => Maybe.empty
+          case Result.Success(n) => Maybe.Present(n)
+          case Result.Failure(_) => Maybe.empty
+          case _: Result.Panic   => Maybe.empty
       case _ =>
         Maybe.empty
 
   private def requireStringField(
       map: Map[String, Structure.Value],
       key: String
-  ): Either[IndexedDbCodecError, String] =
+  ): Result[IndexedDbCodecError, String] =
     map.get(key) match
-      case Some(Structure.Value.Str(s)) => Right(s)
-      case _ => Left(IndexedDbCodecError.InvalidRecord(s"missing or non-string field '$key'"))
+      case Some(Structure.Value.Str(s)) => Result.succeed(s)
+      case _                            =>
+        Result.fail(IndexedDbCodecError.InvalidRecord(s"missing or non-string field '$key'"))
 
   private def optionalStringField(
       map: Map[String, Structure.Value],
       key: String
-  ): Either[IndexedDbCodecError, Maybe[String]] =
+  ): Result[IndexedDbCodecError, Maybe[String]] =
     map.get(key) match
-      case None | Some(Structure.Value.Null) => Right(Maybe.empty)
-      case Some(Structure.Value.Str(s))      => Right(Maybe.Present(s))
-      case _ => Left(IndexedDbCodecError.InvalidRecord(s"non-string field '$key'"))
+      case None | Some(Structure.Value.Null) => Result.succeed(Maybe.empty)
+      case Some(Structure.Value.Str(s))      => Result.succeed(Maybe.Present(s))
+      case _                                 =>
+        Result.fail(IndexedDbCodecError.InvalidRecord(s"non-string field '$key'"))
 end CommitNotification

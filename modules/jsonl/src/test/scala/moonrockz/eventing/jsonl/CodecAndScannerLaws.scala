@@ -1,8 +1,11 @@
 package moonrockz.eventing.jsonl
 
+import JsonlTestSupport.*
+
 import java.nio.charset.StandardCharsets
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import kyo.Structure
 import kyo.test.*
 import kyo.test.prop.*
@@ -56,7 +59,7 @@ class CodecAndScannerLaws extends PropertyTest[Any]:
       raw <- Gen.listOfN(len, genIntRange(0, 255).map(_.toByte))
     yield Payload.Binary(
       Chunk.from(raw),
-      ContentType.parse("application/octet-stream").toOption.get
+      ContentType.parse("application/octet-stream").mustOk
     )
 
   private val genPayload: Gen[Payload] =
@@ -77,10 +80,10 @@ class CodecAndScannerLaws extends PropertyTest[Any]:
       token <- genIdent
     yield
       val corr =
-        if hasCorr then Maybe.Present(CorrelationId.parse(s"corr-$token").toOption.get)
+        if hasCorr then Maybe.Present(CorrelationId.parse(s"corr-$token").mustOk)
         else Maybe.empty
       val caus =
-        if hasCaus then Maybe.Present(CausationId.parse(s"caus-$token").toOption.get)
+        if hasCaus then Maybe.Present(CausationId.parse(s"caus-$token").mustOk)
         else Maybe.empty
       val custom =
         if hasCustom then Map("actor" -> s"agent-$token", "note" -> "a\u0000b\nc")
@@ -100,16 +103,16 @@ class CodecAndScannerLaws extends PropertyTest[Any]:
       meta <- genMetadata
       payload <- genPayload
     yield StoredEvent(
-      eventId = EventId.parse(s"e-$eid").toOption.get,
-      streamId = StreamId.parse(s"s-$sid").toOption.get,
+      eventId = EventId.parse(s"e-$eid").mustOk,
+      streamId = StreamId.parse(s"s-$sid").mustOk,
       streamType =
-        if hasType then Maybe.Present(StreamType.parse(s"st-$st").toOption.get)
+        if hasType then Maybe.Present(StreamType.parse(s"st-$st").mustOk)
         else Maybe.empty,
-      streamVersion = StreamVersion.parse(sv).toOption.get,
-      globalPosition = GlobalPosition.parse(gp).toOption.get,
-      eventType = EventType.parse(s"t-$et").toOption.get,
+      streamVersion = StreamVersion.parse(sv).mustOk,
+      globalPosition = GlobalPosition.parse(gp).mustOk,
+      eventType = EventType.parse(s"t-$et").mustOk,
       schemaVersion = SchemaVersion.first,
-      recordedAt = Timestamp.parse(ts).toOption.get,
+      recordedAt = Timestamp.parse(ts).mustOk,
       metadata = meta,
       data = payload
     )
@@ -117,10 +120,10 @@ class CodecAndScannerLaws extends PropertyTest[Any]:
   "CodecAndScannerLaws" - {
     "event lines round-trip losslessly as single newline-free lines" - {
       forAll(genStoredEvent) { event =>
-        val line = JsonlCodec.encodeEventLine(event).toOption.get
+        val line = JsonlCodec.encodeEventLine(event).mustOk
         assert(!line.contains("\n"))
         assert(!line.contains("\r"))
-        val decoded = JsonlCodec.decodeEventLine(line).toOption.get
+        val decoded = JsonlCodec.decodeEventLine(line).mustOk
         assert(decoded.event == event)
         assert(decoded.batch == Maybe.Absent)
       }
@@ -134,30 +137,30 @@ class CodecAndScannerLaws extends PropertyTest[Any]:
         genPayload
       ) { (layoutAndIdent, coord, ts, payload) =>
         val (layout, ident) = layoutAndIdent
-        val manifest = StoreManifest.parse(layout).toOption.get
+        val manifest = StoreManifest.parse(layout).mustOk
         val encodedManifest = JsonlCodec.encodeManifest(manifest)
         assert(!encodedManifest.contains("\n"))
-        assert(JsonlCodec.decodeManifest(encodedManifest) == Right(manifest))
+        assert(JsonlCodec.decodeManifest(encodedManifest) == Result.Success(manifest))
 
         val cp = CheckpointRecord(
-          projectionName = ProjectionName.parse(s"proj-$ident").toOption.get,
-          globalPosition = GlobalPosition.parse(coord).toOption.get,
-          updatedAt = Timestamp.parse(ts).toOption.get
+          projectionName = ProjectionName.parse(s"proj-$ident").mustOk,
+          globalPosition = GlobalPosition.parse(coord).mustOk,
+          updatedAt = Timestamp.parse(ts).mustOk
         )
-        val encodedCp = JsonlCodec.encodeCheckpoint(cp).toOption.get
+        val encodedCp = JsonlCodec.encodeCheckpoint(cp).mustOk
         assert(!encodedCp.contains("\n"))
-        assert(JsonlCodec.decodeCheckpoint(encodedCp) == Right(cp))
+        assert(JsonlCodec.decodeCheckpoint(encodedCp) == Result.Success(cp))
 
         val snap = Snapshot(
-          streamId = StreamId.parse(s"s-$ident").toOption.get,
-          streamVersion = StreamVersion.parse(coord).toOption.get,
+          streamId = StreamId.parse(s"s-$ident").mustOk,
+          streamVersion = StreamVersion.parse(coord).mustOk,
           schemaVersion = SchemaVersion.first,
           payload = payload,
-          recordedAt = Timestamp.parse(ts).toOption.get
+          recordedAt = Timestamp.parse(ts).mustOk
         )
-        val encodedSnap = JsonlCodec.encodeSnapshot(snap).toOption.get
+        val encodedSnap = JsonlCodec.encodeSnapshot(snap).mustOk
         assert(!encodedSnap.contains("\n"))
-        assert(JsonlCodec.decodeSnapshot(encodedSnap) == Right(snap))
+        assert(JsonlCodec.decodeSnapshot(encodedSnap) == Result.Success(snap))
       }
     }
 
@@ -173,17 +176,17 @@ class CodecAndScannerLaws extends PropertyTest[Any]:
         yield (s"s-$sid", p1, p2, cutRatio)
 
       forAll(genTwoBatchesAndCut) { case (sidRaw, p1, p2, cutRatio) =>
-        val sid = StreamId.parse(sidRaw).toOption.get
+        val sid = StreamId.parse(sidRaw).mustOk
         val b1Events = Chunk.from(p1.zipWithIndex.map { case (p, idx) =>
           StoredEvent(
-            eventId = EventId.parse(s"evt-a-$idx").toOption.get,
+            eventId = EventId.parse(s"evt-a-$idx").mustOk,
             streamId = sid,
             streamType = Maybe.empty,
-            streamVersion = StreamVersion.parse(idx.toLong + 1L).toOption.get,
-            globalPosition = GlobalPosition.parse(idx.toLong + 1L).toOption.get,
-            eventType = EventType.parse("law.evt.v1").toOption.get,
+            streamVersion = StreamVersion.parse(idx.toLong + 1L).mustOk,
+            globalPosition = GlobalPosition.parse(idx.toLong + 1L).mustOk,
+            eventType = EventType.parse("law.evt.v1").mustOk,
             schemaVersion = SchemaVersion.first,
-            recordedAt = Timestamp.parse(1_700_000_000_000L + idx.toLong).toOption.get,
+            recordedAt = Timestamp.parse(1_700_000_000_000L + idx.toLong).mustOk,
             metadata = EventMetadata.empty,
             data = p
           )
@@ -191,21 +194,21 @@ class CodecAndScannerLaws extends PropertyTest[Any]:
         val offsetIdx = p1.size
         val b2Events = Chunk.from(p2.zipWithIndex.map { case (p, idx) =>
           StoredEvent(
-            eventId = EventId.parse(s"evt-b-$idx").toOption.get,
+            eventId = EventId.parse(s"evt-b-$idx").mustOk,
             streamId = sid,
             streamType = Maybe.empty,
-            streamVersion = StreamVersion.parse((offsetIdx + idx + 1).toLong).toOption.get,
-            globalPosition = GlobalPosition.parse((offsetIdx + idx + 1).toLong).toOption.get,
-            eventType = EventType.parse("law.evt.v1").toOption.get,
+            streamVersion = StreamVersion.parse((offsetIdx + idx + 1).toLong).mustOk,
+            globalPosition = GlobalPosition.parse((offsetIdx + idx + 1).toLong).mustOk,
+            eventType = EventType.parse("law.evt.v1").mustOk,
             schemaVersion = SchemaVersion.first,
-            recordedAt = Timestamp.parse(1_700_000_000_100L + idx.toLong).toOption.get,
+            recordedAt = Timestamp.parse(1_700_000_000_100L + idx.toLong).mustOk,
             metadata = EventMetadata.empty,
             data = p
           )
         })
 
-        val b1Bytes = JsonlCodec.encodeEventBatch(b1Events).toOption.get
-        val b2Bytes = JsonlCodec.encodeEventBatch(b2Events).toOption.get
+        val b1Bytes = JsonlCodec.encodeEventBatch(b1Events).mustOk
+        val b2Bytes = JsonlCodec.encodeEventBatch(b2Events).mustOk
         val combined = b1Bytes ++ b2Bytes
         LogScanner.scanLogBytes(combined) match
           case LogScanOutcome.Complete(recs, nextOffset) =>
@@ -229,7 +232,7 @@ class CodecAndScannerLaws extends PropertyTest[Any]:
 
     "mid-file corruption, complete EOF v:2 records, and byte-offset overflow are always fatal" - {
       forAll(genStoredEvent) { event =>
-        val valid = JsonlCodec.encodeEventBatch(Chunk(event)).toOption.get
+        val valid = JsonlCodec.encodeEventBatch(Chunk(event)).mustOk
         val corrupt = Chunk.from("{corrupt\n".getBytes(StandardCharsets.UTF_8))
         LogScanner.scanLogBytes(corrupt ++ valid) match
           case LogScanOutcome.MidFileCorruption(1, offset, _) =>
@@ -247,7 +250,7 @@ class CodecAndScannerLaws extends PropertyTest[Any]:
           case other =>
             assert(false, s"expected MidFileCorruption for EOF v:2, got $other")
 
-        val overflowBase = ByteOffset.parse(Long.MaxValue - valid.size.toLong + 1L).toOption.get
+        val overflowBase = ByteOffset.parse(Long.MaxValue - valid.size.toLong + 1L).mustOk
         LogScanner.scanLogBytes(valid, overflowBase) match
           case LogScanOutcome.OffsetOverflow(1, _) => assert(true)
           case other                               =>

@@ -1,5 +1,6 @@
 package moonrockz.eventing.sqlite
 
+import kyo.Result
 import moonrockz.eventing.EventStoreError
 import scala.annotation.tailrec
 
@@ -26,11 +27,11 @@ private[sqlite] object SqliteSqlGuard:
   )
 
   /** Validates that `sql` is a single allowed statement inside an inline projection transaction. */
-  def validate(sql: String): Either[EventStoreError, Unit] =
+  def validate(sql: String): Result[EventStoreError, Unit] =
     val len = sql.length
 
-    def err(reason: String): Either[EventStoreError, Unit] =
-      Left(EventStoreError.StorageError(s"forbidden SQL in SqliteTransaction: $reason"))
+    def err(reason: String): Result[EventStoreError, Unit] =
+      Result.fail(EventStoreError.StorageError(s"forbidden SQL in SqliteTransaction: $reason"))
 
     def isIdentStart(c: Char): Boolean =
       (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
@@ -76,10 +77,10 @@ private[sqlite] object SqliteSqlGuard:
         seenSemicolon: Boolean,
         prevWord: Option[String],
         prevPrevWord: Option[String]
-    ): Either[EventStoreError, Unit] =
+    ): Result[EventStoreError, Unit] =
       if i >= len then
         if firstKeyword.isEmpty then err("SQL statement must not be empty")
-        else Right(())
+        else Result.unit
       else
         val c = sql.charAt(i)
         if c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\uFEFF' then

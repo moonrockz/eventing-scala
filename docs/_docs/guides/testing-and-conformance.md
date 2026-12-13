@@ -12,6 +12,7 @@ Every suite in `moonrockz/eventing-scala` uses `kyo-test` (`Test` and `PropertyT
 
 ```scala
 import kyo.Chunk
+import kyo.Result
 import moonrockz.eventing.Decider
 import moonrockz.eventing.testing.{BddAssertionError, Given}
 
@@ -26,15 +27,15 @@ val lightDecider: Decider[LightCmd, Boolean, LightEvent, Nothing] =
   Decider(
     initial = false,
     decide = (_, isOn) =>
-      if isOn then Right(Chunk(LightEvent.TurnedOff))
-      else Right(Chunk(LightEvent.TurnedOn)),
+      if isOn then Result.succeed(Chunk(LightEvent.TurnedOff))
+      else Result.succeed(Chunk(LightEvent.TurnedOn)),
     evolve = (_, event) =>
       event match
         case LightEvent.TurnedOn  => true
         case LightEvent.TurnedOff => false
   )
 
-val bddResult: Either[BddAssertionError, Unit] =
+val bddResult: Result[BddAssertionError, Unit] =
   Given(lightDecider, Chunk(LightEvent.TurnedOn))
     .when(LightCmd.Toggle)
     .thenEvents(Chunk(LightEvent.TurnedOff))

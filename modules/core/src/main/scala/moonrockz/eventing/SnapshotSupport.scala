@@ -4,6 +4,7 @@ import kyo.<
 import kyo.Abort
 import kyo.Async
 import kyo.Maybe
+import kyo.Result
 
 /** Parse failure returned when constructing a `SnapshotPolicy` with a non-positive interval. */
 enum SnapshotPolicyError:
@@ -21,9 +22,9 @@ object SnapshotPolicy:
   val always: SnapshotPolicy = new SnapshotPolicy(Maybe.Present(1))
 
   /** Parses a positive `interval` (`>= 1`) into a `SnapshotPolicy`. */
-  def every(interval: Int): Either[SnapshotPolicyError, SnapshotPolicy] =
-    if interval <= 0 then Left(SnapshotPolicyError.NonPositiveInterval(interval))
-    else Right(new SnapshotPolicy(Maybe.Present(interval)))
+  def every(interval: Int): Result[SnapshotPolicyError, SnapshotPolicy] =
+    if interval <= 0 then Result.fail(SnapshotPolicyError.NonPositiveInterval(interval))
+    else Result.succeed(new SnapshotPolicy(Maybe.Present(interval)))
 
   extension (policy: SnapshotPolicy)
     /** Reports whether a new snapshot should be saved at `newVersion` given the last loaded
@@ -52,10 +53,10 @@ trait SnapshotCodec[S]:
   def schemaVersion: SchemaVersion = SchemaVersion.first
 
   /** Encodes folded state `S` into a `Payload`. */
-  def encode(state: S): Either[CodecError, Payload]
+  def encode(state: S): Result[CodecError, Payload]
 
   /** Decodes a `Payload` back into folded state `S`. */
-  def decode(payload: Payload): Either[CodecError, S]
+  def decode(payload: Payload): Result[CodecError, S]
 
 object SnapshotCodec:
   /** Summons the `SnapshotCodec[S]` instance in scope. */
@@ -65,16 +66,16 @@ object SnapshotCodec:
   def instance[S](
       schemaVersion: SchemaVersion = SchemaVersion.first
   )(
-      encode: S => Either[CodecError, Payload],
-      decode: Payload => Either[CodecError, S]
+      encode: S => Result[CodecError, Payload],
+      decode: Payload => Result[CodecError, S]
   ): SnapshotCodec[S] =
     val version = schemaVersion
     val encodeFn = encode
     val decodeFn = decode
     new SnapshotCodec[S]:
       override def schemaVersion: SchemaVersion = version
-      def encode(state: S): Either[CodecError, Payload] = encodeFn(state)
-      def decode(payload: Payload): Either[CodecError, S] = decodeFn(payload)
+      def encode(state: S): Result[CodecError, Payload] = encodeFn(state)
+      def decode(payload: Payload): Result[CodecError, S] = decodeFn(payload)
 
   extension [S](codec: SnapshotCodec[S])
     /** Encodes `state` directly into a `Snapshot` carrying this codec's `schemaVersion`. */
@@ -83,7 +84,7 @@ object SnapshotCodec:
         streamVersion: StreamVersion,
         state: S,
         recordedAt: Timestamp
-    ): Either[CodecError, Snapshot] =
+    ): Result[CodecError, Snapshot] =
       codec.encode(state).map { payload =>
         Snapshot(
           streamId = streamId,
@@ -96,12 +97,12 @@ object SnapshotCodec:
 
     /** Decodes `snapshot` when its `schemaVersion` matches this codec's `schemaVersion`.
       *
-      * Returns `Right(Maybe.empty)` on schema version mismatch so callers fall back to folding from
-      * `initialState`, and `Left(CodecError)` when the schema version matches but the payload is
-      * malformed or incompatible.
+      * Returns `Result.Success(Maybe.empty)` on schema version mismatch so callers fall back to
+      * folding from `initialState`, and `Result.Failure(CodecError)` when the schema version
+      * matches but the payload is malformed or incompatible.
       */
-    def decodeSnapshot(snapshot: Snapshot): Either[CodecError, Maybe[S]] =
-      if snapshot.schemaVersion != codec.schemaVersion then Right(Maybe.empty)
+    def decodeSnapshot(snapshot: Snapshot): Result[CodecError, Maybe[S]] =
+      if snapshot.schemaVersion != codec.schemaVersion then Result.succeed(Maybe.empty)
       else codec.decode(snapshot.payload).map(Maybe.Present(_))
 end SnapshotCodec
 
@@ -115,16 +116,18 @@ final case class SnapshotSource[S] private (
   private[eventing] def tryRestore(
       streamId: StreamId
   ): Maybe[(S, StreamVersion)] < (Async & Abort[EventStoreError]) =
-    store.load(streamId).map { loaded =>
-      loaded.fold(Maybe.empty[(S, StreamVersion)]) { snapshot =>
-        if snapshot.streamId != streamId then Maybe.empty
-        else
-          codec.decodeSnapshot(snapshot) match
-            case Right(decoded) =>
-              decoded.fold(Maybe.empty[(S, StreamVersion)])(state =>
-                Maybe.Present((state, snapshot.streamVersion))
-              )
-            case Left(_) => Maybe.empty
+    store.load(streamId).flatMap { loaded =>
+      loaded.fold[Maybe[(S, StreamVersion)] < (Async & Abort[EventStoreError])](Maybe.empty) {
+        snapshot =>
+          if snapshot.streamId != streamId then Maybe.empty
+          else
+            codec.decodeSnapshot(snapshot) match
+              case Result.Success(decoded) =>
+                decoded.fold(Maybe.empty[(S, StreamVersion)])(state =>
+                  Maybe.Present((state, snapshot.streamVersion))
+                )
+              case Result.Failure(_)   => Maybe.empty
+              case Result.Panic(cause) => Abort.panic(cause)
       }
     }
 end SnapshotSource
@@ -164,11 +167,10 @@ final case class SnapshotConfig[S] private (
         else
           for
             recordedAt <- clock.now
-            snapshot <- StreamFolding.liftEither(
+            snapshot <- Abort.get(
               source.codec
                 .encodeSnapshot(streamId, newVersion, state, recordedAt)
-                .left
-                .map(EventStoreError.CodecError(_))
+                .mapFailure(EventStoreError.CodecError(_))
             )
             _ <- source.store.save(snapshot)
           yield ()

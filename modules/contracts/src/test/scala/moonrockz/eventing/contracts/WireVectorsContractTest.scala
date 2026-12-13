@@ -2,6 +2,7 @@ package moonrockz.eventing.contracts
 
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import kyo.Structure
 import kyo.test.*
 import moonrockz.eventing.*
@@ -18,8 +19,12 @@ class WireVectorsContractTest extends Test:
   private lazy val root: Map[String, Structure.Value] =
     asObj(parseJson(ContractFixtures.wireVectorsJson, "wire/v1/vectors.json"), "wire")
 
-  private def must[E, A](res: Either[E, A]): A =
-    res.fold(e => throw new AssertionError(s"Unexpected Left($e)"), identity)
+  private def must[E, A](res: Result[E, A]): A =
+    res.fold(
+      identity,
+      e => throw new AssertionError(s"Unexpected Failure($e)"),
+      cause => throw cause
+    )
 
   private def encodeExpectedVersion(ev: ExpectedVersion): Structure.Value = ev match
     case ExpectedVersion.Any          => unitVariant("any")
@@ -351,7 +356,7 @@ class WireVectorsContractTest extends Test:
         "streamIdEmpty.input"
       )
       val emptyErrWire = StreamId.parse(emptyInput) match
-        case Left(IdentifierError(_, inp, IdentifierRule.Empty)) =>
+        case Result.Failure(IdentifierError(_, inp, IdentifierRule.Empty)) =>
           wireTag("empty", obj("input" -> str(inp)))
         case other => throw new AssertionError(s"Expected StreamId Empty, got $other")
       assert(jsonEquals(emptyErrWire, field(pe, "streamIdEmpty", "pe")))
@@ -368,7 +373,7 @@ class WireVectorsContractTest extends Test:
         "streamVersionNonPositive.value"
       )
       val nonPosVerWire = StreamVersion.parse(nonPosVerInput) match
-        case Left(NonPositiveError(NumericKind.StreamVersion, v)) =>
+        case Result.Failure(NonPositiveError(NumericKind.StreamVersion, v)) =>
           wireTag("nonPositive", obj("value" -> longStr(v)))
         case other => throw new AssertionError(s"Expected StreamVersion NonPositive, got $other")
       assert(jsonEquals(nonPosVerWire, field(pe, "streamVersionNonPositive", "pe")))
@@ -382,7 +387,7 @@ class WireVectorsContractTest extends Test:
         "timestampNegative.epochMillis"
       )
       val negTsWire = Timestamp.parse(negTsInput) match
-        case Left(TimestampError.Negative(ms)) =>
+        case Result.Failure(TimestampError.Negative(ms)) =>
           wireTag("negative", obj("epochMillis" -> longStr(ms)))
         case other => throw new AssertionError(s"Expected Timestamp Negative, got $other")
       assert(jsonEquals(negTsWire, field(pe, "timestampNegative", "pe")))
@@ -399,7 +404,7 @@ class WireVectorsContractTest extends Test:
         "batchSizeNonPositive.value"
       )
       val nonPosBatchWire = BatchSize.parse(nonPosBatchInput) match
-        case Left(NonPositiveError(NumericKind.BatchSize, v)) =>
+        case Result.Failure(NonPositiveError(NumericKind.BatchSize, v)) =>
           wireTag("nonPositive", obj("value" -> intVal(v.toInt)))
         case other => throw new AssertionError(s"Expected BatchSize NonPositive, got $other")
       assert(jsonEquals(nonPosBatchWire, field(pe, "batchSizeNonPositive", "pe")))

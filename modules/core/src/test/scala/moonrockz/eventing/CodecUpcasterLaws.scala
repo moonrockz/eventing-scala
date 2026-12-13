@@ -1,6 +1,7 @@
 package moonrockz.eventing
 
 import kyo.Chunk
+import kyo.Result
 import kyo.Structure
 import kyo.test.*
 import kyo.test.prop.*
@@ -78,21 +79,21 @@ class CodecUpcasterLaws extends PropertyTest[Any]:
   private def parseCurrency(
       eventType: EventType,
       raw: String
-  ): Either[CodecError, LawCurrency] = raw match
-    case "USD" => Right(LawCurrency.Usd)
-    case "EUR" => Right(LawCurrency.Eur)
-    case "GBP" => Right(LawCurrency.Gbp)
-    case _     => Left(CodecError.MalformedPayload(eventType, "unknown currency"))
+  ): Result[CodecError, LawCurrency] = raw match
+    case "USD" => Result.succeed(LawCurrency.Usd)
+    case "EUR" => Result.succeed(LawCurrency.Eur)
+    case "GBP" => Result.succeed(LawCurrency.Gbp)
+    case _     => Result.fail(CodecError.MalformedPayload(eventType, "unknown currency"))
 
   private def requireRecord(
       eventType: EventType,
       payload: Payload
-  ): Either[CodecError, Chunk[(String, Structure.Value)]] = payload match
-    case Payload.Json(Structure.Value.Record(fields)) => Right(fields)
+  ): Result[CodecError, Chunk[(String, Structure.Value)]] = payload match
+    case Payload.Json(Structure.Value.Record(fields)) => Result.succeed(fields)
     case Payload.Json(_)                              =>
-      Left(CodecError.MalformedPayload(eventType, "expected JSON object"))
+      Result.fail(CodecError.MalformedPayload(eventType, "expected JSON object"))
     case Payload.Binary(_, _) =>
-      Left(CodecError.PayloadMismatch(eventType, PayloadKind.Json, payload.kind))
+      Result.fail(CodecError.PayloadMismatch(eventType, PayloadKind.Json, payload.kind))
 
   private def findField(
       fields: Chunk[(String, Structure.Value)],
@@ -104,24 +105,26 @@ class CodecUpcasterLaws extends PropertyTest[Any]:
       eventType: EventType,
       fields: Chunk[(String, Structure.Value)],
       key: String
-  ): Either[CodecError, Int] = findField(fields, key) match
+  ): Result[CodecError, Int] = findField(fields, key) match
     case Some(Structure.Value.Integer(value)) =>
       if value <= 0L || value > Int.MaxValue.toLong then
-        Left(CodecError.MalformedPayload(eventType, s"field $key must be a positive integer"))
-      else Right(value.toInt)
+        Result.fail(
+          CodecError.MalformedPayload(eventType, s"field $key must be a positive integer")
+        )
+      else Result.succeed(value.toInt)
     case _ =>
-      Left(CodecError.MalformedPayload(eventType, s"missing or invalid integer field $key"))
+      Result.fail(CodecError.MalformedPayload(eventType, s"missing or invalid integer field $key"))
 
   private def requireStr(
       eventType: EventType,
       fields: Chunk[(String, Structure.Value)],
       key: String
-  ): Either[CodecError, String] = findField(fields, key) match
-    case Some(Structure.Value.Str(value)) => Right(value)
+  ): Result[CodecError, String] = findField(fields, key) match
+    case Some(Structure.Value.Str(value)) => Result.succeed(value)
     case _                                =>
-      Left(CodecError.MalformedPayload(eventType, s"missing or invalid string field $key"))
+      Result.fail(CodecError.MalformedPayload(eventType, s"missing or invalid string field $key"))
 
-  private def makeJsonCodec: Either[IdentifierError | NonPositiveError, EventCodec[LawEvent]] =
+  private def makeJsonCodec: Result[IdentifierError | NonPositiveError, EventCodec[LawEvent]] =
     for
       openedT <- EventType.parse("account.opened.v1")
       depositedV3T <- EventType.parse("account.deposited.v3")
@@ -130,7 +133,7 @@ class CodecUpcasterLaws extends PropertyTest[Any]:
     yield EventCodec.instance(
       encode = {
         case LawEvent.Opened(owner) =>
-          Right(
+          Result.succeed(
             EncodedEvent(
               eventType = openedT,
               schemaVersion = SchemaVersion.first,
@@ -140,7 +143,7 @@ class CodecUpcasterLaws extends PropertyTest[Any]:
             )
           )
         case LawEvent.Deposited(amountMinor, currency) =>
-          Right(
+          Result.succeed(
             EncodedEvent(
               eventType = depositedV3T,
               schemaVersion = v3,
@@ -155,7 +158,7 @@ class CodecUpcasterLaws extends PropertyTest[Any]:
             )
           )
         case LawEvent.Closed =>
-          Right(
+          Result.succeed(
             EncodedEvent(
               eventType = closedT,
               schemaVersion = SchemaVersion.first,
@@ -179,39 +182,39 @@ class CodecUpcasterLaws extends PropertyTest[Any]:
         else if eventType == closedT then
           for _ <- requireRecord(eventType, payload)
           yield LawEvent.Closed
-        else Left(CodecError.UnknownEventType(eventType))
+        else Result.fail(CodecError.UnknownEventType(eventType))
     )
 
-  private def makeBinaryCodec: Either[IdentifierError, EventCodec[LawBinaryFrame]] =
+  private def makeBinaryCodec: Result[IdentifierError, EventCodec[LawBinaryFrame]] =
     for
       frameT <- EventType.parse("frame.recorded.v1")
       ct <- ContentType.parse("application/vnd.eventing.frame")
     yield EventCodec.instance(
       encode = frame =>
-        Right(
+        Result.succeed(
           EncodedEvent(
             eventType = frameT,
             payload = Payload.Binary(Chunk(frame.tag).concat(frame.content), ct)
           )
         ),
       decode = (eventType, payload) =>
-        if eventType != frameT then Left(CodecError.UnknownEventType(eventType))
+        if eventType != frameT then Result.fail(CodecError.UnknownEventType(eventType))
         else
           payload match
             case Payload.Binary(bytes, actualCt) =>
               if actualCt != ct then
-                Left(CodecError.MalformedPayload(eventType, "unexpected content type"))
+                Result.fail(CodecError.MalformedPayload(eventType, "unexpected content type"))
               else
                 bytes.headOption match
                   case None =>
-                    Left(CodecError.MalformedPayload(eventType, "empty binary frame"))
+                    Result.fail(CodecError.MalformedPayload(eventType, "empty binary frame"))
                   case Some(tag) =>
-                    Right(LawBinaryFrame(tag, bytes.drop(1)))
+                    Result.succeed(LawBinaryFrame(tag, bytes.drop(1)))
             case Payload.Json(_) =>
-              Left(CodecError.PayloadMismatch(eventType, PayloadKind.Binary, payload.kind))
+              Result.fail(CodecError.PayloadMismatch(eventType, PayloadKind.Binary, payload.kind))
     )
 
-  private def makeUpcasterChain: Either[IdentifierError, (Upcaster, Upcaster, Upcaster)] =
+  private def makeUpcasterChain: Result[IdentifierError, (Upcaster, Upcaster, Upcaster)] =
     for
       v1 <- EventType.parse("account.deposited.v1")
       v2 <- EventType.parse("account.deposited.v2")
@@ -279,7 +282,7 @@ class CodecUpcasterLaws extends PropertyTest[Any]:
 
   private def evolutionToWire(
       input: LawEvolutionInput
-  ): Either[IdentifierError, (EventType, Payload)] = input match
+  ): Result[IdentifierError, (EventType, Payload)] = input match
     case LawEvolutionInput.V1Deposit(amount) =>
       EventType
         .parse("account.deposited.v1")
@@ -370,8 +373,8 @@ class CodecUpcasterLaws extends PropertyTest[Any]:
                 encoded.payload.kind == PayloadKind.Json &&
                 decodedViaEncoded == event &&
                 decodedViaPair == event
-            roundTrip == Right(true)
-        assert(check == Right(true))
+            roundTrip == Result.Success(true)
+        assert(check == Result.Success(true))
       }
     }
 
@@ -389,8 +392,8 @@ class CodecUpcasterLaws extends PropertyTest[Any]:
               yield encoded.eventType == frameT &&
                 encoded.payload.kind == PayloadKind.Binary &&
                 decoded == frame
-            roundTrip == Right(true)
-        assert(check == Right(true))
+            roundTrip == Result.Success(true)
+        assert(check == Result.Success(true))
       }
     }
 
@@ -407,16 +410,17 @@ class CodecUpcasterLaws extends PropertyTest[Any]:
           yield jsonCodec.decode(
             unknownType,
             Payload.Json(Structure.Value.Record(Chunk.empty))
-          ) == Left(
+          ) == Result.Failure(
             CodecError.UnknownEventType(unknownType)
           ) &&
-            jsonCodec.decode(openedT, Payload.Binary(frame.content, binCt)) == Left(
+            jsonCodec.decode(openedT, Payload.Binary(frame.content, binCt)) == Result.Failure(
               CodecError.PayloadMismatch(openedT, PayloadKind.Json, PayloadKind.Binary)
             ) &&
-            binCodec.decode(frameT, Payload.Json(Structure.Value.Record(Chunk.empty))) == Left(
+            binCodec.decode(frameT, Payload.Json(Structure.Value.Record(Chunk.empty))) ==
+            Result.Failure(
               CodecError.PayloadMismatch(frameT, PayloadKind.Binary, PayloadKind.Json)
             )
-        assert(check == Right(true))
+        assert(check == Result.Success(true))
       }
     }
 
@@ -431,13 +435,13 @@ class CodecUpcasterLaws extends PropertyTest[Any]:
             val id = Upcaster.identity
             val empty = Upcaster.pipeline(Chunk.empty)
             val direct = combined(et, payload)
-            id(et, payload) == Right((et, payload)) &&
-            empty(et, payload) == Right((et, payload)) &&
+            id(et, payload) == Result.Success((et, payload)) &&
+            empty(et, payload) == Result.Success((et, payload)) &&
             Upcaster.pipeline(Chunk(id, combined))(et, payload) == direct &&
             Upcaster.pipeline(Chunk(combined, id))(et, payload) == direct &&
             id.andThen(combined)(et, payload) == direct &&
             combined.andThen(id)(et, payload) == direct
-        assert(check == Right(true))
+        assert(check == Result.Success(true))
       }
     }
 
@@ -458,7 +462,7 @@ class CodecUpcasterLaws extends PropertyTest[Any]:
             rightGrouped(et, payload) == expected &&
             leftThen(et, payload) == expected &&
             rightThen(et, payload) == expected
-        assert(check == Right(true))
+        assert(check == Result.Success(true))
       }
     }
 
@@ -470,16 +474,17 @@ class CodecUpcasterLaws extends PropertyTest[Any]:
             sentinel <- EventType.parse("sentinel.step.v1")
           yield
             val expectedError = CodecError.UpcastFailed(et, "stop here")
-            val failing = Upcaster((_, _) => Left(expectedError))
+            val failing = Upcaster((_, _) => Result.fail(expectedError))
             val later = Upcaster { (_, _) =>
               assert(false)
-              Left(CodecError.UpcastFailed(sentinel, "must not run"))
+              Result.fail(CodecError.UpcastFailed(sentinel, "must not run"))
             }
-            Upcaster.pipeline(Chunk(Upcaster.identity, failing, later))(et, payload) == Left(
-              expectedError
-            ) &&
-            failing.andThen(later)(et, payload) == Left(expectedError)
-        assert(check == Right(true))
+            Upcaster.pipeline(Chunk(Upcaster.identity, failing, later))(et, payload) ==
+              Result.Failure(
+                expectedError
+              ) &&
+              failing.andThen(later)(et, payload) == Result.Failure(expectedError)
+        assert(check == Result.Success(true))
       }
     }
 
@@ -504,9 +509,9 @@ class CodecUpcasterLaws extends PropertyTest[Any]:
                 withNested.encode(event) == baseEncoded
 
             val currentRoundTrip =
-              baseEncoded.flatMap(withId.decodeEncoded) == Right(event) &&
-                baseEncoded.flatMap(withPipe.decodeEncoded) == Right(event) &&
-                baseEncoded.flatMap(withNested.decodeEncoded) == Right(event)
+              baseEncoded.flatMap(withId.decodeEncoded) == Result.Success(event) &&
+                baseEncoded.flatMap(withPipe.decodeEncoded) == Result.Success(event) &&
+                baseEncoded.flatMap(withNested.decodeEncoded) == Result.Success(event)
 
             val historicalCheck = evolutionInput match
               case LawEvolutionInput.V1Deposit(amount) =>
@@ -523,18 +528,18 @@ class CodecUpcasterLaws extends PropertyTest[Any]:
                 val decodedPipe = withPipe.decodeStored(stored)
                 val decodedNested = withNested.decodeStored(stored)
                 decodedPipe == decodedNested &&
-                decodedPipe.map(_.data) == Right(
+                decodedPipe.map(_.data) == Result.Success(
                   LawEvent.Deposited(amount * 100, LawCurrency.Usd)
                 ) &&
-                decodedPipe.map(_.eventType) == Right(wireType) &&
-                decodedPipe.map(_.schemaVersion) == Right(SchemaVersion.first)
+                decodedPipe.map(_.eventType) == Result.Success(wireType) &&
+                decodedPipe.map(_.schemaVersion) == Result.Success(SchemaVersion.first)
               case LawEvolutionInput.V2Deposit(amount, currency) =>
-                withPipe.decode(wireType, wirePayload) == Right(
+                withPipe.decode(wireType, wirePayload) == Result.Success(
                   LawEvent.Deposited(amount * 100, currency)
                 ) &&
                 withPipe.decode(wireType, wirePayload) == withNested.decode(wireType, wirePayload)
               case LawEvolutionInput.V3Deposit(amountMinor, currency) =>
-                withPipe.decode(wireType, wirePayload) == Right(
+                withPipe.decode(wireType, wirePayload) == Result.Success(
                   LawEvent.Deposited(amountMinor, currency)
                 ) &&
                 withPipe.decode(wireType, wirePayload) == withNested.decode(wireType, wirePayload)
@@ -542,7 +547,7 @@ class CodecUpcasterLaws extends PropertyTest[Any]:
                 true
 
             encodeUnchanged && currentRoundTrip && historicalCheck
-        assert(check == Right(true))
+        assert(check == Result.Success(true))
       }
     }
   }

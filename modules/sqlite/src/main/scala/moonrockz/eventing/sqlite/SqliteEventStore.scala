@@ -225,13 +225,13 @@ private[sqlite] object SqliteEventStore:
   private def checkBatchUniqueEventIds(
       streamId: StreamId,
       events: Chunk[ProposedEvent]
-  ): Either[EventStoreError, Unit] =
+  ): Result[EventStoreError, Unit] =
     @tailrec
-    def loop(idx: Int, seen: Set[EventId]): Either[EventStoreError, Unit] =
-      if idx >= events.length then Right(())
+    def loop(idx: Int, seen: Set[EventId]): Result[EventStoreError, Unit] =
+      if idx >= events.length then Result.unit
       else
         val id = events(idx).eventId
-        if seen.contains(id) then Left(EventStoreError.DuplicateEventId(streamId, id))
+        if seen.contains(id) then Result.fail(EventStoreError.DuplicateEventId(streamId, id))
         else loop(idx + 1, seen + id)
     loop(0, Set.empty)
 
@@ -240,23 +240,23 @@ private[sqlite] object SqliteEventStore:
       existingVersion: Maybe[StreamVersion],
       existingType: Maybe[StreamType],
       suppliedType: Maybe[StreamType]
-  ): Either[EventStoreError, Maybe[StreamType]] =
+  ): Result[EventStoreError, Maybe[StreamType]] =
     existingVersion match
-      case Maybe.Absent     => Right(suppliedType)
+      case Maybe.Absent     => Result.succeed(suppliedType)
       case Maybe.Present(_) =>
         (existingType.toOption, suppliedType.toOption) match
-          case (_, None)                        => Right(existingType)
+          case (_, None)                        => Result.succeed(existingType)
           case (Some(existing), Some(supplied)) =>
-            if existing == supplied then Right(Maybe.Present(existing))
+            if existing == supplied then Result.succeed(Maybe.Present(existing))
             else
-              Left(
+              Result.fail(
                 EventStoreError.InvalidStream(
                   streamId,
                   "stream already exists with a different StreamType"
                 )
               )
           case (None, Some(_)) =>
-            Left(
+            Result.fail(
               EventStoreError.InvalidStream(
                 streamId,
                 "stream already exists without a StreamType"
@@ -269,22 +269,23 @@ private[sqlite] object SqliteEventStore:
       startAfterVersion: Maybe[StreamVersion],
       recordedAt: Timestamp,
       events: Chunk[ProposedEvent]
-  ): Either[EventStoreError, Chunk[PreparedEvent]] =
+  ): Result[EventStoreError, Chunk[PreparedEvent]] =
     @tailrec
     def loop(
         idx: Int,
         prevVersion: Maybe[StreamVersion],
         acc: List[PreparedEvent]
-    ): Either[EventStoreError, Chunk[PreparedEvent]] =
-      if idx >= events.length then Right(Chunk.from(acc.reverse))
+    ): Result[EventStoreError, Chunk[PreparedEvent]] =
+      if idx >= events.length then Result.succeed(Chunk.from(acc.reverse))
       else
-        val nextVersionEither: Either[EventStoreError, StreamVersion] = prevVersion match
-          case Maybe.Absent     => Right(StreamVersion.first)
+        val nextVersionResult: Result[EventStoreError, StreamVersion] = prevVersion match
+          case Maybe.Absent     => Result.succeed(StreamVersion.first)
           case Maybe.Present(v) =>
-            v.next.left.map(_ => EventStoreError.StorageError("stream version overflow"))
-        nextVersionEither match
-          case Left(err)  => Left(err)
-          case Right(ver) =>
+            v.next.mapFailure(_ => EventStoreError.StorageError("stream version overflow"))
+        nextVersionResult match
+          case Result.Failure(err) => Result.fail(err)
+          case panic: Result.Panic => panic
+          case Result.Success(ver) =>
             val event = events(idx)
             SqliteRowCodec.encodeProposedRow(
               streamId = streamId,
@@ -293,8 +294,9 @@ private[sqlite] object SqliteEventStore:
               recordedAt = recordedAt,
               event = event
             ) match
-              case Left(err)     => Left(err)
-              case Right(rowDto) =>
+              case Result.Failure(err)    => Result.fail(err)
+              case panic: Result.Panic    => panic
+              case Result.Success(rowDto) =>
                 loop(
                   idx + 1,
                   Maybe.Present(ver),
@@ -348,24 +350,21 @@ private[sqlite] object SqliteEventStore:
                 val parsed = for
                   ver <- StreamVersion
                     .parse(rawVer)
-                    .left
-                    .map(e =>
+                    .mapFailure(e =>
                       EventStoreError.StorageError(s"corrupt stream_version in SQLite row: $e")
                     )
                   pos <- GlobalPosition
                     .parse(rawPos)
-                    .left
-                    .map(e =>
+                    .mapFailure(e =>
                       EventStoreError.StorageError(s"corrupt global_position in SQLite row: $e")
                     )
                   st <- rawType match
-                    case None    => Right(Maybe.empty[StreamType])
+                    case None    => Result.succeed(Maybe.empty[StreamType])
                     case Some(t) =>
                       StreamType
                         .parse(t)
                         .map(Maybe.Present(_))
-                        .left
-                        .map(e =>
+                        .mapFailure(e =>
                           EventStoreError.StorageError(s"corrupt stream_type in SQLite row: $e")
                         )
                 yield (Maybe.Present(ver), Maybe.Present(pos), st)
@@ -424,7 +423,7 @@ private[sqlite] object SqliteEventStore:
       else
         SqliteRowCodec
           .extractEventRow(rows(idx))
-          .map(dtoEither => Abort.get(dtoEither.flatMap(SqliteRowCodec.decodeEventRow)))
+          .map(dtoResult => Abort.get(dtoResult.flatMap(SqliteRowCodec.decodeEventRow)))
           .map(stored => loop(idx + 1, stored :: acc))
     loop(0, Nil)
 
@@ -439,11 +438,15 @@ private[sqlite] object SqliteEventStore:
   ): Option[AppendResult] < (Async & Abort[EventStoreError]) =
     if events.isEmpty || actualVersion.isEmpty then None
     else
-      val startVersionOpt: Option[StreamVersion] = expectedVersion match
-        case ExpectedVersion.NoStream                           => Some(StreamVersion.first)
-        case ExpectedVersion.Exact(v)                           => v.next.toOption
+      val startVersionEffect: Option[StreamVersion] < Abort[EventStoreError] = expectedVersion match
+        case ExpectedVersion.NoStream => Some(StreamVersion.first)
+        case ExpectedVersion.Exact(v) =>
+          v.next match
+            case Result.Success(next) => Some(next)
+            case Result.Failure(_)    => None
+            case panic: Result.Panic  => Abort.panic(panic.exception)
         case ExpectedVersion.Any | ExpectedVersion.StreamExists => None
-      startVersionOpt match
+      startVersionEffect.map {
         case None           => None
         case Some(startVer) =>
           queryConn(
@@ -476,6 +479,7 @@ private[sqlite] object SqliteEventStore:
                   )
               }
           }
+      }
 
   private def verifyRetrySlice(
       rows: Chunk[SqlRow],
@@ -504,8 +508,9 @@ private[sqlite] object SqliteEventStore:
               else if idx + 1 >= events.length then true
               else
                 expectedVer.next match
-                  case Left(_)        => false
-                  case Right(nextVer) => loop(idx + 1, nextVer)
+                  case Result.Failure(_)       => false
+                  case panic: Result.Panic     => Abort.panic(panic.exception)
+                  case Result.Success(nextVer) => loop(idx + 1, nextVer)
           }
     loop(0, startVer)
 
@@ -590,8 +595,7 @@ private[sqlite] object SqliteEventStore:
           globalPos <- Abort.get(
             GlobalPosition
               .parse(rawGlobalPos)
-              .left
-              .map(e =>
+              .mapFailure(e =>
                 EventStoreError.StorageError(s"invalid global_position returned by SQLite: $e")
               )
           )

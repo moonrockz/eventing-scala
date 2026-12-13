@@ -1,5 +1,6 @@
 package moonrockz.eventing.postgres
 
+import kyo.Result
 import moonrockz.eventing.EventStoreError
 import scala.annotation.tailrec
 
@@ -44,15 +45,15 @@ private[postgres] object PgSqlGuard:
   )
 
   /** Validates that `sql` is a single permitted statement inside a `PgTx` transaction. */
-  def validate(sql: String): Either[EventStoreError, Unit] =
+  def validate(sql: String): Result[EventStoreError, Unit] =
     val len = sql.length
     if len == 0 then err("SQL statement must not be empty")
     else if sql.charAt(0) == '\uFEFF' then err("leading UTF-8 BOM is not allowed")
     else if sql.indexOf('\u0000') >= 0 then err("NUL byte (\\u0000) is not allowed in SQL")
     else scanLoop(sql, len, 0, firstToken = None, seenSemicolon = false)
 
-  private def err(reason: String): Either[EventStoreError, Unit] =
-    Left(EventStoreError.StorageError(s"forbidden SQL in PgTx: $reason"))
+  private def err(reason: String): Result[EventStoreError, Unit] =
+    Result.fail(EventStoreError.StorageError(s"forbidden SQL in PgTx: $reason"))
 
   private def isPgWhitespace(c: Char): Boolean =
     c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\u000B'
@@ -150,10 +151,10 @@ private[postgres] object PgSqlGuard:
       i: Int,
       firstToken: Option[String],
       seenSemicolon: Boolean
-  ): Either[EventStoreError, Unit] =
+  ): Result[EventStoreError, Unit] =
     if i >= len then
       if firstToken.isEmpty then err("SQL statement must not be empty")
-      else Right(())
+      else Result.unit
     else
       val c = sql.charAt(i)
       if isPgWhitespace(c) then scanLoop(sql, len, i + 1, firstToken, seenSemicolon)

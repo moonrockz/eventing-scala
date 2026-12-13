@@ -47,8 +47,8 @@ final class SqliteSnapshotStore private[sqlite] (
               Maybe.empty[Snapshot]: Maybe[Snapshot] < (Async & Abort[EventStoreError])
             else
               for
-                dtoEither <- SqliteRowCodec.extractSnapshotRow(rows(0))
-                dto <- Abort.get(dtoEither)
+                dtoResult <- SqliteRowCodec.extractSnapshotRow(rows(0))
+                dto <- Abort.get(dtoResult)
                 decoded <- Abort.get(SqliteRowCodec.decodeSnapshotRow(dto))
               yield Maybe.Present(decoded)
         yield snap

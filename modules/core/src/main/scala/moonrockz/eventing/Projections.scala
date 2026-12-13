@@ -102,7 +102,7 @@ final case class CatchUpRunner[E] private (
         if rawBatch.isEmpty then CatchUpSummary(eventsProcessed = 0, lastPosition = lastPos)
         else
           for
-            decodedBatch <- StreamFolding.liftEither(
+            decodedBatch <- Abort.get(
               StreamFolding.decodeEventBatch(codec, rawBatch)
             )
             _ <- handler.handle(decodedBatch)
@@ -137,7 +137,7 @@ final case class CatchUpRunner[E] private (
         if rawBatch.isEmpty then CatchUpSummary(totalProcessed, lastPos)
         else
           (for
-            decodedBatch <- StreamFolding.liftEither(
+            decodedBatch <- Abort.get(
               StreamFolding.decodeEventBatch(codec, rawBatch)
             )
             _ <- handler.handle(decodedBatch)

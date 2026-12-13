@@ -1,15 +1,16 @@
 package moonrockz.eventing.postgres
 
+import kyo.Result
 import kyo.test.*
 import moonrockz.eventing.EventStoreError
 
 class PgSqlGuardTest extends Test:
   private def assertAllowed(sql: String)(using AssertScope): Unit =
-    assert(PgSqlGuard.validate(sql) == Right(()), s"expected allowed SQL for: $sql")
+    assert(PgSqlGuard.validate(sql) == Result.unit, s"expected allowed SQL for: $sql")
 
   private def assertRejected(sql: String)(using AssertScope): Unit =
     assert(
-      PgSqlGuard.validate(sql).left.exists(_.isInstanceOf[EventStoreError.StorageError]),
+      PgSqlGuard.validate(sql).failure.exists(_.isInstanceOf[EventStoreError.StorageError]),
       s"expected StorageError rejection for: $sql"
     )
 

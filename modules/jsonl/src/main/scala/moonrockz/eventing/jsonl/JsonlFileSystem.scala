@@ -5,6 +5,7 @@ import kyo.Abort
 import kyo.Async
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import scala.annotation.tailrec
 
 /** Validated non-empty filesystem path passed to a `JsonlFileSystem`.
@@ -47,13 +48,15 @@ object FsPath:
   val root: FsPath = "/"
 
   /** Parses raw path text into a validated, normalized `FsPath`. */
-  def parse(raw: String): Either[JsonlFsError, FsPath] =
-    if raw.isEmpty then Left(JsonlFsError.InvalidPath(raw, "path cannot be empty"))
+  def parse(raw: String): Result[JsonlFsError, FsPath] =
+    if raw.isEmpty then Result.fail(JsonlFsError.InvalidPath(raw, "path cannot be empty"))
     else if JsonlRootDir.containsAsciiControl(raw) then
-      Left(JsonlFsError.InvalidPath(raw, "path cannot contain ASCII control characters"))
+      Result.fail(JsonlFsError.InvalidPath(raw, "path cannot contain ASCII control characters"))
     else if JsonlRootDir.hasEdgeWhitespace(raw) then
-      Left(JsonlFsError.InvalidPath(raw, "path cannot have leading or trailing whitespace"))
-    else Right(normalize(raw))
+      Result.fail(
+        JsonlFsError.InvalidPath(raw, "path cannot have leading or trailing whitespace")
+      )
+    else Result.succeed(normalize(raw))
 
   /** Converts a validated `JsonlRootDir` into a normalized `FsPath`. */
   def fromRootDir(root: JsonlRootDir): FsPath =
@@ -69,29 +72,29 @@ object FsPath:
       * leading or trailing whitespace, `/` or `\`, `.` and `..` dot segments, and drive-letter
       * prefixes (`C:...`).
       */
-    def join(segment: String): Either[JsonlFsError, FsPath] =
+    def join(segment: String): Result[JsonlFsError, FsPath] =
       if segment.isEmpty then
-        Left(JsonlFsError.InvalidPath(segment, "path segment cannot be empty"))
+        Result.fail(JsonlFsError.InvalidPath(segment, "path segment cannot be empty"))
       else if hasSeparatorOrControl(segment) then
-        Left(
+        Result.fail(
           JsonlFsError.InvalidPath(
             segment,
             "path segment cannot contain separators or control characters"
           )
         )
       else if JsonlRootDir.hasEdgeWhitespace(segment) then
-        Left(
+        Result.fail(
           JsonlFsError.InvalidPath(
             segment,
             "path segment cannot have leading or trailing whitespace"
           )
         )
       else if segment == "." || segment == ".." then
-        Left(JsonlFsError.InvalidPath(segment, "path segment cannot be '.' or '..'"))
+        Result.fail(JsonlFsError.InvalidPath(segment, "path segment cannot be '.' or '..'"))
       else if isDrivePrefix(segment) then
-        Left(JsonlFsError.InvalidPath(segment, "path segment cannot carry a drive prefix"))
-      else if path == "/" then Right(s"/$segment")
-      else Right(s"$path/$segment")
+        Result.fail(JsonlFsError.InvalidPath(segment, "path segment cannot carry a drive prefix"))
+      else if path == "/" then Result.succeed(s"/$segment")
+      else Result.succeed(s"$path/$segment")
 end FsPath
 
 /** File metadata snapshot used for incremental tailing and replacement detection.
@@ -118,9 +121,9 @@ object ByteOffset:
   val zero: ByteOffset = 0L
 
   /** Parses a non-negative `Long` into a `ByteOffset`. */
-  def parse(value: Long): Either[JsonlFsError, ByteOffset] =
-    if value < 0L then Left(JsonlFsError.InvalidOffset(value))
-    else Right(value)
+  def parse(value: Long): Result[JsonlFsError, ByteOffset] =
+    if value < 0L then Result.fail(JsonlFsError.InvalidOffset(value))
+    else Result.succeed(value)
 
   extension (offset: ByteOffset)
     /** Returns the underlying non-negative 64-bit byte offset. */
@@ -129,16 +132,17 @@ object ByteOffset:
     /** Returns a new `ByteOffset` advanced by a non-negative `ByteLength`, rejecting `Long`
       * overflow.
       */
-    def advance(delta: ByteLength): Either[JsonlFsError, ByteOffset] =
+    def advance(delta: ByteLength): Result[JsonlFsError, ByteOffset] =
       advanceLong(delta.value.toLong)
 
     /** Returns a new `ByteOffset` advanced by a non-negative `Long` delta, rejecting negative
       * deltas or `Long` overflow.
       */
-    def advanceLong(delta: Long): Either[JsonlFsError, ByteOffset] =
-      if delta < 0L then Left(JsonlFsError.InvalidOffset(delta))
-      else if offset > Long.MaxValue - delta then Left(JsonlFsError.InvalidOffset(Long.MaxValue))
-      else Right(offset + delta)
+    def advanceLong(delta: Long): Result[JsonlFsError, ByteOffset] =
+      if delta < 0L then Result.fail(JsonlFsError.InvalidOffset(delta))
+      else if offset > Long.MaxValue - delta then
+        Result.fail(JsonlFsError.InvalidOffset(Long.MaxValue))
+      else Result.succeed(offset + delta)
 end ByteOffset
 
 /** Validated non-negative 32-bit byte count (`>= 0`). */
@@ -152,9 +156,9 @@ object ByteLength:
   private[jsonl] val defaultScanChunkSize: ByteLength = 262_144
 
   /** Parses a non-negative `Int` into a `ByteLength`. */
-  def parse(value: Int): Either[JsonlFsError, ByteLength] =
-    if value < 0 then Left(JsonlFsError.InvalidLength(value))
-    else Right(value)
+  def parse(value: Int): Result[JsonlFsError, ByteLength] =
+    if value < 0 then Result.fail(JsonlFsError.InvalidLength(value))
+    else Result.succeed(value)
 
   extension (length: ByteLength)
     /** Returns the underlying non-negative 32-bit byte count. */

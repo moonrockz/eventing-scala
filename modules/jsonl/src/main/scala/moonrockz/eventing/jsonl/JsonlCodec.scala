@@ -63,12 +63,14 @@ final case class BatchPosition private (index: Int, size: Int)
 
 object BatchPosition:
   /** Parses `index` and `size` into a validated `BatchPosition`. */
-  def parse(index: Int, size: Int): Either[JsonlFormatError, BatchPosition] =
+  def parse(index: Int, size: Int): Result[JsonlFormatError, BatchPosition] =
     if size < 2 then
-      Left(JsonlFormatError.InvalidBatchFraming(s"batch size must be >= 2 (got $size)"))
+      Result.fail(JsonlFormatError.InvalidBatchFraming(s"batch size must be >= 2 (got $size)"))
     else if index < 0 || index >= size then
-      Left(JsonlFormatError.InvalidBatchFraming(s"batch index $index out of range 0..<$size"))
-    else Right(new BatchPosition(index, size))
+      Result.fail(
+        JsonlFormatError.InvalidBatchFraming(s"batch index $index out of range 0..<$size")
+      )
+    else Result.succeed(new BatchPosition(index, size))
 end BatchPosition
 
 /** A decoded JSONL event line pairing the validated domain `StoredEvent[Payload]` with its optional
@@ -95,12 +97,12 @@ object StoreManifest:
   def parse(
       layout: JsonlLayout,
       formatVersion: Int = currentFormatVersion
-  ): Either[JsonlFormatError, StoreManifest] =
+  ): Result[JsonlFormatError, StoreManifest] =
     if formatVersion <= 0 then
-      Left(
+      Result.fail(
         JsonlFormatError.InvalidField("format_version", s"must be >= 1 (got $formatVersion)")
       )
-    else Right(new StoreManifest(formatVersion, layout))
+    else Result.succeed(new StoreManifest(formatVersion, layout))
 end StoreManifest
 
 /** Persisted checkpoint document stored under `checkpoints/<SafeFileStem>.json`. */
@@ -132,25 +134,31 @@ object JsonlCodec:
   /** Decodes raw bytes as strict RFC 3629 UTF-8, rejecting overlong encodings, UTF-16 surrogates,
     * out-of-range code points (`> U+10FFFF`), truncated sequences, and stray continuation bytes.
     */
-  def decodeUtf8Strict(bytes: Chunk[Byte]): Either[JsonlFormatError, String] =
+  def decodeUtf8Strict(bytes: Chunk[Byte]): Result[JsonlFormatError, String] =
     val len = bytes.size
     @tailrec
-    def validate(index: Int): Either[JsonlFormatError, Unit] =
-      if index >= len then Right(())
+    def validate(index: Int): Result[JsonlFormatError, Unit] =
+      if index >= len then Result.unit
       else
         val b0 = bytes(index) & 0xff
         if b0 <= 0x7f then validate(index + 1)
         else if b0 >= 0xc2 && b0 <= 0xdf then
           if index + 1 >= len then
-            Left(JsonlFormatError.InvalidUtf8(s"truncated 2-byte UTF-8 sequence at byte $index"))
+            Result.fail(
+              JsonlFormatError.InvalidUtf8(s"truncated 2-byte UTF-8 sequence at byte $index")
+            )
           else
             val b1 = bytes(index + 1) & 0xff
             if (b1 & 0xc0) != 0x80 then
-              Left(JsonlFormatError.InvalidUtf8(s"invalid continuation byte at byte ${index + 1}"))
+              Result.fail(
+                JsonlFormatError.InvalidUtf8(s"invalid continuation byte at byte ${index + 1}")
+              )
             else validate(index + 2)
         else if b0 >= 0xe0 && b0 <= 0xef then
           if index + 2 >= len then
-            Left(JsonlFormatError.InvalidUtf8(s"truncated 3-byte UTF-8 sequence at byte $index"))
+            Result.fail(
+              JsonlFormatError.InvalidUtf8(s"truncated 3-byte UTF-8 sequence at byte $index")
+            )
           else
             val b1 = bytes(index + 1) & 0xff
             val b2 = bytes(index + 2) & 0xff
@@ -159,11 +167,15 @@ object JsonlCodec:
               else if b0 == 0xed then b1 >= 0x80 && b1 <= 0x9f
               else (b1 & 0xc0) == 0x80
             if !validB1 || (b2 & 0xc0) != 0x80 then
-              Left(JsonlFormatError.InvalidUtf8(s"invalid 3-byte UTF-8 sequence at byte $index"))
+              Result.fail(
+                JsonlFormatError.InvalidUtf8(s"invalid 3-byte UTF-8 sequence at byte $index")
+              )
             else validate(index + 3)
         else if b0 >= 0xf0 && b0 <= 0xf4 then
           if index + 3 >= len then
-            Left(JsonlFormatError.InvalidUtf8(s"truncated 4-byte UTF-8 sequence at byte $index"))
+            Result.fail(
+              JsonlFormatError.InvalidUtf8(s"truncated 4-byte UTF-8 sequence at byte $index")
+            )
           else
             val b1 = bytes(index + 1) & 0xff
             val b2 = bytes(index + 2) & 0xff
@@ -173,10 +185,12 @@ object JsonlCodec:
               else if b0 == 0xf4 then b1 >= 0x80 && b1 <= 0x8f
               else (b1 & 0xc0) == 0x80
             if !validB1 || (b2 & 0xc0) != 0x80 || (b3 & 0xc0) != 0x80 then
-              Left(JsonlFormatError.InvalidUtf8(s"invalid 4-byte UTF-8 sequence at byte $index"))
+              Result.fail(
+                JsonlFormatError.InvalidUtf8(s"invalid 4-byte UTF-8 sequence at byte $index")
+              )
             else validate(index + 4)
         else
-          Left(
+          Result.fail(
             JsonlFormatError.InvalidUtf8(
               s"invalid UTF-8 lead byte 0x${b0.toHexString} at byte $index"
             )
@@ -210,13 +224,13 @@ object JsonlCodec:
     */
   private[jsonl] def decodeBase64Strict(
       raw: String
-  ): Either[JsonlFormatError, Chunk[Byte]] =
+  ): Result[JsonlFormatError, Chunk[Byte]] =
     val len = raw.length
-    if len == 0 then Right(Chunk.empty)
+    if len == 0 then Result.succeed(Chunk.empty)
     else
       val rem = len % 4
       if rem == 1 then
-        Left(
+        Result.fail(
           JsonlFormatError.InvalidField(
             "payload.binary.data_base64",
             s"invalid Base64 length $len (mod 4 == 1)"
@@ -237,7 +251,7 @@ object JsonlCodec:
           else validateAlphabet(index + 1)
 
         if !validateAlphabet(0) then
-          Left(
+          Result.fail(
             JsonlFormatError.InvalidField(
               "payload.binary.data_base64",
               "contains non-standard Base64 character, whitespace, or misplaced padding"
@@ -255,7 +269,7 @@ object JsonlCodec:
             else true
 
           if !trailingBitsOk then
-            Left(
+            Result.fail(
               JsonlFormatError.InvalidField(
                 "payload.binary.data_base64",
                 "non-zero unused trailing bits in final Base64 quantum"
@@ -266,7 +280,7 @@ object JsonlCodec:
               if rem == 2 then raw + "=="
               else if rem == 3 then raw + "="
               else raw
-            Right(Chunk.from(Base64.getDecoder.decode(normalized)))
+            Result.succeed(Chunk.from(Base64.getDecoder.decode(normalized)))
 
   // ---------------------------------------------------------------------------
   // Strict RFC 8259 JSON lexical / depth / collection-size pre-scanner
@@ -308,28 +322,31 @@ object JsonlCodec:
       else i
     loop(start)
 
-  private def scanJsonString(text: String, openQuote: Int): Either[JsonlFormatError, Int] =
+  private def scanJsonString(text: String, openQuote: Int): Result[JsonlFormatError, Int] =
     val len = text.length
     @tailrec
-    def loop(i: Int): Either[JsonlFormatError, Int] =
-      if i >= len then Left(JsonlFormatError.InvalidJson("unterminated JSON string"))
+    def loop(i: Int): Result[JsonlFormatError, Int] =
+      if i >= len then Result.fail(JsonlFormatError.InvalidJson("unterminated JSON string"))
       else
         val ch = text.charAt(i)
-        if ch == '"' then Right(i + 1)
+        if ch == '"' then Result.succeed(i + 1)
         else if ch < 0x20 then
-          Left(
+          Result.fail(
             JsonlFormatError.InvalidJson(
               s"unescaped control character U+${ch.toInt.toHexString} in JSON string"
             )
           )
         else if Character.isHighSurrogate(ch) then
           if i + 1 < len && Character.isLowSurrogate(text.charAt(i + 1)) then loop(i + 2)
-          else Left(JsonlFormatError.InvalidJson("unpaired high UTF-16 surrogate in JSON string"))
+          else
+            Result.fail(
+              JsonlFormatError.InvalidJson("unpaired high UTF-16 surrogate in JSON string")
+            )
         else if Character.isLowSurrogate(ch) then
-          Left(JsonlFormatError.InvalidJson("unpaired low UTF-16 surrogate in JSON string"))
+          Result.fail(JsonlFormatError.InvalidJson("unpaired low UTF-16 surrogate in JSON string"))
         else if ch == '\\' then
           if i + 1 >= len then
-            Left(JsonlFormatError.InvalidJson("truncated escape sequence in JSON string"))
+            Result.fail(JsonlFormatError.InvalidJson("truncated escape sequence in JSON string"))
           else
             text.charAt(i + 1) match
               case '"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't' => loop(i + 2)
@@ -339,7 +356,8 @@ object JsonlCodec:
                   !isHexDigit(text.charAt(i + 3)) ||
                   !isHexDigit(text.charAt(i + 4)) ||
                   !isHexDigit(text.charAt(i + 5))
-                then Left(JsonlFormatError.InvalidJson("invalid \\uXXXX escape in JSON string"))
+                then
+                  Result.fail(JsonlFormatError.InvalidJson("invalid \\uXXXX escape in JSON string"))
                 else
                   val code = parseHex4(text, i + 2)
                   if code >= 0xd800 && code <= 0xdbff then
@@ -355,63 +373,65 @@ object JsonlCodec:
                       val low = parseHex4(text, i + 8)
                       if low >= 0xdc00 && low <= 0xdfff then loop(i + 12)
                       else
-                        Left(
+                        Result.fail(
                           JsonlFormatError.InvalidJson(
                             "unpaired high surrogate escape in JSON string"
                           )
                         )
                     else
-                      Left(
+                      Result.fail(
                         JsonlFormatError.InvalidJson(
                           "unpaired high surrogate escape in JSON string"
                         )
                       )
                   else if code >= 0xdc00 && code <= 0xdfff then
-                    Left(
+                    Result.fail(
                       JsonlFormatError.InvalidJson("unpaired low surrogate escape in JSON string")
                     )
                   else loop(i + 6)
               case other =>
-                Left(JsonlFormatError.InvalidJson(s"illegal JSON escape '\\$other'"))
+                Result.fail(JsonlFormatError.InvalidJson(s"illegal JSON escape '\\$other'"))
         else loop(i + 1)
     loop(openQuote + 1)
 
-  private def scanJsonNumber(text: String, start: Int): Either[JsonlFormatError, Int] =
+  private def scanJsonNumber(text: String, start: Int): Result[JsonlFormatError, Int] =
     val len = text.length
     val afterSign =
       if start < len && text.charAt(start) == '-' then start + 1 else start
-    if afterSign >= len then Left(JsonlFormatError.InvalidJson("incomplete JSON number"))
+    if afterSign >= len then Result.fail(JsonlFormatError.InvalidJson("incomplete JSON number"))
     else
       val firstDigit = text.charAt(afterSign)
-      val afterInt: Either[JsonlFormatError, Int] =
+      val afterInt: Result[JsonlFormatError, Int] =
         if firstDigit == '0' then
           val next = afterSign + 1
           if next < len && text.charAt(next) >= '0' && text.charAt(next) <= '9' then
-            Left(
+            Result.fail(
               JsonlFormatError.InvalidJson("leading zero is not permitted in RFC 8259 JSON number")
             )
-          else Right(next)
+          else Result.succeed(next)
         else if firstDigit >= '1' && firstDigit <= '9' then
           @tailrec
           def scanDigits(i: Int): Int =
             if i < len && text.charAt(i) >= '0' && text.charAt(i) <= '9' then scanDigits(i + 1)
             else i
-          Right(scanDigits(afterSign + 1))
-        else Left(JsonlFormatError.InvalidJson("invalid JSON number"))
+          Result.succeed(scanDigits(afterSign + 1))
+        else Result.fail(JsonlFormatError.InvalidJson("invalid JSON number"))
 
       afterInt.flatMap { idxAfterInt =>
-        val afterFrac: Either[JsonlFormatError, Int] =
+        val afterFrac: Result[JsonlFormatError, Int] =
           if idxAfterInt < len && text.charAt(idxAfterInt) == '.' then
             val fracStart = idxAfterInt + 1
             if fracStart >= len || text.charAt(fracStart) < '0' || text.charAt(fracStart) > '9' then
-              Left(JsonlFormatError.InvalidJson("trailing decimal point without fractional digits"))
+              Result.fail(
+                JsonlFormatError.InvalidJson("trailing decimal point without fractional digits")
+              )
             else
               @tailrec
               def scanFrac(i: Int): Int =
                 if i < len && text.charAt(i) >= '0' && text.charAt(i) <= '9' then scanFrac(i + 1)
                 else i
-              Right(scanFrac(fracStart + 1))
-          else Right(idxAfterInt)
+              Result.succeed(scanFrac(fracStart + 1))
+          else Result.succeed(idxAfterInt)
 
         afterFrac.flatMap { idxAfterFrac =>
           if idxAfterFrac < len && (text.charAt(idxAfterFrac) == 'e' || text.charAt(
@@ -428,24 +448,24 @@ object JsonlCodec:
             if expDigitsStart >= len || text.charAt(expDigitsStart) < '0' || text.charAt(
                 expDigitsStart
               ) > '9'
-            then Left(JsonlFormatError.InvalidJson("missing exponent digits in JSON number"))
+            then Result.fail(JsonlFormatError.InvalidJson("missing exponent digits in JSON number"))
             else
               @tailrec
-              def scanExp(i: Int, acc: Int): Either[JsonlFormatError, Int] =
+              def scanExp(i: Int, acc: Int): Result[JsonlFormatError, Int] =
                 if i < len && text.charAt(i) >= '0' && text.charAt(i) <= '9' then
                   val nextAcc =
                     if acc > maxExponentAbs then acc
                     else acc * 10 + (text.charAt(i) - '0')
                   scanExp(i + 1, nextAcc)
                 else if acc > maxExponentAbs then
-                  Left(
+                  Result.fail(
                     JsonlFormatError.InvalidJson(
                       s"JSON number exponent exceeds maximum supported magnitude $maxExponentAbs"
                     )
                   )
-                else Right(i)
+                else Result.succeed(i)
               scanExp(expDigitsStart, 0)
-          else Right(idxAfterFrac)
+          else Result.succeed(idxAfterFrac)
         }
       }
 
@@ -453,7 +473,7 @@ object JsonlCodec:
       text: String,
       maxDepth: Int = maxJsonDepth,
       maxCollectionEntries: Int = maxJsonCollectionEntries
-  ): Either[JsonlFormatError, Unit] =
+  ): Result[JsonlFormatError, Unit] =
     val len = text.length
 
     @tailrec
@@ -462,22 +482,26 @@ object JsonlCodec:
         expect: ScanExpect,
         stack: List[ScanContainer],
         depth: Int
-    ): Either[JsonlFormatError, Unit] =
+    ): Result[JsonlFormatError, Unit] =
       val i = skipWs(text, pos)
       expect match
         case ScanExpect.Value =>
-          if i >= len then Left(JsonlFormatError.InvalidJson("unexpected end of JSON input"))
+          if i >= len then Result.fail(JsonlFormatError.InvalidJson("unexpected end of JSON input"))
           else
             text.charAt(i) match
               case '{' =>
                 val nextDepth = depth + 1
                 if nextDepth > maxDepth then
-                  Left(JsonlFormatError.InvalidJson(s"JSON nesting depth exceeds limit $maxDepth"))
+                  Result.fail(
+                    JsonlFormatError.InvalidJson(s"JSON nesting depth exceeds limit $maxDepth")
+                  )
                 else loop(i + 1, ScanExpect.ObjKeyOrEnd(0), stack, nextDepth)
               case '[' =>
                 val nextDepth = depth + 1
                 if nextDepth > maxDepth then
-                  Left(JsonlFormatError.InvalidJson(s"JSON nesting depth exceeds limit $maxDepth"))
+                  Result.fail(
+                    JsonlFormatError.InvalidJson(s"JSON nesting depth exceeds limit $maxDepth")
+                  )
                 else
                   val afterWs = skipWs(text, i + 1)
                   if afterWs < len && text.charAt(afterWs) == ']' then
@@ -485,90 +509,98 @@ object JsonlCodec:
                   else loop(afterWs, ScanExpect.Value, ScanContainer.Arr(1) :: stack, nextDepth)
               case '"' =>
                 scanJsonString(text, i) match
-                  case Left(err)   => Left(err)
-                  case Right(next) => loop(next, ScanExpect.AfterValue, stack, depth)
+                  case Result.Failure(err)  => Result.fail(err)
+                  case panic: Result.Panic  => panic
+                  case Result.Success(next) => loop(next, ScanExpect.AfterValue, stack, depth)
               case 't' =>
                 if text.startsWith("true", i) then loop(i + 4, ScanExpect.AfterValue, stack, depth)
-                else Left(JsonlFormatError.InvalidJson("invalid JSON literal"))
+                else Result.fail(JsonlFormatError.InvalidJson("invalid JSON literal"))
               case 'f' =>
                 if text.startsWith("false", i) then loop(i + 5, ScanExpect.AfterValue, stack, depth)
-                else Left(JsonlFormatError.InvalidJson("invalid JSON literal"))
+                else Result.fail(JsonlFormatError.InvalidJson("invalid JSON literal"))
               case 'n' =>
                 if text.startsWith("null", i) then loop(i + 4, ScanExpect.AfterValue, stack, depth)
-                else Left(JsonlFormatError.InvalidJson("invalid JSON literal"))
+                else Result.fail(JsonlFormatError.InvalidJson("invalid JSON literal"))
               case c if c == '-' || (c >= '0' && c <= '9') =>
                 scanJsonNumber(text, i) match
-                  case Left(err)   => Left(err)
-                  case Right(next) => loop(next, ScanExpect.AfterValue, stack, depth)
+                  case Result.Failure(err)  => Result.fail(err)
+                  case panic: Result.Panic  => panic
+                  case Result.Success(next) => loop(next, ScanExpect.AfterValue, stack, depth)
               case other =>
-                Left(JsonlFormatError.InvalidJson(s"unexpected token '$other' at index $i"))
+                Result.fail(JsonlFormatError.InvalidJson(s"unexpected token '$other' at index $i"))
 
         case ScanExpect.ObjKeyOrEnd(entries) =>
-          if i >= len then Left(JsonlFormatError.InvalidJson("unterminated JSON object"))
+          if i >= len then Result.fail(JsonlFormatError.InvalidJson("unterminated JSON object"))
           else if text.charAt(i) == '}' then loop(i + 1, ScanExpect.AfterValue, stack, depth - 1)
           else if text.charAt(i) == '"' then
             val nextEntries = entries + 1
             if nextEntries > maxCollectionEntries then
-              Left(
+              Result.fail(
                 JsonlFormatError.InvalidJson(
                   s"JSON object entry count exceeds limit $maxCollectionEntries"
                 )
               )
             else
               scanJsonString(text, i) match
-                case Left(err)   => Left(err)
-                case Right(next) => loop(next, ScanExpect.ObjColon(nextEntries), stack, depth)
-          else Left(JsonlFormatError.InvalidJson(s"expected object key string at index $i"))
+                case Result.Failure(err)  => Result.fail(err)
+                case panic: Result.Panic  => panic
+                case Result.Success(next) =>
+                  loop(next, ScanExpect.ObjColon(nextEntries), stack, depth)
+          else Result.fail(JsonlFormatError.InvalidJson(s"expected object key string at index $i"))
 
         case ScanExpect.ObjKeyAfterComma(entries) =>
           if i >= len then
-            Left(JsonlFormatError.InvalidJson("unterminated JSON object after comma"))
+            Result.fail(JsonlFormatError.InvalidJson("unterminated JSON object after comma"))
           else if text.charAt(i) == '"' then
             val nextEntries = entries + 1
             if nextEntries > maxCollectionEntries then
-              Left(
+              Result.fail(
                 JsonlFormatError.InvalidJson(
                   s"JSON object entry count exceeds limit $maxCollectionEntries"
                 )
               )
             else
               scanJsonString(text, i) match
-                case Left(err)   => Left(err)
-                case Right(next) => loop(next, ScanExpect.ObjColon(nextEntries), stack, depth)
+                case Result.Failure(err)  => Result.fail(err)
+                case panic: Result.Panic  => panic
+                case Result.Success(next) =>
+                  loop(next, ScanExpect.ObjColon(nextEntries), stack, depth)
           else
-            Left(
+            Result.fail(
               JsonlFormatError.InvalidJson(s"expected object key string after comma at index $i")
             )
 
         case ScanExpect.ObjColon(entries) =>
           if i < len && text.charAt(i) == ':' then
             loop(i + 1, ScanExpect.Value, ScanContainer.Obj(entries) :: stack, depth)
-          else Left(JsonlFormatError.InvalidJson(s"expected ':' after object key at index $i"))
+          else
+            Result.fail(JsonlFormatError.InvalidJson(s"expected ':' after object key at index $i"))
 
         case ScanExpect.AfterValue =>
           stack match
             case Nil =>
-              if i == len then Right(())
-              else Left(JsonlFormatError.InvalidJson(s"unexpected trailing data at index $i"))
+              if i == len then Result.unit
+              else
+                Result.fail(JsonlFormatError.InvalidJson(s"unexpected trailing data at index $i"))
             case ScanContainer.Obj(entries) :: tail =>
-              if i >= len then Left(JsonlFormatError.InvalidJson("unterminated JSON object"))
+              if i >= len then Result.fail(JsonlFormatError.InvalidJson("unterminated JSON object"))
               else if text.charAt(i) == ',' then
                 loop(i + 1, ScanExpect.ObjKeyAfterComma(entries), tail, depth)
               else if text.charAt(i) == '}' then loop(i + 1, ScanExpect.AfterValue, tail, depth - 1)
-              else Left(JsonlFormatError.InvalidJson(s"expected ',' or '}' at index $i"))
+              else Result.fail(JsonlFormatError.InvalidJson(s"expected ',' or '}' at index $i"))
             case ScanContainer.Arr(entries) :: tail =>
-              if i >= len then Left(JsonlFormatError.InvalidJson("unterminated JSON array"))
+              if i >= len then Result.fail(JsonlFormatError.InvalidJson("unterminated JSON array"))
               else if text.charAt(i) == ',' then
                 val nextEntries = entries + 1
                 if nextEntries > maxCollectionEntries then
-                  Left(
+                  Result.fail(
                     JsonlFormatError.InvalidJson(
                       s"JSON array entry count exceeds limit $maxCollectionEntries"
                     )
                   )
                 else loop(i + 1, ScanExpect.Value, ScanContainer.Arr(nextEntries) :: tail, depth)
               else if text.charAt(i) == ']' then loop(i + 1, ScanExpect.AfterValue, tail, depth - 1)
-              else Left(JsonlFormatError.InvalidJson(s"expected ',' or ']' at index $i"))
+              else Result.fail(JsonlFormatError.InvalidJson(s"expected ',' or ']' at index $i"))
 
     loop(0, ScanExpect.Value, Nil, 0)
 
@@ -585,21 +617,21 @@ object JsonlCodec:
     */
   def validatePersistableJson(
       value: Structure.Value
-  ): Either[JsonlFormatError, Unit] =
+  ): Result[JsonlFormatError, Unit] =
     validatePersistableJsonWith(value, maxJsonDepth, maxJsonCollectionEntries)
 
   private[jsonl] def validatePersistableJsonWith(
       root: Structure.Value,
       maxDepth: Int,
       maxCollectionEntries: Int
-  ): Either[JsonlFormatError, Unit] =
+  ): Result[JsonlFormatError, Unit] =
     @tailrec
-    def loop(work: List[(Structure.Value, Int)]): Either[JsonlFormatError, Unit] =
+    def loop(work: List[(Structure.Value, Int)]): Result[JsonlFormatError, Unit] =
       work match
-        case Nil                   => Right(())
+        case Nil                   => Result.unit
         case (node, depth) :: rest =>
           if depth > maxDepth then
-            Left(
+            Result.fail(
               JsonlFormatError.InvalidField(
                 "payload.json",
                 s"JSON nesting depth exceeds limit $maxDepth"
@@ -615,7 +647,7 @@ object JsonlCodec:
                 if math.abs(sciExp) > maxExponentAbs.toLong ||
                   math.abs(bd.scale.toLong) > maxExponentAbs.toLong
                 then
-                  Left(
+                  Result.fail(
                     JsonlFormatError.InvalidField(
                       "payload.json",
                       s"JSON number exponent exceeds maximum supported magnitude $maxExponentAbs"
@@ -624,7 +656,7 @@ object JsonlCodec:
                 else loop(rest)
               case Structure.Value.Decimal(d) =>
                 if d.isNaN || d.isInfinite then
-                  Left(
+                  Result.fail(
                     JsonlFormatError.InvalidField(
                       "payload.json",
                       s"non-finite decimal value ($d) is not valid RFC 8259 JSON"
@@ -633,7 +665,7 @@ object JsonlCodec:
                 else loop(rest)
               case Structure.Value.Str(s) =>
                 if SafeFileStem.hasLoneSurrogate(s) then
-                  Left(
+                  Result.fail(
                     JsonlFormatError.InvalidField(
                       "payload.json",
                       "JSON string contains an unpaired UTF-16 surrogate"
@@ -643,14 +675,14 @@ object JsonlCodec:
               case Structure.Value.Sequence(items) =>
                 val nextDepth = depth + 1
                 if nextDepth > maxDepth then
-                  Left(
+                  Result.fail(
                     JsonlFormatError.InvalidField(
                       "payload.json",
                       s"JSON nesting depth exceeds limit $maxDepth"
                     )
                   )
                 else if items.size > maxCollectionEntries then
-                  Left(
+                  Result.fail(
                     JsonlFormatError.InvalidField(
                       "payload.json",
                       s"JSON array entry count (${items.size}) exceeds limit $maxCollectionEntries"
@@ -668,14 +700,14 @@ object JsonlCodec:
               case Structure.Value.Record(fields) =>
                 val nextDepth = depth + 1
                 if nextDepth > maxDepth then
-                  Left(
+                  Result.fail(
                     JsonlFormatError.InvalidField(
                       "payload.json",
                       s"JSON nesting depth exceeds limit $maxDepth"
                     )
                   )
                 else if fields.size > maxCollectionEntries then
-                  Left(
+                  Result.fail(
                     JsonlFormatError.InvalidField(
                       "payload.json",
                       s"JSON object entry count (${fields.size}) exceeds limit $maxCollectionEntries"
@@ -686,12 +718,12 @@ object JsonlCodec:
                   def pushFields(
                       idx: Int,
                       acc: List[(Structure.Value, Int)]
-                  ): Either[JsonlFormatError, List[(Structure.Value, Int)]] =
-                    if idx < 0 then Right(acc)
+                  ): Result[JsonlFormatError, List[(Structure.Value, Int)]] =
+                    if idx < 0 then Result.succeed(acc)
                     else
                       val (k, v) = fields(idx)
                       if SafeFileStem.hasLoneSurrogate(k) then
-                        Left(
+                        Result.fail(
                           JsonlFormatError.InvalidField(
                             "payload.json",
                             "JSON object key contains an unpaired UTF-16 surrogate"
@@ -699,38 +731,39 @@ object JsonlCodec:
                         )
                       else pushFields(idx - 1, (v, nextDepth) :: acc)
                   pushFields(fields.size - 1, rest) match
-                    case Left(err)   => Left(err)
-                    case Right(next) => loop(next)
+                    case Result.Failure(err)  => Result.fail(err)
+                    case panic: Result.Panic  => panic
+                    case Result.Success(next) => loop(next)
               case Structure.Value.Bytes(_) =>
-                Left(
+                Result.fail(
                   JsonlFormatError.InvalidField(
                     "payload.json",
                     "Structure.Value.Bytes is not persistable in Payload.Json; use Payload.Binary"
                   )
                 )
               case Structure.Value.MapEntries(_) =>
-                Left(
+                Result.fail(
                   JsonlFormatError.InvalidField(
                     "payload.json",
                     "Structure.Value.MapEntries is not persistable in RFC 8259 Payload.Json"
                   )
                 )
               case Structure.Value.VariantCase(_, _) =>
-                Left(
+                Result.fail(
                   JsonlFormatError.InvalidField(
                     "payload.json",
                     "Structure.Value.VariantCase is not persistable in RFC 8259 Payload.Json"
                   )
                 )
               case Structure.Value.Instant(_) =>
-                Left(
+                Result.fail(
                   JsonlFormatError.InvalidField(
                     "payload.json",
                     "Structure.Value.Instant is not persistable in RFC 8259 Payload.Json"
                   )
                 )
               case Structure.Value.Duration(_) =>
-                Left(
+                Result.fail(
                   JsonlFormatError.InvalidField(
                     "payload.json",
                     "Structure.Value.Duration is not persistable in RFC 8259 Payload.Json"
@@ -739,15 +772,17 @@ object JsonlCodec:
 
     loop(List((root, 0)))
 
-  private def checkScalarText(text: String, field: String): Either[JsonlFormatError, Unit] =
+  private def checkScalarText(text: String, field: String): Result[JsonlFormatError, Unit] =
     if SafeFileStem.hasLoneSurrogate(text) then
-      Left(JsonlFormatError.InvalidField(field, "string contains an unpaired UTF-16 surrogate"))
-    else Right(())
+      Result.fail(
+        JsonlFormatError.InvalidField(field, "string contains an unpaired UTF-16 surrogate")
+      )
+    else Result.unit
 
   // Envelope wraps {"payload":{"json":<value>}}, adding 2 nesting levels above the payload value.
   private val maxPayloadJsonDepth: Int = maxJsonDepth - 2
 
-  private def validatePayloadForEncode(payload: Payload): Either[JsonlFormatError, Unit] =
+  private def validatePayloadForEncode(payload: Payload): Result[JsonlFormatError, Unit] =
     payload match
       case Payload.Json(value) =>
         validatePersistableJsonWith(value, maxPayloadJsonDepth, maxJsonCollectionEntries)
@@ -756,38 +791,38 @@ object JsonlCodec:
 
   private[jsonl] def validateMetadataForEncode(
       metadata: EventMetadata
-  ): Either[JsonlFormatError, Unit] =
+  ): Result[JsonlFormatError, Unit] =
     validateMetadataForEncodeWith(metadata, maxJsonCollectionEntries)
 
   private[jsonl] def validateMetadataForEncodeWith(
       metadata: EventMetadata,
       maxCollectionEntries: Int
-  ): Either[JsonlFormatError, Unit] =
+  ): Result[JsonlFormatError, Unit] =
     for
       _ <- metadata.correlationId match
         case Maybe.Present(cid) => checkScalarText(cid.value, "metadata.correlation_id")
-        case Maybe.Absent       => Right(())
+        case Maybe.Absent       => Result.unit
       _ <- metadata.causationId match
         case Maybe.Present(cid) => checkScalarText(cid.value, "metadata.causation_id")
-        case Maybe.Absent       => Right(())
+        case Maybe.Absent       => Result.unit
       entries = metadata.entries
       _ <-
         if entries.size > maxCollectionEntries then
-          Left(
+          Result.fail(
             JsonlFormatError.InvalidField(
               "metadata.custom",
               s"custom metadata entries (${entries.size}) exceed maximum allowed collection size ($maxCollectionEntries)"
             )
           )
-        else Right(())
+        else Result.unit
       _ <-
         @tailrec
-        def loop(i: Int): Either[JsonlFormatError, Unit] =
-          if i >= entries.size then Right(())
+        def loop(i: Int): Result[JsonlFormatError, Unit] =
+          if i >= entries.size then Result.unit
           else
             val (k, v) = entries(i)
             if SafeFileStem.hasLoneSurrogate(k) || SafeFileStem.hasLoneSurrogate(v) then
-              Left(
+              Result.fail(
                 JsonlFormatError.InvalidField(
                   "metadata.custom",
                   "metadata contains an unpaired UTF-16 surrogate"
@@ -801,7 +836,7 @@ object JsonlCodec:
   // Internal JSON object helpers
   // ---------------------------------------------------------------------------
 
-  private def parseStrictJsonValue(text: String): Either[JsonlFormatError, Structure.Value] =
+  private def parseStrictJsonValue(text: String): Result[JsonlFormatError, Structure.Value] =
     validateRfc8259Json(text, maxJsonDepth, maxJsonCollectionEntries).flatMap { _ =>
       Json.decode[Structure.Value](
         text,
@@ -809,95 +844,97 @@ object JsonlCodec:
         maxCollectionSize = maxJsonCollectionEntries
       ) match
         case Result.Success(value) =>
-          validatePersistableJson(value).left
-            .map(err => JsonlFormatError.InvalidJson(s"decoded JSON failed validation: $err"))
+          validatePersistableJson(value)
+            .mapFailure(err =>
+              JsonlFormatError.InvalidJson(s"decoded JSON failed validation: $err")
+            )
             .map(_ => value)
         case Result.Failure(err) =>
-          Left(JsonlFormatError.InvalidJson(err.toString))
+          Result.fail(JsonlFormatError.InvalidJson(err.toString))
         case Result.Panic(err) =>
-          Left(JsonlFormatError.InvalidJson(s"JSON decoder panic: ${err.getMessage}"))
+          Result.fail(JsonlFormatError.InvalidJson(s"JSON decoder panic: ${err.getMessage}"))
     }
 
   private def parseUniqueObject(
       value: Structure.Value,
       context: String
-  ): Either[JsonlFormatError, Map[String, Structure.Value]] =
+  ): Result[JsonlFormatError, Map[String, Structure.Value]] =
     value match
       case Structure.Value.Record(fields) =>
         @tailrec
         def loop(
             i: Int,
             acc: Map[String, Structure.Value]
-        ): Either[JsonlFormatError, Map[String, Structure.Value]] =
-          if i >= fields.size then Right(acc)
+        ): Result[JsonlFormatError, Map[String, Structure.Value]] =
+          if i >= fields.size then Result.succeed(acc)
           else
             val (k, v) = fields(i)
             if acc.contains(k) then
-              Left(JsonlFormatError.InvalidField(k, s"duplicate JSON key '$k' in $context"))
+              Result.fail(JsonlFormatError.InvalidField(k, s"duplicate JSON key '$k' in $context"))
             else loop(i + 1, acc.updated(k, v))
         loop(0, Map.empty)
       case _ =>
-        Left(JsonlFormatError.ExpectedObject(context))
+        Result.fail(JsonlFormatError.ExpectedObject(context))
 
   private def parseJsonObject(
       text: String,
       context: String
-  ): Either[JsonlFormatError, Map[String, Structure.Value]] =
+  ): Result[JsonlFormatError, Map[String, Structure.Value]] =
     parseStrictJsonValue(text).flatMap(v => parseUniqueObject(v, context))
 
   private def requireField(
       obj: Map[String, Structure.Value],
       field: String
-  ): Either[JsonlFormatError, Structure.Value] =
+  ): Result[JsonlFormatError, Structure.Value] =
     obj.get(field) match
-      case Some(v) => Right(v)
-      case None    => Left(JsonlFormatError.MissingField(field))
+      case Some(v) => Result.succeed(v)
+      case None    => Result.fail(JsonlFormatError.MissingField(field))
 
   private def requireStringField(
       obj: Map[String, Structure.Value],
       field: String
-  ): Either[JsonlFormatError, String] =
+  ): Result[JsonlFormatError, String] =
     requireField(obj, field).flatMap {
-      case Structure.Value.Str(s) => Right(s)
-      case _ => Left(JsonlFormatError.InvalidField(field, "expected JSON string"))
+      case Structure.Value.Str(s) => Result.succeed(s)
+      case _ => Result.fail(JsonlFormatError.InvalidField(field, "expected JSON string"))
     }
 
   private def optionalStringField(
       obj: Map[String, Structure.Value],
       field: String
-  ): Either[JsonlFormatError, Maybe[String]] =
+  ): Result[JsonlFormatError, Maybe[String]] =
     obj.get(field) match
-      case None | Some(Structure.Value.Null) => Right(Maybe.empty)
-      case Some(Structure.Value.Str(s))      => Right(Maybe.Present(s))
+      case None | Some(Structure.Value.Null) => Result.succeed(Maybe.empty)
+      case Some(Structure.Value.Str(s))      => Result.succeed(Maybe.Present(s))
       case Some(_)                           =>
-        Left(JsonlFormatError.InvalidField(field, "expected JSON string or null"))
+        Result.fail(JsonlFormatError.InvalidField(field, "expected JSON string or null"))
 
   private def parseJsonInt64(
       value: Structure.Value,
       field: String
-  ): Either[JsonlFormatError, Long] =
+  ): Result[JsonlFormatError, Long] =
     value match
-      case Structure.Value.Integer(n) => Right(n)
+      case Structure.Value.Integer(n) => Result.succeed(n)
       case _                          =>
-        Left(JsonlFormatError.InvalidField(field, "expected exact 64-bit integer token"))
+        Result.fail(JsonlFormatError.InvalidField(field, "expected exact 64-bit integer token"))
 
   private def parseJsonInt32(
       value: Structure.Value,
       field: String
-  ): Either[JsonlFormatError, Int] =
+  ): Result[JsonlFormatError, Int] =
     value match
       case Structure.Value.Integer(n) if n >= Int.MinValue.toLong && n <= Int.MaxValue.toLong =>
-        Right(n.toInt)
+        Result.succeed(n.toInt)
       case _ =>
-        Left(JsonlFormatError.InvalidField(field, "expected exact 32-bit integer token"))
+        Result.fail(JsonlFormatError.InvalidField(field, "expected exact 32-bit integer token"))
 
   private def checkRecordVersion(
       obj: Map[String, Structure.Value]
-  ): Either[JsonlFormatError, Unit] =
+  ): Result[JsonlFormatError, Unit] =
     requireField(obj, "v").flatMap(parseJsonInt32(_, "v")).flatMap { v =>
       if v <= 0 || v > currentRecordVersion then
-        Left(JsonlFormatError.UnsupportedRecordVersion(v, currentRecordVersion))
-      else Right(())
+        Result.fail(JsonlFormatError.UnsupportedRecordVersion(v, currentRecordVersion))
+      else Result.unit
     }
 
   // ---------------------------------------------------------------------------
@@ -920,11 +957,11 @@ object JsonlCodec:
           )
         )
 
-  private def decodePayloadValue(value: Structure.Value): Either[JsonlFormatError, Payload] =
+  private def decodePayloadValue(value: Structure.Value): Result[JsonlFormatError, Payload] =
     value match
       case Structure.Value.Record(fields) =>
         if fields.size != 1 then
-          Left(
+          Result.fail(
             JsonlFormatError.InvalidPayloadUnion(
               s"externally tagged payload must have exactly 1 variant key (got ${fields.size})"
             )
@@ -932,10 +969,10 @@ object JsonlCodec:
         else
           val (tag, inner) = fields(0)
           tag match
-            case "json"   => Right(Payload.Json(inner))
+            case "json"   => Result.succeed(Payload.Json(inner))
             case "binary" =>
-              parseUniqueObject(inner, "payload.binary").left
-                .map {
+              parseUniqueObject(inner, "payload.binary")
+                .mapFailure {
                   case JsonlFormatError.ExpectedObject(_) =>
                     JsonlFormatError.InvalidPayloadUnion(
                       "binary payload variant must be a JSON object"
@@ -948,29 +985,28 @@ object JsonlCodec:
                     b64Raw <- requireStringField(binObj, "data_base64")
                     _ <-
                       if binObj.size != 2 then
-                        Left(
+                        Result.fail(
                           JsonlFormatError.InvalidPayloadUnion(
                             "binary payload object contains unexpected extra fields"
                           )
                         )
-                      else Right(())
+                      else Result.unit
                     ct <- ContentType
                       .parse(ctRaw)
-                      .left
-                      .map(err =>
+                      .mapFailure(err =>
                         JsonlFormatError.InvalidField("payload.binary.content_type", err.toString)
                       )
                     bytes <- decodeBase64Strict(b64Raw)
                   yield Payload.Binary(bytes, ct)
                 }
             case _ =>
-              Left(
+              Result.fail(
                 JsonlFormatError.InvalidPayloadUnion(
                   "unknown payload variant key; expected \"json\" or \"binary\""
                 )
               )
       case _ =>
-        Left(JsonlFormatError.InvalidPayloadUnion("expected JSON object"))
+        Result.fail(JsonlFormatError.InvalidPayloadUnion("expected JSON object"))
 
   private def encodeMetadataOpt(metadata: EventMetadata): Maybe[Structure.Value] =
     val entries = metadata.entries
@@ -991,12 +1027,12 @@ object JsonlCodec:
 
   private def decodeMetadataOpt(
       obj: Map[String, Structure.Value]
-  ): Either[JsonlFormatError, EventMetadata] =
+  ): Result[JsonlFormatError, EventMetadata] =
     obj.get("metadata") match
-      case None | Some(Structure.Value.Null) => Right(EventMetadata.empty)
+      case None | Some(Structure.Value.Null) => Result.succeed(EventMetadata.empty)
       case Some(metaVal)                     =>
-        parseUniqueObject(metaVal, "metadata").left
-          .map {
+        parseUniqueObject(metaVal, "metadata")
+          .mapFailure {
             case JsonlFormatError.ExpectedObject(_) =>
               JsonlFormatError.InvalidField("metadata", "expected JSON object")
             case other => other
@@ -1004,32 +1040,30 @@ object JsonlCodec:
           .flatMap { metaObj =>
             for
               corrOpt <- optionalStringField(metaObj, "correlation_id").flatMap {
-                case Maybe.Absent        => Right(Maybe.empty)
+                case Maybe.Absent        => Result.succeed(Maybe.empty)
                 case Maybe.Present(text) =>
                   CorrelationId
                     .parse(text)
-                    .left
-                    .map(err =>
+                    .mapFailure(err =>
                       JsonlFormatError.InvalidField("metadata.correlation_id", err.toString)
                     )
                     .map(Maybe.Present(_))
               }
               causOpt <- optionalStringField(metaObj, "causation_id").flatMap {
-                case Maybe.Absent        => Right(Maybe.empty)
+                case Maybe.Absent        => Result.succeed(Maybe.empty)
                 case Maybe.Present(text) =>
                   CausationId
                     .parse(text)
-                    .left
-                    .map(err =>
+                    .mapFailure(err =>
                       JsonlFormatError.InvalidField("metadata.causation_id", err.toString)
                     )
                     .map(Maybe.Present(_))
               }
               customMap <- metaObj.get("custom") match
-                case None | Some(Structure.Value.Null) => Right(Map.empty[String, String])
+                case None | Some(Structure.Value.Null) => Result.succeed(Map.empty[String, String])
                 case Some(customVal)                   =>
-                  parseUniqueObject(customVal, "metadata.custom").left
-                    .map {
+                  parseUniqueObject(customVal, "metadata.custom")
+                    .mapFailure {
                       case JsonlFormatError.ExpectedObject(_) =>
                         JsonlFormatError.InvalidField("metadata.custom", "expected JSON object")
                       case other => other
@@ -1040,14 +1074,14 @@ object JsonlCodec:
                       def loop(
                           i: Int,
                           acc: Map[String, String]
-                      ): Either[JsonlFormatError, Map[String, String]] =
-                        if i >= pairs.size then Right(acc)
+                      ): Result[JsonlFormatError, Map[String, String]] =
+                        if i >= pairs.size then Result.succeed(acc)
                         else
                           val (k, v) = pairs(i)
                           v match
                             case Structure.Value.Str(text) => loop(i + 1, acc.updated(k, text))
                             case _                         =>
-                              Left(
+                              Result.fail(
                                 JsonlFormatError.InvalidField(
                                   "metadata.custom",
                                   s"expected string value for key '$k'"
@@ -1072,12 +1106,12 @@ object JsonlCodec:
   def encodeEventLine(
       event: StoredEvent[Payload],
       batch: Maybe[BatchPosition] = Maybe.empty
-  ): Either[JsonlFormatError, String] =
+  ): Result[JsonlFormatError, String] =
     for
       _ <- checkScalarText(event.streamId.value, "stream_id")
       _ <- event.streamType match
         case Maybe.Present(st) => checkScalarText(st.value, "stream_type")
-        case Maybe.Absent      => Right(())
+        case Maybe.Absent      => Result.unit
       _ <- checkScalarText(event.eventId.value, "event_id")
       _ <- checkScalarText(event.eventType.value, "event_type")
       _ <- validateMetadataForEncode(event.metadata)
@@ -1121,32 +1155,35 @@ object JsonlCodec:
     */
   def encodeEventBatch(
       events: Chunk[StoredEvent[Payload]]
-  ): Either[JsonlFormatError, Chunk[Byte]] =
+  ): Result[JsonlFormatError, Chunk[Byte]] =
     val len = events.size
-    if len == 0 then Right(Chunk.empty)
+    if len == 0 then Result.succeed(Chunk.empty)
     else
       val expectedStream = events(0).streamId
       @tailrec
       def loop(
           index: Int,
           acc: Vector[Byte]
-      ): Either[JsonlFormatError, Chunk[Byte]] =
-        if index >= len then Right(Chunk.from(acc))
+      ): Result[JsonlFormatError, Chunk[Byte]] =
+        if index >= len then Result.succeed(Chunk.from(acc))
         else
           val evt = events(index)
           if evt.streamId != expectedStream then
-            Left(
+            Result.fail(
               JsonlFormatError.InvalidBatchFraming(
                 s"mixed stream IDs in event batch: expected '${expectedStream.value}', found '${evt.streamId.value}'"
               )
             )
           else
-            val batchOptRes: Either[JsonlFormatError, Maybe[BatchPosition]] =
+            val batchOptRes: Result[JsonlFormatError, Maybe[BatchPosition]] =
               if len > 1 then BatchPosition.parse(index, len).map(Maybe.Present(_))
-              else Right(Maybe.empty)
-            batchOptRes.flatMap(batchOpt => encodeEventLine(evt, batchOpt)) match
-              case Left(err)   => Left(err)
-              case Right(line) =>
+              else Result.succeed(Maybe.empty)
+            val lineRes: Result[JsonlFormatError, String] =
+              batchOptRes.flatMap(batchOpt => encodeEventLine(evt, batchOpt))
+            lineRes match
+              case Result.Failure(err)  => Result.fail(err)
+              case panic: Result.Panic  => panic
+              case Result.Success(line) =>
                 val lineBytes = line.getBytes(StandardCharsets.UTF_8)
                 val nextAcc = (acc ++ lineBytes) :+ '\n'.toByte
                 loop(index + 1, nextAcc)
@@ -1154,60 +1191,52 @@ object JsonlCodec:
 
   /** Decodes a single JSONL event line (without trailing `\n`) into a validated `DecodedEventLine`.
     */
-  def decodeEventLine(line: String): Either[JsonlFormatError, DecodedEventLine] =
+  def decodeEventLine(line: String): Result[JsonlFormatError, DecodedEventLine] =
     for
       obj <- parseJsonObject(line, "event line")
       _ <- checkRecordVersion(obj)
       rawGp <- requireField(obj, "global_position").flatMap(parseJsonInt64(_, "global_position"))
       globalPosition <- GlobalPosition
         .parse(rawGp)
-        .left
-        .map(err => JsonlFormatError.InvalidField("global_position", err.toString))
+        .mapFailure(err => JsonlFormatError.InvalidField("global_position", err.toString))
       rawStreamId <- requireStringField(obj, "stream_id")
       streamId <- StreamId
         .parse(rawStreamId)
-        .left
-        .map(err => JsonlFormatError.InvalidField("stream_id", err.toString))
+        .mapFailure(err => JsonlFormatError.InvalidField("stream_id", err.toString))
       streamType <- optionalStringField(obj, "stream_type").flatMap {
-        case Maybe.Absent        => Right(Maybe.empty)
+        case Maybe.Absent        => Result.succeed(Maybe.empty)
         case Maybe.Present(text) =>
           StreamType
             .parse(text)
-            .left
-            .map(err => JsonlFormatError.InvalidField("stream_type", err.toString))
+            .mapFailure(err => JsonlFormatError.InvalidField("stream_type", err.toString))
             .map(Maybe.Present(_))
       }
       rawSv <- requireField(obj, "stream_version").flatMap(parseJsonInt64(_, "stream_version"))
       streamVersion <- StreamVersion
         .parse(rawSv)
-        .left
-        .map(err => JsonlFormatError.InvalidField("stream_version", err.toString))
+        .mapFailure(err => JsonlFormatError.InvalidField("stream_version", err.toString))
       rawEventId <- requireStringField(obj, "event_id")
       eventId <- EventId
         .parse(rawEventId)
-        .left
-        .map(err => JsonlFormatError.InvalidField("event_id", err.toString))
+        .mapFailure(err => JsonlFormatError.InvalidField("event_id", err.toString))
       rawEventType <- requireStringField(obj, "event_type")
       eventType <- EventType
         .parse(rawEventType)
-        .left
-        .map(err => JsonlFormatError.InvalidField("event_type", err.toString))
+        .mapFailure(err => JsonlFormatError.InvalidField("event_type", err.toString))
       rawSchema <- requireField(obj, "schema_version").flatMap(parseJsonInt32(_, "schema_version"))
       schemaVersion <- SchemaVersion
         .parse(rawSchema)
-        .left
-        .map(err => JsonlFormatError.InvalidField("schema_version", err.toString))
+        .mapFailure(err => JsonlFormatError.InvalidField("schema_version", err.toString))
       rawTs <- requireField(obj, "recorded_at").flatMap(parseJsonInt64(_, "recorded_at"))
       recordedAt <- Timestamp
         .parse(rawTs)
-        .left
-        .map(err => JsonlFormatError.InvalidField("recorded_at", err.toString))
+        .mapFailure(err => JsonlFormatError.InvalidField("recorded_at", err.toString))
       metadata <- decodeMetadataOpt(obj)
       batch <- obj.get("batch") match
-        case None | Some(Structure.Value.Null) => Right(Maybe.empty)
+        case None | Some(Structure.Value.Null) => Result.succeed(Maybe.empty)
         case Some(batchVal)                    =>
-          parseUniqueObject(batchVal, "batch").left
-            .map {
+          parseUniqueObject(batchVal, "batch")
+            .mapFailure {
               case JsonlFormatError.ExpectedObject(_) =>
                 JsonlFormatError.InvalidBatchFraming("batch field must be a JSON object")
               case other => other
@@ -1252,7 +1281,7 @@ object JsonlCodec:
     * Checks `format_version > currentFormatVersion` BEFORE parsing version-specific `layout` tokens
     * so future manifests with new layout names report `UnsupportedRecordVersion`.
     */
-  def decodeManifest(text: String): Either[JsonlFormatError, StoreManifest] =
+  def decodeManifest(text: String): Result[JsonlFormatError, StoreManifest] =
     for
       obj <- parseJsonObject(text, "manifest")
       formatVersion <- requireField(obj, "format_version").flatMap(
@@ -1260,22 +1289,24 @@ object JsonlCodec:
       )
       _ <-
         if formatVersion <= 0 then
-          Left(
+          Result.fail(
             JsonlFormatError.InvalidField("format_version", s"must be >= 1 (got $formatVersion)")
           )
         else if formatVersion > currentFormatVersion then
-          Left(JsonlFormatError.UnsupportedRecordVersion(formatVersion, currentFormatVersion))
-        else Right(())
+          Result.fail(
+            JsonlFormatError.UnsupportedRecordVersion(formatVersion, currentFormatVersion)
+          )
+        else Result.unit
       layoutRaw <- requireStringField(obj, "layout")
       layout <- JsonlLayout.parse(layoutRaw) match
-        case Maybe.Present(parsed) => Right(parsed)
+        case Maybe.Present(parsed) => Result.succeed(parsed)
         case Maybe.Absent          =>
-          Left(JsonlFormatError.InvalidField("layout", s"unknown layout '$layoutRaw'"))
+          Result.fail(JsonlFormatError.InvalidField("layout", s"unknown layout '$layoutRaw'"))
       manifest <- StoreManifest.parse(layout, formatVersion)
     yield manifest
 
   /** Encodes a `CheckpointRecord` as compact JSON text for `checkpoints/<SafeFileStem>.json`. */
-  def encodeCheckpoint(record: CheckpointRecord): Either[JsonlFormatError, String] =
+  def encodeCheckpoint(record: CheckpointRecord): Result[JsonlFormatError, String] =
     checkScalarText(record.projectionName.value, "projection_name").map { _ =>
       Json.encode(
         Structure.Value.Record(
@@ -1290,29 +1321,26 @@ object JsonlCodec:
     }
 
   /** Decodes checkpoint JSON text into a validated `CheckpointRecord`. */
-  def decodeCheckpoint(text: String): Either[JsonlFormatError, CheckpointRecord] =
+  def decodeCheckpoint(text: String): Result[JsonlFormatError, CheckpointRecord] =
     for
       obj <- parseJsonObject(text, "checkpoint")
       _ <- checkRecordVersion(obj)
       rawProj <- requireStringField(obj, "projection_name")
       projectionName <- ProjectionName
         .parse(rawProj)
-        .left
-        .map(err => JsonlFormatError.InvalidField("projection_name", err.toString))
+        .mapFailure(err => JsonlFormatError.InvalidField("projection_name", err.toString))
       rawGp <- requireField(obj, "global_position").flatMap(parseJsonInt64(_, "global_position"))
       globalPosition <- GlobalPosition
         .parse(rawGp)
-        .left
-        .map(err => JsonlFormatError.InvalidField("global_position", err.toString))
+        .mapFailure(err => JsonlFormatError.InvalidField("global_position", err.toString))
       rawTs <- requireField(obj, "updated_at").flatMap(parseJsonInt64(_, "updated_at"))
       updatedAt <- Timestamp
         .parse(rawTs)
-        .left
-        .map(err => JsonlFormatError.InvalidField("updated_at", err.toString))
+        .mapFailure(err => JsonlFormatError.InvalidField("updated_at", err.toString))
     yield CheckpointRecord(projectionName, globalPosition, updatedAt)
 
   /** Encodes a `Snapshot` as compact JSON text using an externally tagged `payload` union. */
-  def encodeSnapshot(snapshot: Snapshot): Either[JsonlFormatError, String] =
+  def encodeSnapshot(snapshot: Snapshot): Result[JsonlFormatError, String] =
     for
       _ <- checkScalarText(snapshot.streamId.value, "stream_id")
       _ <- validatePayloadForEncode(snapshot.payload)
@@ -1330,30 +1358,26 @@ object JsonlCodec:
     )
 
   /** Decodes snapshot JSON text into a validated `Snapshot`. */
-  def decodeSnapshot(text: String): Either[JsonlFormatError, Snapshot] =
+  def decodeSnapshot(text: String): Result[JsonlFormatError, Snapshot] =
     for
       obj <- parseJsonObject(text, "snapshot")
       _ <- checkRecordVersion(obj)
       rawStreamId <- requireStringField(obj, "stream_id")
       streamId <- StreamId
         .parse(rawStreamId)
-        .left
-        .map(err => JsonlFormatError.InvalidField("stream_id", err.toString))
+        .mapFailure(err => JsonlFormatError.InvalidField("stream_id", err.toString))
       rawSv <- requireField(obj, "stream_version").flatMap(parseJsonInt64(_, "stream_version"))
       streamVersion <- StreamVersion
         .parse(rawSv)
-        .left
-        .map(err => JsonlFormatError.InvalidField("stream_version", err.toString))
+        .mapFailure(err => JsonlFormatError.InvalidField("stream_version", err.toString))
       rawSchema <- requireField(obj, "schema_version").flatMap(parseJsonInt32(_, "schema_version"))
       schemaVersion <- SchemaVersion
         .parse(rawSchema)
-        .left
-        .map(err => JsonlFormatError.InvalidField("schema_version", err.toString))
+        .mapFailure(err => JsonlFormatError.InvalidField("schema_version", err.toString))
       rawTs <- requireField(obj, "recorded_at").flatMap(parseJsonInt64(_, "recorded_at"))
       recordedAt <- Timestamp
         .parse(rawTs)
-        .left
-        .map(err => JsonlFormatError.InvalidField("recorded_at", err.toString))
+        .mapFailure(err => JsonlFormatError.InvalidField("recorded_at", err.toString))
       payload <- requireField(obj, "payload").flatMap(decodePayloadValue)
     yield Snapshot(
       streamId = streamId,

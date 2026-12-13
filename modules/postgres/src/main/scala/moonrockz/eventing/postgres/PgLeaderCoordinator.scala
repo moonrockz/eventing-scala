@@ -72,8 +72,8 @@ final class PgLeaderLease private[postgres] (
               Abort.run[Timeout](Abort.run[SqlException](queryEff)).flatMap {
                 case Result.Success(Result.Success(rows)) if rows.nonEmpty =>
                   PgCodec.readRequiredBool(rows(0), 0).flatMap {
-                    case Right(true) => (true: Boolean < Async)
-                    case _           =>
+                    case Result.Success(true) => (true: Boolean < Async)
+                    case _                    =>
                       releasedFlag.set(true).andThen(conn.close).andThen(false)
                   }
                 case _ =>
@@ -103,56 +103,66 @@ final class PgLeaderLease private[postgres] (
               (healthySocket, unlocked) <- res match
                 case Result.Success(Result.Success(rows)) if rows.nonEmpty =>
                   PgCodec.readRequiredBool(rows(0), 0).map {
-                    case Right(flag) => (true, Right(flag))
-                    case Left(err)   =>
-                      (true, Left(PgCoordinatorError.ConnectionError(err.toString)))
+                    case Result.Success(flag) => (true, Result.succeed(flag))
+                    case Result.Failure(err)  =>
+                      (true, Result.fail(PgCoordinatorError.ConnectionError(err.toString)))
+                    case Result.Panic(cause) =>
+                      (
+                        true,
+                        Result.fail(
+                          PgCoordinatorError.ConnectionError(
+                            Option(cause.getMessage).getOrElse(cause.getClass.getName)
+                          )
+                        )
+                      )
                   }
                 case Result.Success(Result.Success(_)) =>
                   ((
                     true,
-                    Left(
+                    Result.fail(
                       PgCoordinatorError.ConnectionError("pg_advisory_unlock returned no row")
                     )
-                  ): (Boolean, Either[PgCoordinatorError, Boolean]) < Async)
+                  ): (Boolean, Result[PgCoordinatorError, Boolean]) < Async)
                 case Result.Success(Result.Failure(sqlErr)) =>
-                  ((false, Left(PgCoordinatorError.ConnectionError(sqlErr.message))): (
+                  ((false, Result.fail(PgCoordinatorError.ConnectionError(sqlErr.message))): (
                       Boolean,
-                      Either[PgCoordinatorError, Boolean]
+                      Result[PgCoordinatorError, Boolean]
                   ) < Async)
                 case Result.Success(Result.Panic(err)) =>
                   ((
                     false,
-                    Left(
+                    Result.fail(
                       PgCoordinatorError.ConnectionError(
                         Option(err.getMessage).getOrElse(err.getClass.getName)
                       )
                     )
-                  ): (Boolean, Either[PgCoordinatorError, Boolean]) < Async)
+                  ): (Boolean, Result[PgCoordinatorError, Boolean]) < Async)
                 case Result.Failure(_) =>
                   ((
                     false,
-                    Left(
+                    Result.fail(
                       PgCoordinatorError.ConnectionError(
                         s"pg_advisory_unlock timed out after ${queryTimeout.toMillis}ms"
                       )
                     )
-                  ): (Boolean, Either[PgCoordinatorError, Boolean]) < Async)
+                  ): (Boolean, Result[PgCoordinatorError, Boolean]) < Async)
                 case Result.Panic(err) =>
                   ((
                     false,
-                    Left(
+                    Result.fail(
                       PgCoordinatorError.ConnectionError(
                         Option(err.getMessage).getOrElse(err.getClass.getName)
                       )
                     )
-                  ): (Boolean, Either[PgCoordinatorError, Boolean]) < Async)
+                  ): (Boolean, Result[PgCoordinatorError, Boolean]) < Async)
               _ <-
                 if healthySocket then PgLeaderCoordinator.boundedTerminateAndClose(conn)
                 else conn.close
               _ <- unlocked match
-                case Right(true)  => ((): Unit < (Async & Abort[PgCoordinatorError]))
-                case Right(false) => Abort.fail(PgCoordinatorError.UnlockFailed(lockKey))
-                case Left(err)    => Abort.fail(err)
+                case Result.Success(true)  => ((): Unit < (Async & Abort[PgCoordinatorError]))
+                case Result.Success(false) => Abort.fail(PgCoordinatorError.UnlockFailed(lockKey))
+                case Result.Failure(err)   => Abort.fail(err)
+                case Result.Panic(cause)   => Abort.panic(cause)
             yield ()
           }
         }
@@ -237,8 +247,15 @@ final class PgLeaderCoordinator(val connection: PgConnectionConfig):
               Abort.fail(PgCoordinatorError.ConnectionError("pg_try_advisory_lock returned no row"))
             else
               PgCodec.readRequiredBool(rows(0), 0).map {
-                case Right(flag) => flag
-                case Left(err)   => Abort.fail(PgCoordinatorError.ConnectionError(err.toString))
+                case Result.Success(flag) => flag
+                case Result.Failure(err)  =>
+                  Abort.fail(PgCoordinatorError.ConnectionError(err.toString))
+                case Result.Panic(cause) =>
+                  Abort.fail(
+                    PgCoordinatorError.ConnectionError(
+                      Option(cause.getMessage).getOrElse(cause.getClass.getName)
+                    )
+                  )
               }
           outcome <-
             if !acquired then

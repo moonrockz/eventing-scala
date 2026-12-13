@@ -12,27 +12,37 @@ import kyo.test.*
 
 class SnapshotSupportTest extends Test[Any]:
   private def mustStreamId(raw: String): StreamId =
-    StreamId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    StreamId
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustStreamVersion(raw: Long): StreamVersion =
-    StreamVersion.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    StreamVersion
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustSchemaVersion(raw: Int): SchemaVersion =
-    SchemaVersion.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    SchemaVersion
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustEventType(raw: String): EventType =
-    EventType.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    EventType
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustTimestamp(raw: Long): Timestamp =
-    Timestamp.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    Timestamp
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def intCodec(schemaVer: SchemaVersion): SnapshotCodec[Int] =
     SnapshotCodec.instance[Int](schemaVersion = schemaVer)(
-      encode = n => Right(Payload.Json(Structure.Value.Integer(n.toLong))),
+      encode = n => Result.succeed(Payload.Json(Structure.Value.Integer(n.toLong))),
       decode = {
-        case Payload.Json(Structure.Value.Integer(v)) => Right(v.toInt)
+        case Payload.Json(Structure.Value.Integer(v)) => Result.succeed(v.toInt)
         case other                                    =>
-          Left(
+          Result.fail(
             CodecError.MalformedPayload(
               mustEventType("snapshot.int"),
               s"expected integer payload, got $other"
@@ -43,9 +53,11 @@ class SnapshotSupportTest extends Test[Any]:
 
   "SnapshotPolicy" - {
     "enforces positive intervals and computes shouldSnapshot thresholds" in {
-      assert(SnapshotPolicy.every(0) == Left(SnapshotPolicyError.NonPositiveInterval(0)))
-      assert(SnapshotPolicy.every(-5) == Left(SnapshotPolicyError.NonPositiveInterval(-5)))
-      assert(SnapshotPolicy.every(1) == Right(SnapshotPolicy.always))
+      assert(SnapshotPolicy.every(0) == Result.Failure(SnapshotPolicyError.NonPositiveInterval(0)))
+      assert(
+        SnapshotPolicy.every(-5) == Result.Failure(SnapshotPolicyError.NonPositiveInterval(-5))
+      )
+      assert(SnapshotPolicy.every(1) == Result.Success(SnapshotPolicy.always))
       assert(SnapshotPolicy.never.interval == Maybe.empty)
       assert(SnapshotPolicy.always.interval == Maybe.Present(1))
 
@@ -60,7 +72,9 @@ class SnapshotSupportTest extends Test[Any]:
       assert(!SnapshotPolicy.always.shouldSnapshot(Maybe.Present(v5), v5))
       assert(!SnapshotPolicy.always.shouldSnapshot(Maybe.Present(v8), v5))
 
-      val every3 = SnapshotPolicy.every(3).fold(e => throw new AssertionError(e.toString), identity)
+      val every3 = SnapshotPolicy
+        .every(3)
+        .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
       assert(every3.interval == Maybe.Present(3))
       assert(!every3.shouldSnapshot(Maybe.empty, mustStreamVersion(2L)))
       assert(every3.shouldSnapshot(Maybe.empty, v3))
@@ -77,13 +91,14 @@ class SnapshotSupportTest extends Test[Any]:
       val ts = mustTimestamp(500L)
 
       val encoded = v1Codec.encodeSnapshot(sid, mustStreamVersion(4L), 120, ts)
-      val snap = encoded.fold(e => throw new AssertionError(e.toString), identity)
+      val snap =
+        encoded.fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
       assert(snap.schemaVersion == SchemaVersion.first)
-      assert(v1Codec.decodeSnapshot(snap) == Right(Maybe.Present(120)))
-      assert(v2Codec.decodeSnapshot(snap) == Right(Maybe.empty))
+      assert(v1Codec.decodeSnapshot(snap) == Result.Success(Maybe.Present(120)))
+      assert(v2Codec.decodeSnapshot(snap) == Result.Success(Maybe.empty))
 
       val corrupt = snap.copy(payload = Payload.Json(Structure.Value.Str("not-an-int")))
-      assert(v1Codec.decodeSnapshot(corrupt).isLeft)
+      assert(v1Codec.decodeSnapshot(corrupt).isFailure)
     }
   }
 
@@ -177,15 +192,18 @@ class SnapshotSupportTest extends Test[Any]:
           rwCfg.maybeSave(sid, Maybe.empty, mustStreamVersion(5L), 50)
         )
         afterWrite <- savedRef.get
-        every10 = SnapshotPolicy.every(10).fold(e => throw new AssertionError(e.toString), identity)
+        every10 = SnapshotPolicy
+          .every(10)
+          .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
         skipCfg = SnapshotConfig[Int](store, clock, every10)
         _ <- Abort.run[EventStoreError](
           skipCfg.maybeSave(sid, Maybe.Present(mustStreamVersion(5L)), mustStreamVersion(8L), 80)
         )
         afterSkip <- savedRef.get
         failingCodec = SnapshotCodec.instance[Int]()(
-          encode = _ => Left(CodecError.EncodeFailed("cannot encode snapshot")),
-          decode = _ => Left(CodecError.MalformedPayload(mustEventType("snapshot.int"), "bad"))
+          encode = _ => Result.fail(CodecError.EncodeFailed("cannot encode snapshot")),
+          decode =
+            _ => Result.fail(CodecError.MalformedPayload(mustEventType("snapshot.int"), "bad"))
         )
         failCfg = SnapshotConfig[Int](store, clock, SnapshotPolicy.always)(using failingCodec)
         encodeFail <- Abort.run[EventStoreError](

@@ -16,41 +16,35 @@ import moonrockz.eventing.*
 
 class IndexedDbEngineTest extends Test:
 
-  private val fixedTs: Timestamp =
-    Timestamp.parse(1_700_000_000_000L).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustOk[E, A](res: Result[E, A]): A =
+    res match
+      case Result.Success(v) => v
+      case Result.Failure(e) => throw new AssertionError(e.toString)
+      case Result.Panic(ex)  => throw new AssertionError(ex.toString, ex)
+
+  private val fixedTs: Timestamp = mustOk(Timestamp.parse(1_700_000_000_000L))
   private val fixedClock: EventClock = EventClock.fixed(fixedTs)
 
-  private def mustDbName(s: String): IndexedDbName =
-    IndexedDbName.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustDbName(s: String): IndexedDbName = mustOk(IndexedDbName.parse(s))
 
-  private def mustStreamId(s: String): StreamId =
-    StreamId.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustStreamId(s: String): StreamId = mustOk(StreamId.parse(s))
 
-  private def mustStreamType(s: String): StreamType =
-    StreamType.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustStreamType(s: String): StreamType = mustOk(StreamType.parse(s))
 
-  private def mustEventId(s: String): EventId =
-    EventId.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustEventId(s: String): EventId = mustOk(EventId.parse(s))
 
-  private def mustEventType(s: String): EventType =
-    EventType.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustEventType(s: String): EventType = mustOk(EventType.parse(s))
 
-  private def mustContentType(s: String): ContentType =
-    ContentType.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustContentType(s: String): ContentType = mustOk(ContentType.parse(s))
 
-  private def mustGlobalPos(v: Long): GlobalPosition =
-    GlobalPosition.parse(v).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustGlobalPos(v: Long): GlobalPosition = mustOk(GlobalPosition.parse(v))
 
-  private def mustStreamVer(v: Long): StreamVersion =
-    StreamVersion.parse(v).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustStreamVer(v: Long): StreamVersion = mustOk(StreamVersion.parse(v))
 
-  private def mustProjName(s: String): ProjectionName =
-    ProjectionName.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustProjName(s: String): ProjectionName = mustOk(ProjectionName.parse(s))
 
   private def makeConfig(db: String, clock: EventClock = fixedClock): IndexedDbConfig =
-    IndexedDbConfig
-      .parse(database = mustDbName(db), clock = clock)
-      .fold(e => throw new AssertionError(e.toString), identity)
+    mustOk(IndexedDbConfig.parse(database = mustDbName(db), clock = clock))
 
   private def ev(id: String, value: Long = 1L, eventType: String = "Ev"): ProposedEvent =
     ProposedEvent(
@@ -67,9 +61,8 @@ class IndexedDbEngineTest extends Test:
         ticks <- AtomicInt.init(0)
         countingClock = EventClock(
           ticks.incrementAndGet.map(n =>
-            Timestamp
-              .parse(1_000L + n.toLong)
-              .fold(e => throw new AssertionError(e.toString), identity)
+            val ts: Timestamp = mustOk(Timestamp.parse(1_000L + n.toLong))
+            ts
           )
         )
         cfg = makeConfig("retry-prec", countingClock)
@@ -99,16 +92,14 @@ class IndexedDbEngineTest extends Test:
           ProposedEvent(
             eventId = mustEventId("e1"),
             eventType = mustEventType("DifferentType"),
-            schemaVersion =
-              SchemaVersion.parse(9).fold(e => throw new AssertionError(e.toString), identity),
+            schemaVersion = mustOk(SchemaVersion.parse(9)),
             payload = Payload.Json(Structure.Value.Str("changed!")),
             metadata = EventMetadata(custom = Map("k" -> "v"))
           ),
           ProposedEvent(
             eventId = mustEventId("e2"),
             eventType = mustEventType("AlsoDifferent"),
-            schemaVersion =
-              SchemaVersion.parse(8).fold(e => throw new AssertionError(e.toString), identity),
+            schemaVersion = mustOk(SchemaVersion.parse(8)),
             payload = Payload.Json(Structure.Value.Bool(false)),
             metadata = EventMetadata.empty
           )
@@ -223,9 +214,7 @@ class IndexedDbEngineTest extends Test:
           metadata = EventMetadata.empty,
           data = Payload.Json(Structure.Value.Integer(1L))
         )
-        seededRec = IdbEventRecord
-          .fromStoredEvent(seededStored)
-          .fold(e => throw new AssertionError(e.toString), identity)
+        seededRec = mustOk(IdbEventRecord.fromStoredEvent(seededStored))
         _ <- backend.runTx(
           Chunk(IdbSchemaConstants.eventsStoreName),
           IdbTxMode.ReadWrite(IdbDurability.Strict)
@@ -349,7 +338,8 @@ class IndexedDbEngineTest extends Test:
         seq <- AtomicInt.init(0)
         monoClock = EventClock(
           seq.incrementAndGet.map(n =>
-            Timestamp.parse(n.toLong).fold(e => throw new AssertionError(e.toString), identity)
+            val ts: Timestamp = mustOk(Timestamp.parse(n.toLong))
+            ts
           )
         )
         cfgConc = makeConfig("conc-engine-db", monoClock)

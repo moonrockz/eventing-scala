@@ -12,27 +12,26 @@ import moonrockz.eventing.*
 
 class InlineProjectionsAndListenersTest extends Test:
 
-  private val fixedTs: Timestamp =
-    Timestamp.parse(1_700_000_000_000L).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustOk[E, A](res: Result[E, A]): A =
+    res match
+      case Result.Success(v) => v
+      case Result.Failure(e) => throw new AssertionError(e.toString)
+      case Result.Panic(ex)  => throw new AssertionError(ex.toString, ex)
+
+  private val fixedTs: Timestamp = mustOk(Timestamp.parse(1_700_000_000_000L))
   private val fixedClock: EventClock = EventClock.fixed(fixedTs)
 
-  private def mustDbName(s: String): IndexedDbName =
-    IndexedDbName.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustDbName(s: String): IndexedDbName = mustOk(IndexedDbName.parse(s))
 
-  private def mustStoreName(s: String): ObjectStoreName =
-    ObjectStoreName.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustStoreName(s: String): ObjectStoreName = mustOk(ObjectStoreName.parse(s))
 
-  private def mustStreamId(s: String): StreamId =
-    StreamId.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustStreamId(s: String): StreamId = mustOk(StreamId.parse(s))
 
-  private def mustEventId(s: String): EventId =
-    EventId.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustEventId(s: String): EventId = mustOk(EventId.parse(s))
 
-  private def mustEventType(s: String): EventType =
-    EventType.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustEventType(s: String): EventType = mustOk(EventType.parse(s))
 
-  private def mustStreamVer(v: Long): StreamVersion =
-    StreamVersion.parse(v).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustStreamVer(v: Long): StreamVersion = mustOk(StreamVersion.parse(v))
 
   private def ev(id: String, amount: Long): ProposedEvent =
     ProposedEvent(
@@ -45,13 +44,13 @@ class InlineProjectionsAndListenersTest extends Test:
     "executes Put-then-Get and Delete-then-Get sequentially in one transaction and preserves handle isolation" in {
       val balStore = mustStoreName("account_balances")
       val sumStore = mustStoreName("account_summaries")
-      val cfg = IndexedDbConfig
-        .parse(
+      val cfg = mustOk(
+        IndexedDbConfig.parse(
           database = mustDbName("inl-seq"),
           clock = fixedClock,
           projectionStores = Chunk(ProjectionStoreSpec(balStore), ProjectionStoreSpec(sumStore))
         )
-        .fold(e => throw new AssertionError(e.toString), identity)
+      )
 
       // Projection A writes "acct-42" = sum and deletes "obsolete"
       val projA = IndexedDbInlineProjection(
@@ -65,7 +64,7 @@ class InlineProjectionsAndListenersTest extends Test:
               case Payload.Json(Structure.Value.Integer(n)) => acc + n
               case _                                        => acc
           }
-          Right(
+          Result.succeed(
             Chunk(
               IdbProjectionOp.Put(
                 balStore,
@@ -86,7 +85,7 @@ class InlineProjectionsAndListenersTest extends Test:
             case Maybe.Present(IdbProjectionValue.Json(Structure.Value.Integer(n))) => n
             case _                                                                  => -1L
           val obsoleteAbsent = snap.get(IdbProjectionKey(balStore, "obsolete")).isEmpty
-          Right(
+          Result.succeed(
             Chunk(
               IdbProjectionOp.Put(
                 sumStore,
@@ -162,17 +161,17 @@ class InlineProjectionsAndListenersTest extends Test:
     "rolls back events and earlier projection writes on undeclared keysToRead/Put/Delete and preserves non-StorageError" in {
       val balStore = mustStoreName("account_balances")
       val undeclaredStore = mustStoreName("not_declared")
-      val cfg = IndexedDbConfig
-        .parse(
+      val cfg = mustOk(
+        IndexedDbConfig.parse(
           database = mustDbName("inl-rb"),
           clock = fixedClock,
           projectionStores = Chunk(ProjectionStoreSpec(balStore))
         )
-        .fold(e => throw new AssertionError(e.toString), identity)
+      )
 
       val writeFirst = IndexedDbInlineProjection(
         project = (_, _) =>
-          Right(
+          Result.succeed(
             Chunk(
               IdbProjectionOp.Put(
                 balStore,
@@ -185,11 +184,11 @@ class InlineProjectionsAndListenersTest extends Test:
 
       val undeclaredRead = IndexedDbInlineProjection(
         keysToRead = _ => Chunk(IdbProjectionKey(undeclaredStore, "x")),
-        project = (_, _) => Right(Chunk.empty)
+        project = (_, _) => Result.succeed(Chunk.empty)
       )
       val undeclaredPut = IndexedDbInlineProjection(
         project = (_, _) =>
-          Right(
+          Result.succeed(
             Chunk(
               IdbProjectionOp.Put(
                 undeclaredStore,
@@ -200,11 +199,14 @@ class InlineProjectionsAndListenersTest extends Test:
           )
       )
       val undeclaredDelete = IndexedDbInlineProjection(
-        project = (_, _) => Right(Chunk(IdbProjectionOp.Delete(undeclaredStore, "x")))
+        project = (_, _) => Result.succeed(Chunk(IdbProjectionOp.Delete(undeclaredStore, "x")))
       )
       val domainErr = EventStoreError.InvalidStream(mustStreamId("s-err"), "cap exceeded")
       val failInvalidStream = IndexedDbInlineProjection(
-        project = (_, _) => Left(domainErr)
+        project = (_, _) => Result.fail(domainErr)
+      )
+      val panicProj = IndexedDbInlineProjection(
+        project = (_, _) => Result.panic(new RuntimeException("projection-boom"))
       )
 
       for
@@ -240,6 +242,13 @@ class InlineProjectionsAndListenersTest extends Test:
             .eventStore
             .append(mustStreamId("s-err"), ExpectedVersion.NoStream, Chunk(ev("e-4", 10L)))
         )
+        rPanic <- Abort.run[EventStoreError](
+          base
+            .withInlineProjection(writeFirst)
+            .withInlineProjection(panicProj)
+            .eventStore
+            .append(mustStreamId("s-panic"), ExpectedVersion.NoStream, Chunk(ev("e-5", 10L)))
+        )
         eventsAfter <- base.eventStore.readAll()
         projAfter <- base.readProjection(balStore, "k")
         undeclaredReadApi <- Abort.run[EventStoreError](base.readProjection(undeclaredStore, "k"))
@@ -255,6 +264,9 @@ class InlineProjectionsAndListenersTest extends Test:
           case Result.Failure(EventStoreError.StorageError(_)) => true
           case _                                               => false)
         assert(rDomain == Result.fail(domainErr))
+        assert(rPanic match
+          case Result.Failure(EventStoreError.StorageError(msg)) => msg.contains("projection-boom")
+          case _                                                 => false)
         assert(eventsAfter.isEmpty)
         assert(projAfter.isEmpty)
         assert(notifsAfterRollback.isEmpty)
@@ -265,13 +277,13 @@ class InlineProjectionsAndListenersTest extends Test:
 
     "skips projections and notifications on retry/conflict/empty, supports reentrant unsubscribe, and isolates throwing callbacks" in {
       val balStore = mustStoreName("account_balances")
-      val cfg = IndexedDbConfig
-        .parse(
+      val cfg = mustOk(
+        IndexedDbConfig.parse(
           database = mustDbName("inl-once"),
           clock = fixedClock,
           projectionStores = Chunk(ProjectionStoreSpec(balStore))
         )
-        .fold(e => throw new AssertionError(e.toString), identity)
+      )
 
       for
         // Pure counters invoked from test-only counting projection (note: keysToRead/project are
@@ -293,7 +305,7 @@ class InlineProjectionsAndListenersTest extends Test:
                 case Payload.Json(Structure.Value.Integer(n)) => a + n
                 case _                                        => a
             }
-            Right(
+            Result.succeed(
               Chunk(
                 IdbProjectionOp.Put(
                   balStore,
@@ -361,9 +373,9 @@ class InlineProjectionsAndListenersTest extends Test:
     }
 
     "clears listeners on close, stops remaining dispatch if a listener closes the engine, and ignores post-close subscribe" in {
-      val cfg = IndexedDbConfig
-        .parse(database = mustDbName("inl-close"), clock = fixedClock)
-        .fold(e => throw new AssertionError(e.toString), identity)
+      val cfg = mustOk(
+        IndexedDbConfig.parse(database = mustDbName("inl-close"), clock = fixedClock)
+      )
 
       for
         backend <- InMemoryIdbBackend.init(cfg)

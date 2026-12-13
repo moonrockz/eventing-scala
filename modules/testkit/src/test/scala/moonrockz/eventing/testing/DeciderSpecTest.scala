@@ -2,6 +2,7 @@ package moonrockz.eventing.testing
 
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import kyo.test.*
 import moonrockz.eventing.Decider
 
@@ -30,15 +31,15 @@ class DeciderSpecTest extends Test[Any]:
     initial = State.Empty,
     decide = (cmd, st) =>
       (cmd, st) match
-        case (Cmd.Open(a), State.Empty) if a > 0      => Right(Chunk(Evt.Opened(a)))
-        case (Cmd.Open(a), State.Empty)               => Left(Rej.InvalidAmount(a))
-        case (Cmd.Deposit(a), State.Open(_)) if a > 0 => Right(Chunk(Evt.Deposited(a)))
-        case (Cmd.Deposit(a), State.Open(_))          => Left(Rej.InvalidAmount(a))
+        case (Cmd.Open(a), State.Empty) if a > 0      => Result.succeed(Chunk(Evt.Opened(a)))
+        case (Cmd.Open(a), State.Empty)               => Result.fail(Rej.InvalidAmount(a))
+        case (Cmd.Deposit(a), State.Open(_)) if a > 0 => Result.succeed(Chunk(Evt.Deposited(a)))
+        case (Cmd.Deposit(a), State.Open(_))          => Result.fail(Rej.InvalidAmount(a))
         case (Cmd.DoubleDeposit(a, b), State.Open(_)) =>
-          Right(Chunk(Evt.Deposited(a), Evt.Deposited(b)))
-        case (Cmd.Close, State.Open(_))   => Right(Chunk(Evt.Closed))
-        case (Cmd.Close, State.Closed(_)) => Right(Chunk.empty)
-        case _                            => Left(Rej.NotOpen),
+          Result.succeed(Chunk(Evt.Deposited(a), Evt.Deposited(b)))
+        case (Cmd.Close, State.Open(_))   => Result.succeed(Chunk(Evt.Closed))
+        case (Cmd.Close, State.Closed(_)) => Result.succeed(Chunk.empty)
+        case _                            => Result.fail(Rej.NotOpen),
     evolve = (st, ev) =>
       (st, ev) match
         case (_, Evt.Opened(a))                => State.Open(a)
@@ -66,29 +67,30 @@ class DeciderSpecTest extends Test[Any]:
 
       // Separately constructed equal values match
       val expectedCopy = Chunk(Evt.Deposited(10), Evt.Deposited(20))
-      assert(res.thenEvents(expectedCopy) == Right(res))
+      assert(res.thenEvents(expectedCopy) == Result.Success(res))
 
       // Reordered events fail with EventsMismatch carrying both expected and actual
       val reordered = Chunk(Evt.Deposited(20), Evt.Deposited(10))
       res.thenEvents(reordered) match
-        case Left(BddAssertionError.EventsMismatch(exp, act)) =>
+        case Result.Failure(BddAssertionError.EventsMismatch(exp, act)) =>
           assert(exp.contains("Deposited(20)") && act.contains("Deposited(10)"))
         case other =>
           fail(s"expected EventsMismatch, got $other")
 
       // thenNoEvents fails with UnexpectedEvents; thenRejected fails with ExpectedRejection
       assert(res.thenNoEvents match
-        case Left(BddAssertionError.UnexpectedEvents(act)) => act.contains("Deposited(10)")
-        case _                                             => false)
+        case Result.Failure(BddAssertionError.UnexpectedEvents(act)) =>
+          act.contains("Deposited(10)")
+        case _ => false)
       assert(res.thenRejected(Rej.NotOpen) match
-        case Left(BddAssertionError.ExpectedRejection(exp, act)) =>
+        case Result.Failure(BddAssertionError.ExpectedRejection(exp, act)) =>
           exp.contains("NotOpen") && act.contains("Deposited(10)")
         case _ => false)
     }
 
     "verifies thenNoEvents and thenRejected across all five BddAssertionError cases" in {
       val closedRes = Given(decider, Chunk(Evt.Opened(100), Evt.Closed)).when(Cmd.Close)
-      assert(closedRes.thenNoEvents == Right(closedRes))
+      assert(closedRes.thenNoEvents == Result.Success(closedRes))
       assert(closedRes.isTerminal)
       assert(closedRes.stateBefore == State.Closed(100))
       assert(closedRes.stateAfter == State.Closed(100))
@@ -98,18 +100,18 @@ class DeciderSpecTest extends Test[Any]:
       assert(rejRes.rejection == Maybe.Present(Rej.InvalidAmount(-5)))
       assert(rejRes.emittedEvents == Maybe.empty)
       assert(rejRes.stateAfter == rejRes.stateBefore)
-      assert(rejRes.thenRejected(Rej.InvalidAmount(-5)) == Right(rejRes))
+      assert(rejRes.thenRejected(Rej.InvalidAmount(-5)) == Result.Success(rejRes))
 
       assert(rejRes.thenRejected(Rej.NotOpen) match
-        case Left(BddAssertionError.RejectionMismatch(exp, act)) =>
+        case Result.Failure(BddAssertionError.RejectionMismatch(exp, act)) =>
           exp.contains("NotOpen") && act.contains("InvalidAmount(-5)")
         case _ => false)
       assert(rejRes.thenEvents(Chunk(Evt.Deposited(5))) match
-        case Left(BddAssertionError.UnexpectedRejection(exp, act)) =>
+        case Result.Failure(BddAssertionError.UnexpectedRejection(exp, act)) =>
           exp.contains("Deposited(5)") && act.contains("InvalidAmount(-5)")
         case _ => false)
       assert(rejRes.thenNoEvents match
-        case Left(BddAssertionError.UnexpectedRejection(_, act)) =>
+        case Result.Failure(BddAssertionError.UnexpectedRejection(_, act)) =>
           act.contains("InvalidAmount(-5)")
         case _ => false)
     }

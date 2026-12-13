@@ -2,6 +2,7 @@ package moonrockz.eventing.sqlite
 
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import kyo.Scope
 import kyo.Span
 import kyo.Structure
@@ -26,29 +27,45 @@ import moonrockz.eventing.Timestamp
 class SqliteRowCodecTest extends Test:
   private val fixedClock: EventClock =
     EventClock.fixed(
-      Timestamp.parse(1_700_000_000_000L).fold(e => throw new AssertionError(e.toString), identity)
+      Timestamp
+        .parse(1_700_000_000_000L)
+        .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
     )
 
   private def mustStreamId(raw: String): StreamId =
-    StreamId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    StreamId
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustStreamType(raw: String): StreamType =
-    StreamType.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    StreamType
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustEventId(raw: String): EventId =
-    EventId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    EventId
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustEventType(raw: String): EventType =
-    EventType.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    EventType
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustContentType(raw: String): ContentType =
-    ContentType.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    ContentType
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustCorrelationId(raw: String): CorrelationId =
-    CorrelationId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    CorrelationId
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   private def mustCausationId(raw: String): CausationId =
-    CausationId.parse(raw).fold(e => throw new AssertionError(e.toString), identity)
+    CausationId
+      .parse(raw)
+      .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
 
   "SqliteRowCodec round-trips and canonicalization" - {
     "round-trips JSON, empty Binary, non-empty Binary, metadata, and >2^53-1 64-bit integers losslessly" in {
@@ -184,8 +201,8 @@ class SqliteRowCodecTest extends Test:
       badPayloads.foreach { p =>
         val res = SqliteRowCodec.encodePayload(p)
         assert(res match
-          case Left(EventStoreError.CodecError(CodecError.EncodeFailed(_))) => true
-          case _                                                            => false)
+          case Result.Failure(EventStoreError.CodecError(CodecError.EncodeFailed(_))) => true
+          case _                                                                      => false)
       }
 
       // Lone surrogate in scalar identifier column or custom metadata
@@ -199,18 +216,20 @@ class SqliteRowCodecTest extends Test:
         badStreamId,
         Maybe.empty,
         moonrockz.eventing.StreamVersion.first,
-        Timestamp.parse(0L).fold(e => throw new AssertionError(e.toString), identity),
+        Timestamp
+          .parse(0L)
+          .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause),
         ev
       )
       assert(idRes match
-        case Left(EventStoreError.CodecError(CodecError.EncodeFailed(_))) => true
-        case _                                                            => false)
+        case Result.Failure(EventStoreError.CodecError(CodecError.EncodeFailed(_))) => true
+        case _                                                                      => false)
 
       val badMetaRes =
         SqliteRowCodec.encodeMetadataJson(EventMetadata(custom = Map("k" -> "v\uDC00")))
       assert(badMetaRes match
-        case Left(EventStoreError.CodecError(CodecError.EncodeFailed(_))) => true
-        case _                                                            => false)
+        case Result.Failure(EventStoreError.CodecError(CodecError.EncodeFailed(_))) => true
+        case _                                                                      => false)
     }
 
     "rejects non-RFC-8259 syntax and duplicate decoded keys on corrupt stored rows with StorageError" in {
@@ -225,20 +244,20 @@ class SqliteRowCodecTest extends Test:
       badJsonTexts.foreach { bad =>
         val res = SqliteRowCodec.decodePayload("json", None, Some(bad), None)
         assert(res match
-          case Left(EventStoreError.StorageError(_)) => true
-          case _                                     => false)
+          case Result.Failure(EventStoreError.StorageError(_)) => true
+          case _                                               => false)
       }
       val badKind = SqliteRowCodec.decodePayload("xml", None, Some("{}"), None)
       assert(badKind match
-        case Left(EventStoreError.StorageError(_)) => true
-        case _                                     => false)
+        case Result.Failure(EventStoreError.StorageError(_)) => true
+        case _                                               => false)
 
       // Corrupt metadata_json: non-object, non-string entry, duplicate key
       val badMetas = List("[]", "{\"k\":123}", "{\"k\":\"a\",\"\\u006b\":\"b\"}")
       badMetas.foreach { raw =>
         assert(SqliteRowCodec.decodeMetadata(None, None, raw) match
-          case Left(EventStoreError.StorageError(_)) => true
-          case _                                     => false)
+          case Result.Failure(EventStoreError.StorageError(_)) => true
+          case _                                               => false)
       }
       assert(true)
     }
@@ -263,19 +282,19 @@ class SqliteRowCodecTest extends Test:
       val rec512 = nestRecord(SqliteRowCodec.maxJsonDepth)
       val rec513 = nestRecord(SqliteRowCodec.maxJsonDepth + 1)
 
-      assert(SqliteRowCodec.validatePersistableJson(arr512).isRight)
-      assert(SqliteRowCodec.validatePersistableJson(rec512).isRight)
+      assert(SqliteRowCodec.validatePersistableJson(arr512).isSuccess)
+      assert(SqliteRowCodec.validatePersistableJson(rec512).isSuccess)
       assert(SqliteRowCodec.validatePersistableJson(arr513) match
-        case Left(EventStoreError.CodecError(CodecError.EncodeFailed(_))) => true
-        case _                                                            => false)
+        case Result.Failure(EventStoreError.CodecError(CodecError.EncodeFailed(_))) => true
+        case _                                                                      => false)
       assert(SqliteRowCodec.validatePersistableJson(rec513) match
-        case Left(EventStoreError.CodecError(CodecError.EncodeFailed(_))) => true
-        case _                                                            => false)
+        case Result.Failure(EventStoreError.CodecError(CodecError.EncodeFailed(_))) => true
+        case _                                                                      => false)
 
       val raw512 = "[" * SqliteRowCodec.maxJsonDepth + "]" * SqliteRowCodec.maxJsonDepth
       val raw513 = "[" * (SqliteRowCodec.maxJsonDepth + 1) + "]" * (SqliteRowCodec.maxJsonDepth + 1)
-      assert(SqliteRowCodec.validateStrictJsonText(raw512).isRight)
-      assert(SqliteRowCodec.validateStrictJsonText(raw513).isLeft)
+      assert(SqliteRowCodec.validateStrictJsonText(raw512).isSuccess)
+      assert(SqliteRowCodec.validateStrictJsonText(raw513).isFailure)
 
       // Lone surrogate in Snapshot.streamId and Payload.Binary contentType
       val badSnap = moonrockz.eventing.Snapshot(
@@ -283,15 +302,17 @@ class SqliteRowCodecTest extends Test:
         streamVersion = moonrockz.eventing.StreamVersion.first,
         schemaVersion = SchemaVersion.first,
         payload = Payload.Json(Structure.Value.Null),
-        recordedAt = Timestamp.parse(0L).fold(e => throw new AssertionError(e.toString), identity)
+        recordedAt = Timestamp
+          .parse(0L)
+          .fold(v => v, e => throw new AssertionError(e.toString), cause => throw cause)
       )
       assert(SqliteRowCodec.encodeSnapshotRow(badSnap) match
-        case Left(EventStoreError.CodecError(CodecError.EncodeFailed(_))) => true
-        case _                                                            => false)
+        case Result.Failure(EventStoreError.CodecError(CodecError.EncodeFailed(_))) => true
+        case _                                                                      => false)
       val badBinPayload = Payload.Binary(Chunk.empty, mustContentType("application/x-\uDC00"))
       assert(SqliteRowCodec.encodePayload(badBinPayload) match
-        case Left(EventStoreError.CodecError(CodecError.EncodeFailed(_))) => true
-        case _                                                            => false)
+        case Result.Failure(EventStoreError.CodecError(CodecError.EncodeFailed(_))) => true
+        case _                                                                      => false)
     }
   }
 end SqliteRowCodecTest

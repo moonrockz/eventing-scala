@@ -1,5 +1,6 @@
 package moonrockz.eventing
 
+import kyo.Result
 import kyo.test.*
 
 class StreamIdTest extends Test[Any]:
@@ -39,12 +40,12 @@ class StreamIdTest extends Test[Any]:
       val maxAscii = "x" * 256
       val maxSurrogates = "\ud83d\ude00" * 128
 
-      assert(single.map(_.value) == Right("a"))
-      assert(typical.map(_.value) == Right("account-42"))
-      assert(internalSpace.map(_.value) == Right("account 42~"))
-      assert(StreamId.parse(maxAscii).map(_.value) == Right(maxAscii))
+      assert(single.map(_.value) == Result.Success("a"))
+      assert(typical.map(_.value) == Result.Success("account-42"))
+      assert(internalSpace.map(_.value) == Result.Success("account 42~"))
+      assert(StreamId.parse(maxAscii).map(_.value) == Result.Success(maxAscii))
       assert(maxSurrogates.length == 256)
-      assert(StreamId.parse(maxSurrogates).map(_.value) == Right(maxSurrogates))
+      assert(StreamId.parse(maxSurrogates).map(_.value) == Result.Success(maxSurrogates))
     }
 
     "orders shorter text first and equal lengths by UTF-16 code units" in {
@@ -61,14 +62,14 @@ class StreamIdTest extends Test[Any]:
           idB <- b
         yield (ord.compare(idZ, idAa) < 0, ord.compare(idA, idB) < 0)
 
-      assert(result == Right((true, true)))
+      assert(result == Result.Success((true, true)))
     }
 
     "rejects empty and whitespace-only strings" in {
       val inputs = "" :: "   " :: "\t\n\r " :: allSourceWhitespaces
       inputs.foreach { input =>
         assert(
-          StreamId.parse(input) == Left(
+          StreamId.parse(input) == Result.Failure(
             IdentifierError(IdentifierKind.StreamId, input, IdentifierRule.Empty)
           )
         )
@@ -81,7 +82,7 @@ class StreamIdTest extends Test[Any]:
         val trailing = s"a$ws"
         val both = s"${ws}a$ws"
         assert(
-          StreamId.parse(leading) == Left(
+          StreamId.parse(leading) == Result.Failure(
             IdentifierError(
               IdentifierKind.StreamId,
               leading,
@@ -90,7 +91,7 @@ class StreamIdTest extends Test[Any]:
           )
         )
         assert(
-          StreamId.parse(trailing) == Left(
+          StreamId.parse(trailing) == Result.Failure(
             IdentifierError(
               IdentifierKind.StreamId,
               trailing,
@@ -99,7 +100,7 @@ class StreamIdTest extends Test[Any]:
           )
         )
         assert(
-          StreamId.parse(both) == Left(
+          StreamId.parse(both) == Result.Failure(
             IdentifierError(
               IdentifierKind.StreamId,
               both,
@@ -114,7 +115,7 @@ class StreamIdTest extends Test[Any]:
       val inputs = List("a\u0000b", "a\u001fb", "a\nb", "a\tb", "a\u007fb")
       inputs.foreach { input =>
         assert(
-          StreamId.parse(input) == Left(
+          StreamId.parse(input) == Result.Failure(
             IdentifierError(
               IdentifierKind.StreamId,
               input,
@@ -129,7 +130,7 @@ class StreamIdTest extends Test[Any]:
       val tooLongAscii = "x" * 257
       val tooLongSurrogates = ("\ud83d\ude00" * 128) + "a"
       assert(
-        StreamId.parse(tooLongAscii) == Left(
+        StreamId.parse(tooLongAscii) == Result.Failure(
           IdentifierError(
             IdentifierKind.StreamId,
             tooLongAscii,
@@ -138,7 +139,7 @@ class StreamIdTest extends Test[Any]:
         )
       )
       assert(
-        StreamId.parse(tooLongSurrogates) == Left(
+        StreamId.parse(tooLongSurrogates) == Result.Failure(
           IdentifierError(
             IdentifierKind.StreamId,
             tooLongSurrogates,
@@ -154,12 +155,12 @@ class StreamIdTest extends Test[Any]:
       val ctrlOverlong = s"a\u0000${"x" * 260}"
 
       assert(
-        StreamId.parse(emptyOverlong) == Left(
+        StreamId.parse(emptyOverlong) == Result.Failure(
           IdentifierError(IdentifierKind.StreamId, emptyOverlong, IdentifierRule.Empty)
         )
       )
       assert(
-        StreamId.parse(wsWithCtrlOverlong) == Left(
+        StreamId.parse(wsWithCtrlOverlong) == Result.Failure(
           IdentifierError(
             IdentifierKind.StreamId,
             wsWithCtrlOverlong,
@@ -168,7 +169,7 @@ class StreamIdTest extends Test[Any]:
         )
       )
       assert(
-        StreamId.parse(ctrlOverlong) == Left(
+        StreamId.parse(ctrlOverlong) == Result.Failure(
           IdentifierError(
             IdentifierKind.StreamId,
             ctrlOverlong,

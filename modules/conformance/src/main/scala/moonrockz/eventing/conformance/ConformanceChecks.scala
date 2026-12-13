@@ -61,25 +61,25 @@ object ConformanceChecks:
       decide = (cmd, state) =>
         (cmd, state) match
           case (BankCommand.Open(amt), BankState.Empty) =>
-            Right(Chunk(BankEvent.Opened(amt)))
+            Result.succeed(Chunk(BankEvent.Opened(amt)))
           case (BankCommand.Open(_), _) =>
-            Left(BankRejection.AlreadyOpen)
+            Result.fail(BankRejection.AlreadyOpen)
           case (BankCommand.Deposit(amt), BankState.Open(_)) =>
-            Right(Chunk(BankEvent.Deposited(amt, "USD")))
+            Result.succeed(Chunk(BankEvent.Deposited(amt, "USD")))
           case (BankCommand.Deposit(_), _) =>
-            Left(BankRejection.NotOpen)
+            Result.fail(BankRejection.NotOpen)
           case (BankCommand.Withdraw(amt), BankState.Open(bal)) if amt <= bal =>
-            Right(Chunk(BankEvent.Withdrawn(amt)))
+            Result.succeed(Chunk(BankEvent.Withdrawn(amt)))
           case (BankCommand.Withdraw(amt), BankState.Open(bal)) =>
-            Left(BankRejection.InsufficientFunds(bal, amt))
+            Result.fail(BankRejection.InsufficientFunds(bal, amt))
           case (BankCommand.Withdraw(_), _) =>
-            Left(BankRejection.NotOpen)
+            Result.fail(BankRejection.NotOpen)
           case (BankCommand.Close, BankState.Open(_)) =>
-            Right(Chunk(BankEvent.Closed))
+            Result.succeed(Chunk(BankEvent.Closed))
           case (BankCommand.Close, BankState.Closed(_)) =>
-            Right(Chunk.empty)
+            Result.succeed(Chunk.empty)
           case (BankCommand.Close, BankState.Empty) =>
-            Left(BankRejection.NotOpen),
+            Result.fail(BankRejection.NotOpen),
       evolve = (state, evt) =>
         (state, evt) match
           case (_, BankEvent.Opened(amt))                     => BankState.Open(amt)
@@ -104,16 +104,15 @@ object ConformanceChecks:
           case BankEvent.Closed            => BalanceView(view.balance, view.eventCount + 1)
     )
 
-  private def parseOrFail[A, E](either: Either[E, A]): A < Abort[EventStoreError] =
-    either match
-      case Right(value) => value
-      case Left(err)    =>
-        Abort.fail(EventStoreError.StorageError(s"conformance fixture construction failed: $err"))
+  private def parseOrFail[A, E](result: Result[E, A]): A < Abort[EventStoreError] =
+    Abort.get(
+      result.mapFailure(err =>
+        EventStoreError.StorageError(s"conformance fixture construction failed: $err")
+      )
+    )
 
-  private def liftCodec[A](either: Either[CodecError, A]): A < Abort[EventStoreError] =
-    either match
-      case Right(value) => value
-      case Left(err)    => Abort.fail(EventStoreError.CodecError(err))
+  private def liftCodec[A](result: Result[CodecError, A]): A < Abort[EventStoreError] =
+    Abort.get(result.mapFailure(EventStoreError.CodecError(_)))
 
   private def parseStreamId(raw: String): StreamId < Abort[EventStoreError] =
     parseOrFail(StreamId.parse(raw))
@@ -160,7 +159,7 @@ object ConformanceChecks:
       val eventCodec: EventCodec[BankEvent] = EventCodec.instance(
         encode = {
           case BankEvent.Opened(amt) =>
-            Right(
+            Result.succeed(
               EncodedEvent(
                 openedType,
                 payload = Payload.Json(
@@ -169,8 +168,8 @@ object ConformanceChecks:
               )
             )
           case BankEvent.Deposited(amt, currency) =>
-            SchemaVersion.first.next.left
-              .map(err => CodecError.EncodeFailed(err.toString))
+            SchemaVersion.first.next
+              .mapFailure(err => CodecError.EncodeFailed(err.toString))
               .map { v2 =>
                 EncodedEvent(
                   depositedV2Type,
@@ -186,7 +185,7 @@ object ConformanceChecks:
                 )
               }
           case BankEvent.Withdrawn(amt) =>
-            Right(
+            Result.succeed(
               EncodedEvent(
                 withdrawnType,
                 payload = Payload.Json(
@@ -195,7 +194,7 @@ object ConformanceChecks:
               )
             )
           case BankEvent.Closed =>
-            Right(
+            Result.succeed(
               EncodedEvent(closedType, payload = Payload.Json(Structure.Value.Record(Chunk.empty)))
             )
         },
@@ -206,25 +205,29 @@ object ConformanceChecks:
                 .collectFirst { case ("amount", Structure.Value.Integer(v)) =>
                   BankEvent.Opened(v.toInt)
                 }
-                .toRight(CodecError.MalformedPayload(t, "missing amount"))
+                .fold[Result[CodecError, BankEvent]](
+                  Result.fail(CodecError.MalformedPayload(t, "missing amount"))
+                )(Result.succeed)
             case (t, Payload.Json(Structure.Value.Record(fields))) if t == depositedV2Type =>
               val amtOpt = fields.collectFirst { case ("amount", Structure.Value.Integer(v)) =>
                 v.toInt
               }
               val curOpt = fields.collectFirst { case ("currency", Structure.Value.Str(c)) => c }
               (amtOpt, curOpt) match
-                case (Some(a), Some(c)) => Right(BankEvent.Deposited(a, c))
-                case _ => Left(CodecError.MalformedPayload(t, "missing deposit fields"))
+                case (Some(a), Some(c)) => Result.succeed(BankEvent.Deposited(a, c))
+                case _ => Result.fail(CodecError.MalformedPayload(t, "missing deposit fields"))
             case (t, Payload.Json(Structure.Value.Record(fields))) if t == withdrawnType =>
               fields
                 .collectFirst { case ("amount", Structure.Value.Integer(v)) =>
                   BankEvent.Withdrawn(v.toInt)
                 }
-                .toRight(CodecError.MalformedPayload(t, "missing amount"))
+                .fold[Result[CodecError, BankEvent]](
+                  Result.fail(CodecError.MalformedPayload(t, "missing amount"))
+                )(Result.succeed)
             case (t, Payload.Json(_)) if t == closedType =>
-              Right(BankEvent.Closed)
+              Result.succeed(BankEvent.Closed)
             case (t, _) =>
-              Left(CodecError.UnknownEventType(t))
+              Result.fail(CodecError.UnknownEventType(t))
       )
 
       val upcaster: Upcaster = Upcaster.forEventType(
@@ -246,20 +249,22 @@ object ConformanceChecks:
                     )
                   )
                 }
-                .toRight(CodecError.UpcastFailed(depositedV1Type, "missing v1 amount"))
+                .fold[Result[CodecError, (EventType, Payload)]](
+                  Result.fail(CodecError.UpcastFailed(depositedV1Type, "missing v1 amount"))
+                )(Result.succeed)
             case _ =>
-              Left(CodecError.UpcastFailed(depositedV1Type, "expected JSON record"))
+              Result.fail(CodecError.UpcastFailed(depositedV1Type, "expected JSON record"))
       )
 
       def makeStateCodec(schemaVer: SchemaVersion): SnapshotCodec[BankState] =
         SnapshotCodec.instance[BankState](schemaVersion = schemaVer)(
           encode = {
             case BankState.Empty =>
-              Right(
+              Result.succeed(
                 Payload.Json(Structure.Value.Record(Chunk("kind" -> Structure.Value.Str("empty"))))
               )
             case BankState.Open(b) =>
-              Right(
+              Result.succeed(
                 Payload.Json(
                   Structure.Value.Record(
                     Chunk(
@@ -270,7 +275,7 @@ object ConformanceChecks:
                 )
               )
             case BankState.Closed(b) =>
-              Right(
+              Result.succeed(
                 Payload.Json(
                   Structure.Value.Record(
                     Chunk(
@@ -284,30 +289,34 @@ object ConformanceChecks:
           decode = {
             case Payload.Json(Structure.Value.Record(fields)) =>
               fields.collectFirst { case ("kind", Structure.Value.Str(k)) => k } match
-                case Some("empty") => Right(BankState.Empty)
+                case Some("empty") => Result.succeed(BankState.Empty)
                 case Some("open")  =>
                   fields
                     .collectFirst { case ("balance", Structure.Value.Integer(b)) =>
                       BankState.Open(b.toInt)
                     }
-                    .toRight(CodecError.MalformedPayload(openedType, "missing open balance"))
+                    .fold[Result[CodecError, BankState]](
+                      Result.fail(CodecError.MalformedPayload(openedType, "missing open balance"))
+                    )(Result.succeed)
                 case Some("closed") =>
                   fields
                     .collectFirst { case ("balance", Structure.Value.Integer(b)) =>
                       BankState.Closed(b.toInt)
                     }
-                    .toRight(CodecError.MalformedPayload(openedType, "missing closed balance"))
+                    .fold[Result[CodecError, BankState]](
+                      Result.fail(CodecError.MalformedPayload(openedType, "missing closed balance"))
+                    )(Result.succeed)
                 case _ =>
-                  Left(CodecError.MalformedPayload(openedType, "unknown snapshot kind"))
+                  Result.fail(CodecError.MalformedPayload(openedType, "unknown snapshot kind"))
             case _ =>
-              Left(CodecError.MalformedPayload(openedType, "expected JSON record"))
+              Result.fail(CodecError.MalformedPayload(openedType, "expected JSON record"))
           }
         )
 
       def makeViewCodec(schemaVer: SchemaVersion): SnapshotCodec[BalanceView] =
         SnapshotCodec.instance[BalanceView](schemaVersion = schemaVer)(
           encode = v =>
-            Right(
+            Result.succeed(
               Payload.Json(
                 Structure.Value.Record(
                   Chunk(
@@ -324,10 +333,11 @@ object ConformanceChecks:
               val cOpt =
                 fields.collectFirst { case ("eventCount", Structure.Value.Integer(c)) => c.toInt }
               (bOpt, cOpt) match
-                case (Some(b), Some(c)) => Right(BalanceView(b, c))
-                case _ => Left(CodecError.MalformedPayload(openedType, "missing view fields"))
+                case (Some(b), Some(c)) => Result.succeed(BalanceView(b, c))
+                case _                  =>
+                  Result.fail(CodecError.MalformedPayload(openedType, "missing view fields"))
             case _ =>
-              Left(CodecError.MalformedPayload(openedType, "expected JSON record"))
+              Result.fail(CodecError.MalformedPayload(openedType, "expected JSON record"))
           }
         )
 
@@ -664,7 +674,7 @@ object ConformanceChecks:
                   if page.size < 2 then nextPages
                   else
                     page.lastOption.map(_.streamVersion.next) match
-                      case Some(Right(nextVer)) =>
+                      case Some(Result.Success(nextVer)) =>
                         fromVer.foreach { prev =>
                           ca.check(
                             nextVer.toLong > prev.toLong,

@@ -1,6 +1,7 @@
 package moonrockz.eventing
 
 import kyo.Maybe
+import kyo.Result
 
 /** Identifies which strictly positive numeric primitive failed parsing or overflowed. */
 enum NumericKind:
@@ -22,18 +23,18 @@ object StreamVersion:
   val first: StreamVersion = 1L
 
   /** Parses a raw `Long` into a `StreamVersion`, rejecting zero and negative values. */
-  def parse(raw: Long): Either[NonPositiveError, StreamVersion] =
-    if raw <= 0L then Left(NonPositiveError(NumericKind.StreamVersion, raw))
-    else Right(raw)
+  def parse(raw: Long): Result[NonPositiveError, StreamVersion] =
+    if raw <= 0L then Result.fail(NonPositiveError(NumericKind.StreamVersion, raw))
+    else Result.succeed(raw)
 
   extension (version: StreamVersion)
     /** Returns the underlying strictly positive `Long` value. */
     def toLong: Long = version
 
     /** Returns the next consecutive `StreamVersion`, or `OverflowError` at `Long.MaxValue`. */
-    def next: Either[OverflowError, StreamVersion] =
-      if version == Long.MaxValue then Left(OverflowError(NumericKind.StreamVersion))
-      else Right(version + 1L)
+    def next: Result[OverflowError, StreamVersion] =
+      if version == Long.MaxValue then Result.fail(OverflowError(NumericKind.StreamVersion))
+      else Result.succeed(version + 1L)
 
   /** Orders `StreamVersion` values in ascending numeric order. */
   given Ordering[StreamVersion] = Ordering.Long
@@ -47,18 +48,18 @@ object GlobalPosition:
   val first: GlobalPosition = 1L
 
   /** Parses a raw `Long` into a `GlobalPosition`, rejecting zero and negative values. */
-  def parse(raw: Long): Either[NonPositiveError, GlobalPosition] =
-    if raw <= 0L then Left(NonPositiveError(NumericKind.GlobalPosition, raw))
-    else Right(raw)
+  def parse(raw: Long): Result[NonPositiveError, GlobalPosition] =
+    if raw <= 0L then Result.fail(NonPositiveError(NumericKind.GlobalPosition, raw))
+    else Result.succeed(raw)
 
   extension (position: GlobalPosition)
     /** Returns the underlying strictly positive `Long` value. */
     def toLong: Long = position
 
     /** Returns the next consecutive `GlobalPosition`, or `OverflowError` at `Long.MaxValue`. */
-    def next: Either[OverflowError, GlobalPosition] =
-      if position == Long.MaxValue then Left(OverflowError(NumericKind.GlobalPosition))
-      else Right(position + 1L)
+    def next: Result[OverflowError, GlobalPosition] =
+      if position == Long.MaxValue then Result.fail(OverflowError(NumericKind.GlobalPosition))
+      else Result.succeed(position + 1L)
 
   /** Orders `GlobalPosition` values in ascending numeric order. */
   given Ordering[GlobalPosition] = Ordering.Long
@@ -72,18 +73,18 @@ object SchemaVersion:
   val first: SchemaVersion = 1
 
   /** Parses a raw `Int` into a `SchemaVersion`, rejecting zero and negative values. */
-  def parse(raw: Int): Either[NonPositiveError, SchemaVersion] =
-    if raw <= 0 then Left(NonPositiveError(NumericKind.SchemaVersion, raw.toLong))
-    else Right(raw)
+  def parse(raw: Int): Result[NonPositiveError, SchemaVersion] =
+    if raw <= 0 then Result.fail(NonPositiveError(NumericKind.SchemaVersion, raw.toLong))
+    else Result.succeed(raw)
 
   extension (version: SchemaVersion)
     /** Returns the underlying strictly positive `Int` value. */
     def toInt: Int = version
 
     /** Returns the next consecutive `SchemaVersion`, or `OverflowError` at `Int.MaxValue`. */
-    def next: Either[OverflowError, SchemaVersion] =
-      if version == Int.MaxValue then Left(OverflowError(NumericKind.SchemaVersion))
-      else Right(version + 1)
+    def next: Result[OverflowError, SchemaVersion] =
+      if version == Int.MaxValue then Result.fail(OverflowError(NumericKind.SchemaVersion))
+      else Result.succeed(version + 1)
 
   /** Orders `SchemaVersion` values in ascending numeric order. */
   given Ordering[SchemaVersion] = Ordering.Int
@@ -97,18 +98,18 @@ object SnapshotVersion:
   val first: SnapshotVersion = 1L
 
   /** Parses a raw `Long` into a `SnapshotVersion`, rejecting zero and negative values. */
-  def parse(raw: Long): Either[NonPositiveError, SnapshotVersion] =
-    if raw <= 0L then Left(NonPositiveError(NumericKind.SnapshotVersion, raw))
-    else Right(raw)
+  def parse(raw: Long): Result[NonPositiveError, SnapshotVersion] =
+    if raw <= 0L then Result.fail(NonPositiveError(NumericKind.SnapshotVersion, raw))
+    else Result.succeed(raw)
 
   extension (version: SnapshotVersion)
     /** Returns the underlying strictly positive `Long` value. */
     def toLong: Long = version
 
     /** Returns the next consecutive `SnapshotVersion`, or `OverflowError` at `Long.MaxValue`. */
-    def next: Either[OverflowError, SnapshotVersion] =
-      if version == Long.MaxValue then Left(OverflowError(NumericKind.SnapshotVersion))
-      else Right(version + 1L)
+    def next: Result[OverflowError, SnapshotVersion] =
+      if version == Long.MaxValue then Result.fail(OverflowError(NumericKind.SnapshotVersion))
+      else Result.succeed(version + 1L)
 
   /** Orders `SnapshotVersion` values in ascending numeric order. */
   given Ordering[SnapshotVersion] = Ordering.Long
@@ -122,18 +123,18 @@ object BatchSize:
   val first: BatchSize = 1
 
   /** Parses a raw `Int` into a `BatchSize`, rejecting zero and negative values. */
-  def parse(raw: Int): Either[NonPositiveError, BatchSize] =
-    if raw <= 0 then Left(NonPositiveError(NumericKind.BatchSize, raw.toLong))
-    else Right(raw)
+  def parse(raw: Int): Result[NonPositiveError, BatchSize] =
+    if raw <= 0 then Result.fail(NonPositiveError(NumericKind.BatchSize, raw.toLong))
+    else Result.succeed(raw)
 
   extension (size: BatchSize)
     /** Returns the underlying strictly positive `Int` value. */
     def toInt: Int = size
 
     /** Returns the next consecutive `BatchSize`, or `OverflowError` at `Int.MaxValue`. */
-    def next: Either[OverflowError, BatchSize] =
-      if size == Int.MaxValue then Left(OverflowError(NumericKind.BatchSize))
-      else Right(size + 1)
+    def next: Result[OverflowError, BatchSize] =
+      if size == Int.MaxValue then Result.fail(OverflowError(NumericKind.BatchSize))
+      else Result.succeed(size + 1)
 
   /** Orders `BatchSize` values in ascending numeric order. */
   given Ordering[BatchSize] = Ordering.Int

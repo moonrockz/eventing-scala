@@ -26,39 +26,33 @@ class FakeIdbConformanceTest extends EventStoreConformanceSuite:
 
   private val dbCounter = new AtomicInteger(0)
 
-  private def mustDbName(s: String): IndexedDbName =
-    IndexedDbName.parse(s) match
-      case Right(v) => v
-      case Left(e)  => throw new AssertionError(e.toString)
+  private def mustOk[E, A](res: Result[E, A]): A =
+    res match
+      case Result.Success(v) => v
+      case Result.Failure(e) => throw new AssertionError(e.toString)
+      case Result.Panic(ex)  => throw new AssertionError(ex.toString, ex)
 
-  private def mustStreamId(s: String): StreamId =
-    StreamId.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustDbName(s: String): IndexedDbName = mustOk(IndexedDbName.parse(s))
 
-  private def mustStreamType(s: String): StreamType =
-    StreamType.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustStreamId(s: String): StreamId = mustOk(StreamId.parse(s))
 
-  private def mustEventId(s: String): EventId =
-    EventId.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustStreamType(s: String): StreamType = mustOk(StreamType.parse(s))
 
-  private def mustEventType(s: String): EventType =
-    EventType.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustEventId(s: String): EventId = mustOk(EventId.parse(s))
 
-  private def mustContentType(s: String): ContentType =
-    ContentType.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustEventType(s: String): EventType = mustOk(EventType.parse(s))
 
-  private def mustGlobalPos(v: Long): GlobalPosition =
-    GlobalPosition.parse(v).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustContentType(s: String): ContentType = mustOk(ContentType.parse(s))
 
-  private def mustStreamVer(v: Long): StreamVersion =
-    StreamVersion.parse(v).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustGlobalPos(v: Long): GlobalPosition = mustOk(GlobalPosition.parse(v))
 
-  private def mustProjName(s: String): ProjectionName =
-    ProjectionName.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustStreamVer(v: Long): StreamVersion = mustOk(StreamVersion.parse(v))
 
-  private def mustSchemaVer(v: Long): IndexedDbSchemaVersion =
-    IndexedDbSchemaVersion.parse(v) match
-      case Right(ok) => ok
-      case Left(e)   => throw new AssertionError(e.toString)
+  private def mustProjName(s: String): ProjectionName = mustOk(ProjectionName.parse(s))
+
+  private def mustSchemaVer(v: Long): IndexedDbSchemaVersion = mustOk(
+    IndexedDbSchemaVersion.parse(v)
+  )
 
   private val harness: ConformanceHarness[
     IndexedDbEventStore[BrowserIdbBackend],
@@ -72,8 +66,7 @@ class FakeIdbConformanceTest extends EventStoreConformanceSuite:
       cfg <- Abort.get(
         IndexedDbConfig
           .parse(database = mustDbName(nameStr), clock = fakeClock.clock)
-          .left
-          .map(e => EventStoreError.StorageError(e.toString))
+          .mapFailure(e => EventStoreError.StorageError(e.toString))
       )
       store <- IndexedDbStore
         .scoped(cfg, env)
@@ -99,14 +92,8 @@ class FakeIdbConformanceTest extends EventStoreConformanceSuite:
     "persists canonical BigNum JSON, binary slices, metadata, checkpoints, and snapshots across close and reopen" in {
       for
         env <- FakeIdbTestSupport.freshEnv
-        clock <- FakeClock.init(
-          Timestamp
-            .parse(1_700_000_000_000L)
-            .fold(e => throw new AssertionError(e.toString), identity)
-        )
-        cfg = IndexedDbConfig
-          .parse(database = mustDbName("reopen-db"), clock = clock.clock)
-          .fold(e => throw new AssertionError(e.toString), identity)
+        clock <- FakeClock.init(mustOk(Timestamp.parse(1_700_000_000_000L)))
+        cfg = mustOk(IndexedDbConfig.parse(database = mustDbName("reopen-db"), clock = clock.clock))
         // Create a sub-slice of a larger byte array to confirm standalone Uint8Array copy
         backing = Chunk[Byte](97.toByte, 0x00.toByte, 0x7f.toByte, 0xff.toByte, 98.toByte)
         slice = backing.drop(1).take(3)
@@ -120,12 +107,8 @@ class FakeIdbConformanceTest extends EventStoreConformanceSuite:
         )
         binPayload = Payload.Binary(slice, mustContentType("application/octet-stream"))
         meta = EventMetadata(
-          correlationId = Maybe.Present(
-            CorrelationId.parse("corr-r").fold(e => throw new AssertionError(e.toString), identity)
-          ),
-          causationId = Maybe.Present(
-            CausationId.parse("caus-r").fold(e => throw new AssertionError(e.toString), identity)
-          ),
+          correlationId = Maybe.Present(mustOk(CorrelationId.parse("corr-r"))),
+          causationId = Maybe.Present(mustOk(CausationId.parse("caus-r"))),
           custom = Map("env" -> "browser")
         )
         s1 = mustStreamId("acct-reopen")
@@ -199,7 +182,7 @@ class FakeIdbConformanceTest extends EventStoreConformanceSuite:
             .objectStore("eventing_meta")
             .put(sjs.Dynamic.literal(schema_format_version = 1), "schema")
           val keyOne = BrowserIdbBackend.chunkToStandaloneUint8Array(
-            IdbKeys.encodeInt64Key(1L).fold(e => throw new AssertionError(e.toString), identity)
+            mustOk(IdbKeys.encodeInt64Key(1L))
           )
           val moonbitEvent = sjs.Dynamic.literal(
             global_pos_key = keyOne,
@@ -224,9 +207,9 @@ class FakeIdbConformanceTest extends EventStoreConformanceSuite:
         countingClock = EventClock(
           ticks.incrementAndGet.flatMap(_ => EventClock.fromKyoClock.now)
         )
-        cfg = IndexedDbConfig
-          .parse(database = mustDbName("moonbit-v050-db"), clock = countingClock)
-          .fold(e => throw new AssertionError(e.toString), identity)
+        cfg = mustOk(
+          IndexedDbConfig.parse(database = mustDbName("moonbit-v050-db"), clock = countingClock)
+        )
         out <- Clock.withTimeControl { control =>
           for
             _ <- control.set(Instant.fromJava(java.time.Instant.ofEpochMilli(88_888L)))
@@ -345,9 +328,9 @@ class FakeIdbConformanceTest extends EventStoreConformanceSuite:
         // 1. Panicking clock through IndexedDbStore.eventStore.append: skipped on empty/conflict,
         //    fails cleanly with StorageError on admitted append and rolls back atomically.
         panickingClock = EventClock(Sync.defer(throw new IllegalStateException("js-clock-boom")))
-        cfgPanic = IndexedDbConfig
-          .parse(database = mustDbName("panic-js-db"), clock = panickingClock)
-          .fold(e => throw new AssertionError(e.toString), identity)
+        cfgPanic = mustOk(
+          IndexedDbConfig.parse(database = mustDbName("panic-js-db"), clock = panickingClock)
+        )
         panicChecks <- Scope.run {
           for
             ps <- IndexedDbStore.scoped(cfgPanic, env)
@@ -387,20 +370,20 @@ class FakeIdbConformanceTest extends EventStoreConformanceSuite:
         }
         (emptyOk, conflictOk, admittedFail, afterPanic) = panicChecks
         // 2. Interrupted append followed by positional retry recovers deterministically
-        cfg1 = IndexedDbConfig
-          .parse(
+        cfg1 = mustOk(
+          IndexedDbConfig.parse(
             database = mustDbName("life-db"),
             clock = clock.clock,
             schemaVersion = mustSchemaVer(1L)
           )
-          .fold(e => throw new AssertionError(e.toString), identity)
-        cfg2 = IndexedDbConfig
-          .parse(
+        )
+        cfg2 = mustOk(
+          IndexedDbConfig.parse(
             database = mustDbName("life-db"),
             clock = clock.clock,
             schemaVersion = mustSchemaVer(2L)
           )
-          .fold(e => throw new AssertionError(e.toString), identity)
+        )
         store1 <- IndexedDbStore.open(cfg1, env)
         batch = Chunk(
           ProposedEvent(
@@ -438,9 +421,9 @@ class FakeIdbConformanceTest extends EventStoreConformanceSuite:
           ),
           env.idbKeyRange
         )
-        cfgAbn = IndexedDbConfig
-          .parse(database = mustDbName("abn-db"), clock = clock.clock)
-          .fold(e => throw new AssertionError(e.toString), identity)
+        cfgAbn = mustOk(
+          IndexedDbConfig.parse(database = mustDbName("abn-db"), clock = clock.clock)
+        )
         storeAbn <- IndexedDbStore.open(cfgAbn, captureEnv)
         _ <- Sync.defer {
           rawReqRef.get().foreach { req =>

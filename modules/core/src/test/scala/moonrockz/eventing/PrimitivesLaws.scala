@@ -2,6 +2,7 @@ package moonrockz.eventing
 
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import kyo.Structure
 import kyo.test.*
 import kyo.test.prop.*
@@ -146,13 +147,13 @@ class PrimitivesLaws extends PropertyTest[Any]:
             pB <- ProjectionName.parse(b)
           yield
             val roundTrips =
-              sA.value == a && StreamId.parse(sA.value) == Right(sA) &&
-                stA.value == a && StreamType.parse(stA.value) == Right(stA) &&
-                eA.value == a && EventId.parse(eA.value) == Right(eA) &&
-                etA.value == a && EventType.parse(etA.value) == Right(etA) &&
-                coA.value == a && CorrelationId.parse(coA.value) == Right(coA) &&
-                caA.value == a && CausationId.parse(caA.value) == Right(caA) &&
-                pA.value == a && ProjectionName.parse(pA.value) == Right(pA)
+              sA.value == a && StreamId.parse(sA.value) == Result.Success(sA) &&
+                stA.value == a && StreamType.parse(stA.value) == Result.Success(stA) &&
+                eA.value == a && EventId.parse(eA.value) == Result.Success(eA) &&
+                etA.value == a && EventType.parse(etA.value) == Result.Success(etA) &&
+                coA.value == a && CorrelationId.parse(coA.value) == Result.Success(coA) &&
+                caA.value == a && CausationId.parse(caA.value) == Result.Success(caA) &&
+                pA.value == a && ProjectionName.parse(pA.value) == Result.Success(pA)
             val orders =
               Integer.signum(summon[Ordering[StreamId]].compare(sA, sB)) == expectedSign &&
                 Integer.signum(summon[Ordering[StreamType]].compare(stA, stB)) == expectedSign &&
@@ -162,7 +163,7 @@ class PrimitivesLaws extends PropertyTest[Any]:
                 Integer.signum(summon[Ordering[CausationId]].compare(caA, caB)) == expectedSign &&
                 Integer.signum(summon[Ordering[ProjectionName]].compare(pA, pB)) == expectedSign
             roundTrips && orders
-        assert(check == Right(true))
+        assert(check == Result.Success(true))
       }
     }
 
@@ -182,11 +183,11 @@ class PrimitivesLaws extends PropertyTest[Any]:
           yield Integer.signum(summon[Ordering[ContentType]].compare(ctA, ctB)) == expectedSign
         val leftPadded = s"$ws$rawA"
         val rightPadded = s"$rawA$ws"
-        assert(parsedA.map(_.value) == Right(rawA))
+        assert(parsedA.map(_.value) == Result.Success(rawA))
         assert(parsedA.flatMap(ct => ContentType.parse(ct.value)) == parsedA)
-        assert(orderCheck == Right(true))
+        assert(orderCheck == Result.Success(true))
         assert(
-          ContentType.parse(leftPadded) == Left(
+          ContentType.parse(leftPadded) == Result.Failure(
             IdentifierError(
               IdentifierKind.ContentType,
               leftPadded,
@@ -195,7 +196,7 @@ class PrimitivesLaws extends PropertyTest[Any]:
           )
         )
         assert(
-          ContentType.parse(rightPadded) == Left(
+          ContentType.parse(rightPadded) == Result.Failure(
             IdentifierError(
               IdentifierKind.ContentType,
               rightPadded,
@@ -212,7 +213,7 @@ class PrimitivesLaws extends PropertyTest[Any]:
         val withCtrl = s"$prefix$ctrl$suffix"
         val overlong = ("x" * 257) + prefix
 
-        val parsers: List[(IdentifierKind, String => Either[IdentifierError, Any])] = List(
+        val parsers: List[(IdentifierKind, String => Result[IdentifierError, Any])] = List(
           IdentifierKind.StreamId -> StreamId.parse,
           IdentifierKind.StreamType -> StreamType.parse,
           IdentifierKind.EventId -> EventId.parse,
@@ -224,13 +225,13 @@ class PrimitivesLaws extends PropertyTest[Any]:
         )
 
         val allRejected = parsers.forall { case (kind, parse) =>
-          parse(padded) == Left(
+          parse(padded) == Result.Failure(
             IdentifierError(kind, padded, IdentifierRule.SurroundingWhitespace)
           ) &&
-          parse(withCtrl) == Left(
+          parse(withCtrl) == Result.Failure(
             IdentifierError(kind, withCtrl, IdentifierRule.ControlCharacter)
           ) &&
-          parse(overlong) == Left(
+          parse(overlong) == Result.Failure(
             IdentifierError(kind, overlong, IdentifierRule.TooLong(256, overlong.length))
           )
         }
@@ -264,7 +265,7 @@ class PrimitivesLaws extends PropertyTest[Any]:
             summon[Ordering[SnapshotVersion]].compare(snA, snNext) < 0 &&
             summon[Ordering[SnapshotVersion]].compare(SnapshotVersion.first, snA) <= 0 &&
             Integer.signum(summon[Ordering[SnapshotVersion]].compare(snA, snB)) == expectedSign
-        assert(check == Right(true))
+        assert(check == Result.Success(true))
       }
     }
 
@@ -287,28 +288,30 @@ class PrimitivesLaws extends PropertyTest[Any]:
             summon[Ordering[BatchSize]].compare(bsA, bsNext) < 0 &&
             summon[Ordering[BatchSize]].compare(BatchSize.first, bsA) <= 0 &&
             Integer.signum(summon[Ordering[BatchSize]].compare(bsA, bsB)) == expectedSign
-        assert(check == Right(true))
+        assert(check == Result.Success(true))
       }
     }
 
     "non-positive integers are rejected by all positive numeric primitives" - {
       forAll(genNonPositiveLong, genNonPositiveInt) { (badLong, badInt) =>
         val longChecks =
-          StreamVersion.parse(badLong) == Left(
+          StreamVersion.parse(badLong) == Result.Failure(
             NonPositiveError(NumericKind.StreamVersion, badLong)
           ) &&
-            GlobalPosition.parse(badLong) == Left(
+            GlobalPosition.parse(badLong) == Result.Failure(
               NonPositiveError(NumericKind.GlobalPosition, badLong)
             ) &&
-            SnapshotVersion.parse(badLong) == Left(
+            SnapshotVersion.parse(badLong) == Result.Failure(
               NonPositiveError(NumericKind.SnapshotVersion, badLong)
             ) &&
-            (badLong == 0L || Timestamp.parse(badLong) == Left(TimestampError.Negative(badLong)))
+            (badLong == 0L || Timestamp.parse(badLong) == Result.Failure(
+              TimestampError.Negative(badLong)
+            ))
         val intChecks =
-          SchemaVersion.parse(badInt) == Left(
+          SchemaVersion.parse(badInt) == Result.Failure(
             NonPositiveError(NumericKind.SchemaVersion, badInt.toLong)
           ) &&
-            BatchSize.parse(badInt) == Left(
+            BatchSize.parse(badInt) == Result.Failure(
               NonPositiveError(NumericKind.BatchSize, badInt.toLong)
             )
         assert(longChecks && intChecks)
@@ -327,7 +330,7 @@ class PrimitivesLaws extends PropertyTest[Any]:
             ord.compare(base, shifted) <= 0 &&
             shifted.epochMillis == baseRaw + delta &&
             roundTrip == base
-        assert(check == Right(true))
+        assert(check == Result.Success(true))
       }
     }
 
@@ -345,7 +348,7 @@ class PrimitivesLaws extends PropertyTest[Any]:
             ExpectedVersion.StreamExists.matches(Maybe.Present(v1)) &&
             !ExpectedVersion.Exact(v1).matches(Maybe.empty) &&
             ExpectedVersion.Exact(v1).matches(Maybe.Present(v2)) == (v1 == v2)
-        assert(check == Right(true))
+        assert(check == Result.Success(true))
       }
     }
 
@@ -445,7 +448,7 @@ class PrimitivesLaws extends PropertyTest[Any]:
             proposed.payload == payload2 &&
             stored.map(identity) == stored &&
             stored.map(f).map(g) == stored.map(x => g(f(x)))
-        assert(check == Right(true))
+        assert(check == Result.Success(true))
       }
     }
 
@@ -456,7 +459,7 @@ class PrimitivesLaws extends PropertyTest[Any]:
         genSteppableLong,
         genLongRange(0L, 1_000_000L)
       ) { (idText, typeText, verRaw, tsRaw) =>
-        def buildEnvelope(): Either[
+        def buildEnvelope(): Result[
           IdentifierError | NonPositiveError | TimestampError,
           (ProposedEvent, StoredEvent[Payload])
         ] =
@@ -484,7 +487,7 @@ class PrimitivesLaws extends PropertyTest[Any]:
 
         val first = buildEnvelope()
         val second = buildEnvelope()
-        assert(first.isRight && first == second)
+        assert(first.isSuccess && first == second)
       }
     }
   }

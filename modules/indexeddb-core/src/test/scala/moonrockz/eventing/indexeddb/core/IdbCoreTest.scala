@@ -18,42 +18,38 @@ import moonrockz.eventing.*
 
 class IdbCoreTest extends Test:
 
-  private val fixedTs: Timestamp =
-    Timestamp.parse(1_700_000_000_000L).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustOk[E, A](res: Result[E, A]): A =
+    res match
+      case Result.Success(v) => v
+      case Result.Failure(e) => throw new AssertionError(e.toString)
+      case Result.Panic(ex)  => throw new AssertionError(ex.toString, ex)
+
+  private val fixedTs: Timestamp = mustOk(Timestamp.parse(1_700_000_000_000L))
   private val fixedClock: EventClock = EventClock.fixed(fixedTs)
 
-  private def mustDbName(s: String): IndexedDbName =
-    IndexedDbName.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustDbName(s: String): IndexedDbName = mustOk(IndexedDbName.parse(s))
 
-  private def mustStoreName(s: String): ObjectStoreName =
-    ObjectStoreName.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustStoreName(s: String): ObjectStoreName = mustOk(ObjectStoreName.parse(s))
 
-  private def mustSchemaVer(v: Long): IndexedDbSchemaVersion =
-    IndexedDbSchemaVersion.parse(v).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustSchemaVer(v: Long): IndexedDbSchemaVersion = mustOk(
+    IndexedDbSchemaVersion.parse(v)
+  )
 
-  private def mustChannel(s: String): BroadcastChannelName =
-    BroadcastChannelName.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustChannel(s: String): BroadcastChannelName = mustOk(BroadcastChannelName.parse(s))
 
-  private def mustStreamId(s: String): StreamId =
-    StreamId.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustStreamId(s: String): StreamId = mustOk(StreamId.parse(s))
 
-  private def mustStreamType(s: String): StreamType =
-    StreamType.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustStreamType(s: String): StreamType = mustOk(StreamType.parse(s))
 
-  private def mustEventId(s: String): EventId =
-    EventId.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustEventId(s: String): EventId = mustOk(EventId.parse(s))
 
-  private def mustEventType(s: String): EventType =
-    EventType.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustEventType(s: String): EventType = mustOk(EventType.parse(s))
 
-  private def mustContentType(s: String): ContentType =
-    ContentType.parse(s).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustContentType(s: String): ContentType = mustOk(ContentType.parse(s))
 
-  private def mustGlobalPos(v: Long): GlobalPosition =
-    GlobalPosition.parse(v).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustGlobalPos(v: Long): GlobalPosition = mustOk(GlobalPosition.parse(v))
 
-  private def mustStreamVer(v: Long): StreamVersion =
-    StreamVersion.parse(v).fold(e => throw new AssertionError(e.toString), identity)
+  private def mustStreamVer(v: Long): StreamVersion = mustOk(StreamVersion.parse(v))
 
   private def sampleEventRecord(
       gp: Long,
@@ -74,50 +70,58 @@ class IdbCoreTest extends Test:
       metadata = EventMetadata.empty,
       data = Payload.Json(Structure.Value.Integer(gp))
     )
-    IdbEventRecord.fromStoredEvent(ev).fold(e => throw new AssertionError(e.toString), identity)
+    mustOk(IdbEventRecord.fromStoredEvent(ev))
 
   "IndexedDB configuration domain types" - {
     "rejects empty names, control characters, reserved store names, out-of-range versions, and duplicate stores" in {
-      assert(IndexedDbName.parse("") == Left(IndexedDbConfigError.EmptyName("database")))
+      assert(IndexedDbName.parse("") == Result.fail(IndexedDbConfigError.EmptyName("database")))
       assert(
-        IndexedDbName.parse("bad\u0000name") == Left(
+        IndexedDbName.parse("bad\u0000name") == Result.fail(
           IndexedDbConfigError.ControlCharacter("database", "bad\u0000name")
         )
       )
       assert(
-        IndexedDbName.parse("del\u007fchar") == Left(
+        IndexedDbName.parse("del\u007fchar") == Result.fail(
           IndexedDbConfigError.ControlCharacter("database", "del\u007fchar")
         )
       )
       assert(
-        BroadcastChannelName.parse("") == Left(IndexedDbConfigError.EmptyName("broadcast_channel"))
+        BroadcastChannelName.parse("") == Result.fail(
+          IndexedDbConfigError.EmptyName("broadcast_channel")
+        )
       )
       assert(
-        BroadcastChannelName.parse("ch\n1") == Left(
+        BroadcastChannelName.parse("ch\n1") == Result.fail(
           IndexedDbConfigError.ControlCharacter("broadcast_channel", "ch\n1")
         )
       )
 
       IdbSchemaConstants.internalStoreNames.foreach { reserved =>
         assert(
-          ObjectStoreName.parse(reserved) == Left(IndexedDbConfigError.ReservedStoreName(reserved))
+          ObjectStoreName.parse(reserved) == Result.fail(
+            IndexedDbConfigError.ReservedStoreName(reserved)
+          )
         )
       }
 
       assert(
-        IndexedDbSchemaVersion.parse(0L) == Left(IndexedDbConfigError.InvalidSchemaVersion(0L))
+        IndexedDbSchemaVersion.parse(0L) == Result.fail(
+          IndexedDbConfigError.InvalidSchemaVersion(0L)
+        )
       )
       assert(
-        IndexedDbSchemaVersion.parse(-5L) == Left(IndexedDbConfigError.InvalidSchemaVersion(-5L))
+        IndexedDbSchemaVersion.parse(-5L) == Result.fail(
+          IndexedDbConfigError.InvalidSchemaVersion(-5L)
+        )
       )
       assert(
-        IndexedDbSchemaVersion.parse(9_007_199_254_740_992L) == Left(
+        IndexedDbSchemaVersion.parse(9_007_199_254_740_992L) == Result.fail(
           IndexedDbConfigError.InvalidSchemaVersion(9_007_199_254_740_992L)
         )
       )
-      assert(IndexedDbSchemaVersion.parse(1L).map(_.toLong) == Right(1L))
+      assert(IndexedDbSchemaVersion.parse(1L).map(_.toLong) == Result.succeed(1L))
       assert(
-        IndexedDbSchemaVersion.parse(9_007_199_254_740_991L).map(_.toLong) == Right(
+        IndexedDbSchemaVersion.parse(9_007_199_254_740_991L).map(_.toLong) == Result.succeed(
           9_007_199_254_740_991L
         )
       )
@@ -130,13 +134,12 @@ class IdbCoreTest extends Test:
           ProjectionStoreSpec(mustStoreName("account_balances"))
         )
       )
-      assert(dup == Left(IndexedDbConfigError.DuplicateStoreName("account_balances")))
+      assert(dup == Result.fail(IndexedDbConfigError.DuplicateStoreName("account_balances")))
     }
 
     "defaults schema version, durability, projection stores, and broadcast channel" in {
-      val cfg = IndexedDbConfig
-        .parse(database = mustDbName("ledger-db"), clock = fixedClock)
-        .fold(e => throw new AssertionError(e.toString), identity)
+      val cfg =
+        mustOk(IndexedDbConfig.parse(database = mustDbName("ledger-db"), clock = fixedClock))
       assert(cfg.schemaVersion == IndexedDbSchemaVersion.first)
       assert(cfg.durability == IdbDurability.Strict)
       assert(cfg.durability.asString == "strict")
@@ -145,13 +148,13 @@ class IdbCoreTest extends Test:
       assert(cfg.projectionStores.isEmpty)
       assert(cfg.broadcastChannel.isEmpty)
       assert(cfg.clock eq fixedClock)
-      val withChan = IndexedDbConfig
-        .parse(
+      val withChan = mustOk(
+        IndexedDbConfig.parse(
           database = mustDbName("ledger-db"),
           clock = fixedClock,
           broadcastChannel = Maybe.Present(mustChannel("events-ch"))
         )
-        .fold(e => throw new AssertionError(e.toString), identity)
+      )
       assert(withChan.broadcastChannel == Maybe.Present(mustChannel("events-ch")))
     }
   }
@@ -166,12 +169,10 @@ class IdbCoreTest extends Test:
         9_007_199_254_740_993L,
         Long.MaxValue
       )
-      val keys = values.map(v =>
-        IdbKeys.encodeInt64Key(v).fold(e => throw new AssertionError(e.toString), identity)
-      )
+      val keys = values.map(v => mustOk(IdbKeys.encodeInt64Key(v)))
       keys.zip(values).foreach { case (k, v) =>
         assert(k.length == 8)
-        assert(IdbKeys.decodeInt64Key(k) == Right(v))
+        assert(IdbKeys.decodeInt64Key(k) == Result.succeed(v))
       }
       assert(keys(0) == IdbKeys.minInt64Key)
       assert(keys(5) == IdbKeys.maxInt64Key)
@@ -180,27 +181,23 @@ class IdbCoreTest extends Test:
         assert(IdbKeys.compareKeyBytes(keys(i + 1), keys(i)) > 0)
         assert(IdbKeys.compareKeyBytes(keys(i), keys(i)) == 0)
       }
-      assert(IdbKeys.encodeInt64Key(-1L) == Left(IndexedDbCodecError.NegativeKey(-1L)))
+      assert(IdbKeys.encodeInt64Key(-1L) == Result.fail(IndexedDbCodecError.NegativeKey(-1L)))
       assert(
-        IdbKeys.decodeInt64Key(Chunk(1.toByte, 2.toByte)) == Left(
+        IdbKeys.decodeInt64Key(Chunk(1.toByte, 2.toByte)) == Result.fail(
           IndexedDbCodecError.InvalidKeyLength(8, 2)
         )
       )
       val negSign =
         Chunk(0x80.toByte, 0.toByte, 0.toByte, 0.toByte, 0.toByte, 0.toByte, 0.toByte, 0.toByte)
-      assert(IdbKeys.decodeInt64Key(negSign) == Left(IndexedDbCodecError.NegativeKeyBytes))
+      assert(IdbKeys.decodeInt64Key(negSign) == Result.fail(IndexedDbCodecError.NegativeKeyBytes))
     }
   }
 
   "IdbJsonCodec and wire record DTOs" - {
     "round-trips JSON and binary StoredEvent and Snapshot with full metadata and canonicalization" in {
       val meta = EventMetadata(
-        correlationId = Maybe.Present(
-          CorrelationId.parse("corr-1").fold(e => throw new AssertionError(e.toString), identity)
-        ),
-        causationId = Maybe.Present(
-          CausationId.parse("caus-2").fold(e => throw new AssertionError(e.toString), identity)
-        ),
+        correlationId = Maybe.Present(mustOk(CorrelationId.parse("corr-1"))),
+        causationId = Maybe.Present(mustOk(CausationId.parse("caus-2"))),
         custom = Map("tenant" -> "acme", "region" -> "us-east")
       )
       val jsonVal = Structure.Value.Record(
@@ -219,16 +216,13 @@ class IdbCoreTest extends Test:
         streamVersion = mustStreamVer(9_007_199_254_740_993L),
         globalPosition = mustGlobalPos(Long.MaxValue),
         eventType = mustEventType("Deposited"),
-        schemaVersion =
-          SchemaVersion.parse(3).fold(e => throw new AssertionError(e.toString), identity),
+        schemaVersion = mustOk(SchemaVersion.parse(3)),
         recordedAt = fixedTs,
         metadata = meta,
         data = Payload.Json(jsonVal)
       )
-      val (dto, canonicalEvent) = IdbEventRecord
-        .fromStoredEventCanonical(storedJson)
-        .fold(e => throw new AssertionError(e.toString), identity)
-      val decoded = dto.toStoredEvent.fold(e => throw new AssertionError(e.toString), identity)
+      val (dto, canonicalEvent) = mustOk(IdbEventRecord.fromStoredEventCanonical(storedJson))
+      val decoded = mustOk(dto.toStoredEvent)
       assert(decoded == canonicalEvent)
       decoded.data match
         case Payload.Json(Structure.Value.Record(fields)) =>
@@ -257,10 +251,8 @@ class IdbCoreTest extends Test:
         payload = Payload.Binary(rawBytes, mustContentType("application/octet-stream")),
         recordedAt = fixedTs
       )
-      val snapDto = IdbSnapshotRecord
-        .fromSnapshot(snap)
-        .fold(e => throw new AssertionError(e.toString), identity)
-      assert(snapDto.toSnapshot(mustStreamId("account-42")) == Right(snap))
+      val snapDto = mustOk(IdbSnapshotRecord.fromSnapshot(snap))
+      assert(snapDto.toSnapshot(mustStreamId("account-42")) == Result.succeed(snap))
     }
 
     "rejects non-persistable Structure.Value leaves and non-RFC-8259 JSON text" in {
@@ -280,9 +272,9 @@ class IdbCoreTest extends Test:
         )
       )
       invalidValues.foreach { v =>
-        assert(IdbJsonCodec.encodeCanonicalJson(v).isLeft)
-        assert(IdbPayloadDto.fromPayload(Payload.Json(v)).isLeft)
-        assert(IdbProjectionValue.Json(v).canonicalize.isLeft)
+        assert(IdbJsonCodec.encodeCanonicalJson(v).isFailure)
+        assert(IdbPayloadDto.fromPayload(Payload.Json(v)).isFailure)
+        assert(IdbProjectionValue.Json(v).canonicalize.isFailure)
       }
 
       val invalidTexts = Chunk(
@@ -300,15 +292,15 @@ class IdbCoreTest extends Test:
         "{\"k\":\"\uDC00\"}"
       )
       invalidTexts.foreach { raw =>
-        assert(IdbJsonCodec.decodeStrictJson(raw).isLeft)
-        assert(IdbPayloadDto.Json(raw).toPayload.isLeft)
+        assert(IdbJsonCodec.decodeStrictJson(raw).isFailure)
+        assert(IdbPayloadDto.Json(raw).toPayload.isFailure)
       }
 
       // Depth boundary 512 accepted, 513 rejected
       val ok512 = "[" * IdbJsonCodec.maxJsonDepth + "]" * IdbJsonCodec.maxJsonDepth
       val bad513 = "[" * (IdbJsonCodec.maxJsonDepth + 1) + "]" * (IdbJsonCodec.maxJsonDepth + 1)
-      assert(IdbJsonCodec.validateStrictJsonText(ok512).isRight)
-      assert(IdbJsonCodec.validateStrictJsonText(bad513).isLeft)
+      assert(IdbJsonCodec.validateStrictJsonText(ok512).isSuccess)
+      assert(IdbJsonCodec.validateStrictJsonText(bad513).isFailure)
     }
 
     "validates CommitNotification range and filters untrusted JSON payloads" in {
@@ -320,13 +312,13 @@ class IdbCoreTest extends Test:
         streamVersion = mustStreamVer(2L)
       )
       assert(
-        badRange == Left(
+        badRange == Result.fail(
           IndexedDbCodecError.InvalidCommitRange(mustGlobalPos(10L), mustGlobalPos(9L))
         )
       )
 
-      val ok = CommitNotification
-        .parse(
+      val ok = mustOk(
+        CommitNotification.parse(
           database = mustDbName("app-ledger"),
           streamId = mustStreamId("account-1"),
           streamType = Maybe.Present(mustStreamType("account")),
@@ -334,7 +326,7 @@ class IdbCoreTest extends Test:
           lastPosition = mustGlobalPos(9_007_199_254_740_995L),
           streamVersion = mustStreamVer(9_007_199_254_740_993L)
         )
-        .fold(e => throw new AssertionError(e.toString), identity)
+      )
       val wire = ok.toJsonString
       assert(wire.contains("\"database\""))
       assert(wire.contains("\"stream_id\""))
@@ -380,14 +372,12 @@ class IdbCoreTest extends Test:
     "rejects reversed bounds and equal bounds with open endpoints" in {
       val k1 = IdbTxKey.Str("a")
       val k2 = IdbTxKey.Str("b")
-      assert(IdbKeyRange.bound(k2, k1).isLeft)
-      assert(IdbKeyRange.bound(k1, k1, lowerOpen = true, upperOpen = false).isLeft)
-      assert(IdbKeyRange.bound(k1, k1, lowerOpen = false, upperOpen = true).isLeft)
-      assert(IdbKeyRange.bound(k1, k1, lowerOpen = true, upperOpen = true).isLeft)
+      assert(IdbKeyRange.bound(k2, k1).isFailure)
+      assert(IdbKeyRange.bound(k1, k1, lowerOpen = true, upperOpen = false).isFailure)
+      assert(IdbKeyRange.bound(k1, k1, lowerOpen = false, upperOpen = true).isFailure)
+      assert(IdbKeyRange.bound(k1, k1, lowerOpen = true, upperOpen = true).isFailure)
 
-      val closedEq = IdbKeyRange
-        .bound(k1, k1, lowerOpen = false, upperOpen = false)
-        .fold(e => throw new AssertionError(e.toString), identity)
+      val closedEq = mustOk(IdbKeyRange.bound(k1, k1, lowerOpen = false, upperOpen = false))
       assert(closedEq.contains(k1))
       assert(!closedEq.contains(k2))
     }
@@ -395,14 +385,14 @@ class IdbCoreTest extends Test:
 
   "InMemoryIdbBackend transaction semantics, concurrency, and lifecycle" - {
     "distinguishes insert-only Add collisions, rolls back atomically, and preserves sequential Batch order" in {
-      val cfg = IndexedDbConfig
-        .parse(
+      val cfg = mustOk(
+        IndexedDbConfig.parse(
           database = mustDbName("mem-tx"),
           clock = fixedClock,
           schemaVersion = mustSchemaVer(1L),
           projectionStores = Chunk(ProjectionStoreSpec(mustStoreName("balances")))
         )
-        .fold(e => throw new AssertionError(e.toString), identity)
+      )
 
       for
         backend <- InMemoryIdbBackend.init(cfg)
@@ -536,13 +526,13 @@ class IdbCoreTest extends Test:
     }
 
     "serializes concurrent writes with zero lost updates, handles SampleClock panics, and preserves first close reason" in {
-      val cfg = IndexedDbConfig
-        .parse(
+      val cfg = mustOk(
+        IndexedDbConfig.parse(
           database = mustDbName("mem-conc"),
           clock = fixedClock,
           projectionStores = Chunk(ProjectionStoreSpec(mustStoreName("counters")))
         )
-        .fold(e => throw new AssertionError(e.toString), identity)
+      )
 
       for
         backend <- InMemoryIdbBackend.init(cfg)

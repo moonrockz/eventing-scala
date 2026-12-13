@@ -48,6 +48,16 @@ private[jsonl] object PlatformLock:
     case ClaimedPending
     case Busy
 
+  private enum LockTryOutcome:
+    case Acquired
+    case Contended
+    case Failed(error: JsonlFsError)
+
+  private enum OpenLockOutcome:
+    case Locked(channel: FileChannel, lock: FileLock, sharedClaimPath: Option[JPath])
+    case Contended
+    case Failed(error: JsonlFsError)
+
   private val registryRef: AtomicReference[Map[String, SlotState]] =
     new AtomicReference(Map.empty)
 
@@ -155,7 +165,7 @@ private[jsonl] object PlatformLock:
           drain()
       drain()
 
-  private def writeSharedClaim(sentinelStr: String): Either[Throwable, JPath] =
+  private def writeSharedClaim(sentinelStr: String): Result[Throwable, JPath] =
     val pid = currentPid
     val token = s"posix-$pid-${sharedClaimSeq.incrementAndGet()}"
     val claimPath = JPath.of(s"$sentinelStr.shared.$token")
@@ -183,10 +193,13 @@ private[jsonl] object PlatformLock:
         case _: AtomicMoveNotSupportedException =>
           val _ = Files.move(tmpPath, claimPath, StandardCopyOption.REPLACE_EXISTING)
       claimPath
-    }.toEither.left.map { ex =>
-      val _ = Try(Files.deleteIfExists(tmpPath))
-      ex
-    }
+    }.fold(
+      ex =>
+        val _ = Try(Files.deleteIfExists(tmpPath))
+        Result.fail(ex)
+      ,
+      Result.succeed
+    )
 
   private def closeQuietly(
       ch: FileChannel,
@@ -240,9 +253,9 @@ private[jsonl] object PlatformLock:
     val sentinelStr = s"${OsFileSystem.pathString(canonicalBase)}${OsFileSystem.lockSentinelSuffix}"
     val shared = mode == LockMode.Shared
 
-    def tryOnce: Either[Option[JsonlFsError], Unit] < Async =
+    def tryOnce: LockTryOutcome < Async =
       hasLiveNodeContender(hostFs, canonicalBase, mode).map { nodeContended =>
-        if nodeContended then Left(None)
+        if nodeContended then LockTryOutcome.Contended
         else
           modifyRegistry { map =>
             map.get(sentinelStr) match
@@ -256,8 +269,8 @@ private[jsonl] object PlatformLock:
               case _ =>
                 (map, AcquireAttempt.Busy)
           }.map {
-            case AcquireAttempt.Busy           => Left(None)
-            case AcquireAttempt.ReusedShared   => Right(())
+            case AcquireAttempt.Busy           => LockTryOutcome.Contended
+            case AcquireAttempt.ReusedShared   => LockTryOutcome.Acquired
             case AcquireAttempt.ClaimedPending =>
               Sync
                 .defer {
@@ -273,17 +286,24 @@ private[jsonl] object PlatformLock:
                         case Some(lock) =>
                           if shared then
                             writeSharedClaim(sentinelStr) match
-                              case Right(claimPath) =>
-                                Right((ch, lock, Option(claimPath)))
-                              case Left(ex) =>
+                              case Result.Success(claimPath) =>
+                                OpenLockOutcome.Locked(ch, lock, Option(claimPath))
+                              case Result.Failure(ex) =>
                                 closeQuietly(ch, lock, clearMarker = false, sharedClaimPath = None)
-                                Left(
-                                  Some(
-                                    JsonlFsError.IoFailure(
-                                      "withLock",
-                                      lockPath,
-                                      s"failed to publish shared lock claim for '$sentinelStr': ${ex.getMessage}"
-                                    )
+                                OpenLockOutcome.Failed(
+                                  JsonlFsError.IoFailure(
+                                    "withLock",
+                                    lockPath,
+                                    s"failed to publish shared lock claim for '$sentinelStr': ${ex.getMessage}"
+                                  )
+                                )
+                              case Result.Panic(ex) =>
+                                closeQuietly(ch, lock, clearMarker = false, sharedClaimPath = None)
+                                OpenLockOutcome.Failed(
+                                  JsonlFsError.IoFailure(
+                                    "withLock",
+                                    lockPath,
+                                    s"failed to publish shared lock claim for '$sentinelStr': ${ex.getMessage}"
                                   )
                                 )
                           else
@@ -291,57 +311,57 @@ private[jsonl] object PlatformLock:
                               ch,
                               s"${OsFileSystem.exclusiveMarkerPrefix}$currentPid\n"
                             )
-                            Right((ch, lock, Option.empty[JPath]))
+                            OpenLockOutcome.Locked(ch, lock, Option.empty[JPath])
                         case None =>
                           val _ = Try(ch.close())
-                          Left(None)
+                          OpenLockOutcome.Contended
                     catch
                       case _: OverlappingFileLockException =>
                         val _ = Try(ch.close())
-                        Left(None)
+                        OpenLockOutcome.Contended
                       case ex: Throwable =>
                         val _ = Try(ch.close())
-                        Left(
-                          Some(
-                            JsonlFsError.IoFailure(
-                              "withLock",
-                              lockPath,
-                              s"NIO FileChannel.tryLock('$sentinelStr') failed: ${ex.getMessage}"
-                            )
+                        OpenLockOutcome.Failed(
+                          JsonlFsError.IoFailure(
+                            "withLock",
+                            lockPath,
+                            s"NIO FileChannel.tryLock('$sentinelStr') failed: ${ex.getMessage}"
                           )
                         )
                   }.fold(
                     ex =>
-                      Left(
-                        Some(
-                          JsonlFsError.IoFailure(
-                            "withLock",
-                            lockPath,
-                            s"NIO open('$sentinelStr') failed: ${ex.getMessage}"
-                          )
+                      OpenLockOutcome.Failed(
+                        JsonlFsError.IoFailure(
+                          "withLock",
+                          lockPath,
+                          s"NIO open('$sentinelStr') failed: ${ex.getMessage}"
                         )
                       ),
                     identity
                   )
                 }
                 .map {
-                  case Left(errOpt) =>
-                    modifyRegistry(map => (map - sentinelStr, Left(errOpt)))
-                  case Right((ch, lock, claimPathOpt)) =>
+                  case OpenLockOutcome.Contended =>
+                    modifyRegistry(map => (map - sentinelStr, LockTryOutcome.Contended))
+                  case OpenLockOutcome.Failed(err) =>
+                    modifyRegistry(map => (map - sentinelStr, LockTryOutcome.Failed(err)))
+                  case OpenLockOutcome.Locked(ch, lock, claimPathOpt) =>
                     // Dekker re-check after publishing our OS lock + marker/shared claim to close cross-family TOCTOU.
                     Abort.run[Nothing](hasLiveNodeContender(hostFs, canonicalBase, mode)).map {
                       case Result.Success(false) =>
                         val installed = claimPathOpt match
                           case Some(claimPath) => SlotState.Shared(ch, lock, claimPath, 1)
                           case None            => SlotState.Exclusive(ch, lock)
-                        modifyRegistry(map => (map.updated(sentinelStr, installed), Right(())))
+                        modifyRegistry(map =>
+                          (map.updated(sentinelStr, installed), LockTryOutcome.Acquired)
+                        )
                       case Result.Success(true) =>
                         Sync
                           .defer {
                             try closeQuietly(ch, lock, clearMarker = !shared, claimPathOpt)
                             finally removeRegistrySync(sentinelStr)
                           }
-                          .map(_ => Left(None))
+                          .map(_ => LockTryOutcome.Contended)
                       case Result.Panic(cause) =>
                         Sync
                           .defer {
@@ -358,14 +378,15 @@ private[jsonl] object PlatformLock:
       Async
         .uninterruptible {
           tryOnce.map {
-            case Right(()) => acquiredFlag.set(true).map(_ => Right(()))
-            case Left(err) => Left(err)
+            case LockTryOutcome.Acquired =>
+              acquiredFlag.set(true).map(_ => LockTryOutcome.Acquired)
+            case other => other
           }
         }
         .map {
-          case Right(())            => ()
-          case Left(Some(fatalErr)) => Abort.fail(fatalErr)
-          case Left(None)           =>
+          case LockTryOutcome.Acquired         => ()
+          case LockTryOutcome.Failed(fatalErr) => Abort.fail(fatalErr)
+          case LockTryOutcome.Contended        =>
             if timeout.millis == 0 then
               Abort.fail(JsonlFsError.LockTimeoutExceeded(lockPath, timeout))
             else

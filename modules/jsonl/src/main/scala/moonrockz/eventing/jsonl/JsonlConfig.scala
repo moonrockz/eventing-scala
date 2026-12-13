@@ -1,7 +1,8 @@
 package moonrockz.eventing.jsonl
 
-import moonrockz.eventing.EventClock
 import kyo.Maybe
+import kyo.Result
+import moonrockz.eventing.EventClock
 import scala.annotation.tailrec
 
 /** Highest on-disk `manifest.json` format version supported by this adapter. */
@@ -97,11 +98,12 @@ object JsonlRootDir:
     * Precedence matches the source specification: empty -> ASCII control character -> leading or
     * trailing whitespace.
     */
-  def parse(raw: String): Either[JsonlConfigError, JsonlRootDir] =
-    if raw.isEmpty then Left(JsonlConfigError.EmptyRootDir)
-    else if containsAsciiControl(raw) then Left(JsonlConfigError.InvalidRootDirControlChar(raw))
-    else if hasEdgeWhitespace(raw) then Left(JsonlConfigError.InvalidRootDirWhitespace(raw))
-    else Right(raw)
+  def parse(raw: String): Result[JsonlConfigError, JsonlRootDir] =
+    if raw.isEmpty then Result.fail(JsonlConfigError.EmptyRootDir)
+    else if containsAsciiControl(raw) then
+      Result.fail(JsonlConfigError.InvalidRootDirControlChar(raw))
+    else if hasEdgeWhitespace(raw) then Result.fail(JsonlConfigError.InvalidRootDirWhitespace(raw))
+    else Result.succeed(raw)
 
   extension (dir: JsonlRootDir)
     /** Returns the validated root directory path string. */
@@ -166,10 +168,11 @@ object LockTimeout:
   val default: LockTimeout = 5_000
 
   /** Parses a raw millisecond count into a bounded `LockTimeout` (`0..=3_600_000`). */
-  def parse(millis: Int): Either[JsonlConfigError, LockTimeout] =
-    if millis < 0 then Left(JsonlConfigError.NegativeLockTimeout(millis))
-    else if millis > maxMillis then Left(JsonlConfigError.LockTimeoutTooLarge(millis, maxMillis))
-    else Right(millis)
+  def parse(millis: Int): Result[JsonlConfigError, LockTimeout] =
+    if millis < 0 then Result.fail(JsonlConfigError.NegativeLockTimeout(millis))
+    else if millis > maxMillis then
+      Result.fail(JsonlConfigError.LockTimeoutTooLarge(millis, maxMillis))
+    else Result.succeed(millis)
 
   extension (timeout: LockTimeout)
     /** Returns the lock wait timeout in milliseconds. */
@@ -190,10 +193,11 @@ object StaleLockTtl:
   val default: StaleLockTtl = 30_000
 
   /** Parses a raw millisecond count into a bounded `StaleLockTtl` (`1_000..=3_600_000`). */
-  def parse(millis: Int): Either[JsonlConfigError, StaleLockTtl] =
-    if millis < minMillis then Left(JsonlConfigError.StaleLockTtlTooSmall(millis, minMillis))
-    else if millis > maxMillis then Left(JsonlConfigError.StaleLockTtlTooLarge(millis, maxMillis))
-    else Right(millis)
+  def parse(millis: Int): Result[JsonlConfigError, StaleLockTtl] =
+    if millis < minMillis then Result.fail(JsonlConfigError.StaleLockTtlTooSmall(millis, minMillis))
+    else if millis > maxMillis then
+      Result.fail(JsonlConfigError.StaleLockTtlTooLarge(millis, maxMillis))
+    else Result.succeed(millis)
 
   extension (ttl: StaleLockTtl)
     /** Returns the stale lockfile TTL in milliseconds. */

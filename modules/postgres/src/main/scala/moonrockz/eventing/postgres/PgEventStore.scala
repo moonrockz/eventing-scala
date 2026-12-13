@@ -426,9 +426,11 @@ final class PgEventStore private (
     result.lastGlobalPosition match
       case Maybe.Present(lastPos) if result.recordedEvents.nonEmpty =>
         BatchSize.parse(result.recordedEvents.length) match
-          case Left(err) =>
+          case Result.Failure(err) =>
             Abort.fail(EventStoreError.StorageError(s"invalid notification batch size: $err"))
-          case Right(count) =>
+          case Result.Panic(cause) =>
+            Abort.panic(cause)
+          case Result.Success(count) =>
             val payload = EventNotification(
               streamId = result.streamId,
               streamType = effectiveStreamType,
@@ -438,8 +440,9 @@ final class PgEventStore private (
             PgParam.toBoundValues(
               Chunk(PgParam.Text(channel.asString), PgParam.Text(payload))
             ) match
-              case Left(err)    => Abort.fail(err)
-              case Right(bound) =>
+              case Result.Failure(err)   => Abort.fail(err)
+              case Result.Panic(cause)   => Abort.panic(cause)
+              case Result.Success(bound) =>
                 session
                   .runWireOp(poisonSessionOnAnySqlError) { conn =>
                     conn.extendedQuery("SELECT pg_notify($1, $2)", bound).unit
@@ -842,9 +845,8 @@ final class PgEventStore private (
       ver <- rowOpt match
         case Maybe.Absent => (Maybe.empty: Maybe[StreamVersion] < (Async & Abort[EventStoreError]))
         case Maybe.Present(row) =>
-          PgCodec.readRequiredLong(row, 0).map {
-            case Left(err) => Abort.fail(err)
-            case Right(v)  => Abort.get(parseOptionalStreamVersion(Maybe.Present(v)))
+          PgCodec.readRequiredLong(row, 0).flatMap(Abort.get).flatMap { v =>
+            Abort.get(parseOptionalStreamVersion(Maybe.Present(v)))
           }
     yield ver
 
@@ -884,10 +886,7 @@ final class PgEventStore private (
       archived <- rowOpt match
         case Maybe.Absent       => (false: Boolean < (Async & Abort[EventStoreError]))
         case Maybe.Present(row) =>
-          PgCodec.readRequiredBool(row, 0).map {
-            case Left(err)   => Abort.fail(err)
-            case Right(flag) => flag
-          }
+          PgCodec.readRequiredBool(row, 0).flatMap(Abort.get)
     yield archived
 
   private[postgres] final case class PreparedAppend(
@@ -989,7 +988,7 @@ final class PgEventStore private (
       canonicalPayloads: Chunk[Payload]
   )
 
-  private def encodeBatch(events: Chunk[ProposedEvent]): Either[EventStoreError, EncodedBatch] =
+  private def encodeBatch(events: Chunk[ProposedEvent]): Result[EventStoreError, EncodedBatch] =
     val n = events.length
     @tailrec
     def loop(
@@ -1006,9 +1005,9 @@ final class PgEventStore private (
         metaJsons: List[String],
         metaRaws: List[Maybe[Chunk[Byte]]],
         canonPayloads: List[Payload]
-    ): Either[EventStoreError, EncodedBatch] =
+    ): Result[EventStoreError, EncodedBatch] =
       if idx >= n then
-        Right(
+        Result.succeed(
           EncodedBatch(
             eventIds = Chunk.from(eventIds.reverse),
             eventTypes = Chunk.from(eventTypes.reverse),
@@ -1026,15 +1025,16 @@ final class PgEventStore private (
         )
       else
         val ev = events(idx)
-        val encodedEither = for
+        val encodedResult = for
           evId <- PgCodec.validatePgText("event_id", ev.eventId.value)
           evType <- PgCodec.validatePgText("event_type", ev.eventType.value)
           payload <- PgEncodedPayload.fromPayload(ev.payload)
           meta <- PgEncodedMetadata.fromMetadata(ev.metadata)
         yield (evId, evType, payload, meta)
-        encodedEither match
-          case Left(err)                            => Left(err)
-          case Right((evId, evType, payload, meta)) =>
+        encodedResult match
+          case Result.Failure(err)                           => Result.fail(err)
+          case panic: Result.Panic                           => panic
+          case Result.Success((evId, evType, payload, meta)) =>
             loop(
               idx = idx + 1,
               eventIds = evId :: eventIds,
@@ -1259,8 +1259,7 @@ final class PgEventStore private (
                 Abort.get(
                   EventId
                     .parse(rawId)
-                    .left
-                    .map(e =>
+                    .mapFailure(e =>
                       EventStoreError.StorageError(s"corrupt colliding_event_id '$rawId': $e")
                     )
                 )
@@ -1351,8 +1350,7 @@ final class PgEventStore private (
               Abort.get(
                 GlobalPosition
                   .parse(v)
-                  .left
-                  .map(e => EventStoreError.StorageError(s"corrupt out_seq_id $v: $e"))
+                  .mapFailure(e => EventStoreError.StorageError(s"corrupt out_seq_id $v: $e"))
               )
             case Maybe.Absent =>
               Abort.fail(EventStoreError.StorageError("append_events ok row missing out_seq_id"))
@@ -1361,8 +1359,9 @@ final class PgEventStore private (
               Abort.get(
                 StreamVersion
                   .parse(v)
-                  .left
-                  .map(e => EventStoreError.StorageError(s"corrupt out_stream_version $v: $e"))
+                  .mapFailure(e =>
+                    EventStoreError.StorageError(s"corrupt out_stream_version $v: $e")
+                  )
               )
             case Maybe.Absent =>
               Abort.fail(
@@ -1507,17 +1506,16 @@ final class PgEventStore private (
             found <-
               if rows.isEmpty then (Maybe.empty: Maybe[EventId] < (Async & Abort[EventStoreError]))
               else
-                PgCodec.readRequiredString(rows(0), 0).flatMap {
-                  case Left(err)  => Abort.fail(err)
-                  case Right(raw) =>
-                    Abort
-                      .get(
-                        EventId
-                          .parse(raw)
-                          .left
-                          .map(e => EventStoreError.StorageError(s"corrupt event_id '$raw': $e"))
-                      )
-                      .map(Maybe.Present(_))
+                PgCodec.readRequiredString(rows(0), 0).flatMap(Abort.get).flatMap { raw =>
+                  Abort
+                    .get(
+                      EventId
+                        .parse(raw)
+                        .mapFailure(e =>
+                          EventStoreError.StorageError(s"corrupt event_id '$raw': $e")
+                        )
+                    )
+                    .map(Maybe.Present(_))
                 }
           yield found
     yield InspectedConflict(
@@ -1536,17 +1534,14 @@ final class PgEventStore private (
     def loop(idx: Int, acc: List[EventId]): Chunk[EventId] < (Async & Abort[EventStoreError]) =
       if idx >= rows.length then Chunk.from(acc.reverse)
       else
-        PgCodec.readRequiredString(rows(idx), 0).flatMap {
-          case Left(err)  => Abort.fail(err)
-          case Right(raw) =>
-            Abort
-              .get(
-                EventId
-                  .parse(raw)
-                  .left
-                  .map(e => EventStoreError.StorageError(s"corrupt event_id '$raw': $e"))
-              )
-              .flatMap(id => loop(idx + 1, id :: acc))
+        PgCodec.readRequiredString(rows(idx), 0).flatMap(Abort.get).flatMap { raw =>
+          Abort
+            .get(
+              EventId
+                .parse(raw)
+                .mapFailure(e => EventStoreError.StorageError(s"corrupt event_id '$raw': $e"))
+            )
+            .flatMap(id => loop(idx + 1, id :: acc))
         }
     loop(0, Nil)
 
@@ -1560,9 +1555,8 @@ final class PgEventStore private (
     ): Chunk[StoredEvent[Payload]] < (Async & Abort[EventStoreError]) =
       if idx >= rows.length then Chunk.from(acc.reverse)
       else
-        PgCodec.decodeStoredEventRowAt(rows(idx), offset).flatMap {
-          case Left(err) => Abort.fail(err)
-          case Right(ev) => loop(idx + 1, ev :: acc)
+        PgCodec.decodeStoredEventRowAt(rows(idx), offset).flatMap(Abort.get).flatMap { ev =>
+          loop(idx + 1, ev :: acc)
         }
     loop(0, Nil)
 
@@ -1603,45 +1597,42 @@ final class PgEventStore private (
 
   private def idempotentStartVersion(expected: ExpectedVersion): Maybe[StreamVersion] =
     expected match
-      case ExpectedVersion.NoStream => Maybe.Present(StreamVersion.first)
-      case ExpectedVersion.Exact(v) => v.next.fold(_ => Maybe.empty, Maybe.Present(_))
+      case ExpectedVersion.NoStream                           => Maybe.Present(StreamVersion.first)
+      case ExpectedVersion.Exact(v)                           => v.next.value
       case ExpectedVersion.Any | ExpectedVersion.StreamExists => Maybe.empty
 
   private def parseOptionalStreamVersion(
       raw: Maybe[Long]
-  ): Either[EventStoreError, Maybe[StreamVersion]] =
+  ): Result[EventStoreError, Maybe[StreamVersion]] =
     raw match
-      case Maybe.Absent                => Right(Maybe.empty)
-      case Maybe.Present(v) if v == 0L => Right(Maybe.empty)
+      case Maybe.Absent                => Result.succeed(Maybe.empty)
+      case Maybe.Present(v) if v == 0L => Result.succeed(Maybe.empty)
       case Maybe.Present(v)            =>
         StreamVersion
           .parse(v)
-          .left
-          .map(e => EventStoreError.StorageError(s"corrupt stream_version $v: $e"))
+          .mapFailure(e => EventStoreError.StorageError(s"corrupt stream_version $v: $e"))
           .map(Maybe.Present(_))
 
   private def parseOptionalGlobalPosition(
       raw: Maybe[Long]
-  ): Either[EventStoreError, Maybe[GlobalPosition]] =
+  ): Result[EventStoreError, Maybe[GlobalPosition]] =
     raw match
-      case Maybe.Absent     => Right(Maybe.empty)
+      case Maybe.Absent     => Result.succeed(Maybe.empty)
       case Maybe.Present(v) =>
         GlobalPosition
           .parse(v)
-          .left
-          .map(e => EventStoreError.StorageError(s"corrupt seq_id $v: $e"))
+          .mapFailure(e => EventStoreError.StorageError(s"corrupt seq_id $v: $e"))
           .map(Maybe.Present(_))
 
   private def parseOptionalStreamType(
       raw: Maybe[String]
-  ): Either[EventStoreError, Maybe[StreamType]] =
+  ): Result[EventStoreError, Maybe[StreamType]] =
     raw match
-      case Maybe.Absent     => Right(Maybe.empty)
+      case Maybe.Absent     => Result.succeed(Maybe.empty)
       case Maybe.Present(s) =>
         StreamType
           .parse(s)
-          .left
-          .map(e => EventStoreError.StorageError(s"corrupt stream_type '$s': $e"))
+          .mapFailure(e => EventStoreError.StorageError(s"corrupt stream_type '$s': $e"))
           .map(Maybe.Present(_))
 
   private def executeBeforeAttempt(

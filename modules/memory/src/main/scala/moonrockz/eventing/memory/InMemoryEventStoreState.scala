@@ -4,6 +4,7 @@ import scala.annotation.tailrec
 
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import kyo.Span
 import kyo.Structure
 import moonrockz.eventing.*
@@ -81,7 +82,7 @@ private[memory] final case class InMemoryEventStoreState(
       expectedVersion: ExpectedVersion,
       events: Chunk[ProposedEvent],
       streamType: Maybe[StreamType]
-  ): Either[EventStoreError, AppendPlan] =
+  ): Result[EventStoreError, AppendPlan] =
     for
       _ <- checkBatchUniqueIds(streamId, events)
       actual = streamVersion(streamId)
@@ -94,19 +95,19 @@ private[memory] final case class InMemoryEventStoreState(
                 AppendPlan.AlreadyDone(retryResult)
               }
             case None =>
-              Left(EventStoreError.ConcurrencyConflict(streamId, expectedVersion, actual))
+              Result.fail(EventStoreError.ConcurrencyConflict(streamId, expectedVersion, actual))
         else
-          val effectiveTypeEither: Either[EventStoreError, Maybe[StreamType]] =
+          val effectiveTypeResult: Result[EventStoreError, Maybe[StreamType]] =
             actual match
               case Maybe.Present(_) =>
                 val existingType = streamTypes.getOrElse(streamId, Maybe.empty)
                 resolveExistingStreamType(streamId, existingType, streamType)
               case Maybe.Absent =>
-                Right(streamType)
+                Result.succeed(streamType)
 
-          effectiveTypeEither.flatMap { effectiveStreamType =>
+          effectiveTypeResult.flatMap { effectiveStreamType =>
             if events.isEmpty then
-              Right(
+              Result.succeed(
                 AppendPlan.AlreadyDone(
                   AppendResult(
                     streamId = streamId,
@@ -262,44 +263,44 @@ private[memory] final case class InMemoryEventStoreState(
   private def checkBatchUniqueIds(
       streamId: StreamId,
       events: Chunk[ProposedEvent]
-  ): Either[EventStoreError, Unit] =
+  ): Result[EventStoreError, Unit] =
     @tailrec
-    def loop(idx: Int, seen: Set[EventId]): Either[EventStoreError, Unit] =
-      if idx >= events.size then Right(())
+    def loop(idx: Int, seen: Set[EventId]): Result[EventStoreError, Unit] =
+      if idx >= events.size then Result.unit
       else
         val id = events(idx).eventId
-        if seen.contains(id) then Left(EventStoreError.DuplicateEventId(streamId, id))
+        if seen.contains(id) then Result.fail(EventStoreError.DuplicateEventId(streamId, id))
         else loop(idx + 1, seen + id)
     loop(0, Set.empty)
 
   private def checkGlobalUniqueIds(
       streamId: StreamId,
       events: Chunk[ProposedEvent]
-  ): Either[EventStoreError, Unit] =
+  ): Result[EventStoreError, Unit] =
     events.find(e => knownEventIds.contains(e.eventId)) match
-      case Some(dup) => Left(EventStoreError.DuplicateEventId(streamId, dup.eventId))
-      case None      => Right(())
+      case Some(dup) => Result.fail(EventStoreError.DuplicateEventId(streamId, dup.eventId))
+      case None      => Result.unit
 
   private def resolveExistingStreamType(
       streamId: StreamId,
       existingType: Maybe[StreamType],
       suppliedType: Maybe[StreamType]
-  ): Either[EventStoreError, Maybe[StreamType]] =
+  ): Result[EventStoreError, Maybe[StreamType]] =
     suppliedType match
-      case Maybe.Absent            => Right(existingType)
+      case Maybe.Absent            => Result.succeed(existingType)
       case Maybe.Present(supplied) =>
         existingType match
           case Maybe.Present(existing) =>
-            if existing == supplied then Right(Maybe.Present(existing))
+            if existing == supplied then Result.succeed(Maybe.Present(existing))
             else
-              Left(
+              Result.fail(
                 EventStoreError.InvalidStream(
                   streamId,
                   "stream already exists with a different StreamType"
                 )
               )
           case Maybe.Absent =>
-            Left(
+            Result.fail(
               EventStoreError.InvalidStream(
                 streamId,
                 "stream already exists without a StreamType"
@@ -350,7 +351,7 @@ private[memory] final case class InMemoryEventStoreState(
       startVersion: Maybe[StreamVersion],
       startPosition: Maybe[GlobalPosition],
       count: Int
-  ): Either[EventStoreError, (Chunk[StreamVersion], Chunk[GlobalPosition])] =
+  ): Result[EventStoreError, (Chunk[StreamVersion], Chunk[GlobalPosition])] =
     @tailrec
     def loop(
         remaining: Int,
@@ -358,23 +359,25 @@ private[memory] final case class InMemoryEventStoreState(
         curPos: Maybe[GlobalPosition],
         versAcc: Vector[StreamVersion],
         posAcc: Vector[GlobalPosition]
-    ): Either[EventStoreError, (Chunk[StreamVersion], Chunk[GlobalPosition])] =
-      if remaining <= 0 then Right((Chunk.from(versAcc), Chunk.from(posAcc)))
+    ): Result[EventStoreError, (Chunk[StreamVersion], Chunk[GlobalPosition])] =
+      if remaining <= 0 then Result.succeed((Chunk.from(versAcc), Chunk.from(posAcc)))
       else
-        val nextVerEither: Either[EventStoreError, StreamVersion] = curVer match
-          case Maybe.Absent     => Right(StreamVersion.first)
+        val nextVerResult: Result[EventStoreError, StreamVersion] = curVer match
+          case Maybe.Absent     => Result.succeed(StreamVersion.first)
           case Maybe.Present(v) =>
-            v.next.left.map(_ => EventStoreError.StorageError("stream version overflow"))
-        nextVerEither match
-          case Left(err)      => Left(err)
-          case Right(nextVer) =>
-            val nextPosEither: Either[EventStoreError, GlobalPosition] = curPos match
-              case Maybe.Absent     => Right(GlobalPosition.first)
+            v.next.mapFailure(_ => EventStoreError.StorageError("stream version overflow"))
+        nextVerResult match
+          case Result.Failure(err)     => Result.fail(err)
+          case panic: Result.Panic     => panic
+          case Result.Success(nextVer) =>
+            val nextPosResult: Result[EventStoreError, GlobalPosition] = curPos match
+              case Maybe.Absent     => Result.succeed(GlobalPosition.first)
               case Maybe.Present(p) =>
-                p.next.left.map(_ => EventStoreError.StorageError("global position overflow"))
-            nextPosEither match
-              case Left(err)      => Left(err)
-              case Right(nextPos) =>
+                p.next.mapFailure(_ => EventStoreError.StorageError("global position overflow"))
+            nextPosResult match
+              case Result.Failure(err)     => Result.fail(err)
+              case panic: Result.Panic     => panic
+              case Result.Success(nextPos) =>
                 loop(
                   remaining - 1,
                   Maybe.Present(nextVer),

@@ -51,8 +51,10 @@ MoonBit code that uses mutation, loops or `raise` becomes immutable values, fold
   `.get` on `Option`, `Maybe`, `Either` or `Try`; `apply` on a `Map` or an index that can be
   absent; `asInstanceOf`. Use `headOption`, `Maybe`, `fold`, `getOrElse` or a pattern match. When an
   input can be incorrect, make the input type narrower (section 3) or return a typed error.
-- **Errors are values.** The core returns `Either[E, A]` or `Result[E, A]` with a closed error type.
-  It does not use `throw`, `try`, `catch` or `Try`. The shell uses `Abort[E]` (section 2).
+- **Errors are values.** The core returns `kyo.Result[E, A]` with a closed error type. It does not
+  use `throw`, `try`, `catch` or `Try`. Reserve `Either[A, B]` for true symmetric disjoint sums
+  where neither branch is an error (for example `Decider.combine`). The shell uses `Abort[E]`
+  (section 2).
 - **Data and functions are separate.** Model data as `enum` and `final case class` values. Put
   operations in companion objects, `extension` methods and pure functions. Do not use
   implementation inheritance (an `abstract class`, or a `trait` method that a subclass overrides) to
@@ -145,13 +147,13 @@ behavior.
   opaque type StreamId = String
 
   object StreamId:
-    def parse(text: String): Either[StreamIdError, StreamId] = ...
+    def parse(text: String): Result[StreamIdError, StreamId] = ...
     extension (id: StreamId) def value: String = id
   ```
 
 - Use `final case class Foo private (...)` for a product with rules. In Scala 3 a private
   constructor also makes `apply` and `copy` private. Expose one smart constructor that returns
-  `Either[FooError, Foo]`.
+  `Result[FooError, Foo]`.
 - Parse once at the boundary where raw input enters. After that, pass the domain type and do not
   check the same rules again.
 - Do not write `isValid*` or `validate*` boolean helpers in place of parsing into a domain type.
@@ -176,12 +178,12 @@ behavior.
 ### Workflows as pipelines
 
 - Model each workflow as a function from a command or an input to events or an output, with a
-  typed error. Example: a Decider's `decide` is `(Command, State) => Either[Rejection, Chunk[Event]]`.
+  typed error. Example: a Decider's `decide` is `(Command, State) => Result[Rejection, Chunk[Event]]`.
   Give a function shape that occurs again a name with a type alias, for example
   `type Evolve[S, E] = (S, E) => S`.
 - Build a workflow from small steps that compose. Chain the steps that can fail with a `for`
-  comprehension over `Either` or `Result` (railway-oriented programming). Do not nest `match`
-  expressions only to pass an error along.
+  comprehension over `Result` (railway-oriented programming). Do not nest `match` expressions only
+  to pass an error along.
 - Pass the dependencies of a workflow as function parameters or as fields of an immutable value. Do
   not use a dependency injection framework, a service locator or a global object.
 - When a caller needs every failure, for example a parse of a DTO with many fields, collect all
@@ -191,7 +193,7 @@ behavior.
 ### Errors in the domain
 
 - Keep three kinds of failure apart. A domain error is an expected result of a rule, and it is a
-  value (`Either`, `Result`). An infrastructure error is a failure of I/O, and it belongs to the
+  value (`kyo.Result[E, A]`). An infrastructure error is a failure of I/O, and it belongs to the
   shell (`Abort[E]`). A defect is a bug, and only `assert` or `require` shows it.
 - Give each module its own closed error type. When a workflow combines steps with different error
   types, map each error to the error type of the workflow. Inside a module, a Scala 3 union type
@@ -271,7 +273,7 @@ reader must understand a type or a function without knowledge of an advanced lan
 | Record type with rules | `final case class Foo private (...)` with one smart constructor |
 | Operations on a type | `extension` methods in the companion object |
 | Capability for a type | A type class: `trait`, `given` instance, `using` clause, and `derives` when a derivation exists |
-| Steps that can fail | `for` over `Either` or `Result` in the core, `for` over `A < S` in the shell |
+| Steps that can fail | `for` over `Result` in the core, `for` over `A < S` in the shell |
 | Combined error types inside a module | Union type `E1 \| E2` |
 | Function shape with a domain name | Type alias, for example `type Evolve[S, E] = (S, E) => S` |
 | Optional parameters | Named arguments with default values, not a builder or overloads |

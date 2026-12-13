@@ -2,6 +2,7 @@ package moonrockz.eventing.contracts
 
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import kyo.Structure
 import kyo.test.*
 import moonrockz.eventing.*
@@ -23,8 +24,12 @@ class PostgresWireContractTest extends Test:
   private lazy val pg: Map[String, Structure.Value] =
     asObj(field(root, "postgres", "postgres-wire"), "postgres")
 
-  private def must[E, A](res: Either[E, A]): A =
-    res.fold(e => throw new AssertionError(s"Unexpected Left($e)"), identity)
+  private def must[E, A](res: Result[E, A]): A =
+    res.fold(
+      identity,
+      e => throw new AssertionError(s"Unexpected Failure($e)"),
+      cause => throw cause
+    )
 
   private def encodeEventNotificationWire(n: EventNotification): Structure.Value =
     val pairs = Vector.newBuilder[(String, Structure.Value)]
@@ -262,7 +267,7 @@ class PostgresWireContractTest extends Test:
       val enRaw = field(pg, "eventNotification", "pg")
       val notif = decodeEventNotificationWire(enRaw)
       assert(jsonEquals(encodeEventNotificationWire(notif), enRaw))
-      assert(EventNotification.parseJson(notif.toJsonString) == Right(notif))
+      assert(EventNotification.parseJson(notif.toJsonString) == Result.Success(notif))
 
       // gapPolicy round-trip
       val gpRaw = field(pg, "gapPolicy", "pg")
@@ -1083,7 +1088,8 @@ class PostgresWireContractTest extends Test:
       assert(nestedInput == badPayloadText && nestedReason.nonEmpty)
 
       val parsedBadPayloadErr: PgListenerError = EventNotification.parseJson(badPayloadText) match
-        case Left(err @ EventNotificationError.InvalidJson(parseReason)) if parseReason.nonEmpty =>
+        case Result.Failure(err @ EventNotificationError.InvalidJson(parseReason))
+            if parseReason.nonEmpty =>
           PgListenerError.InvalidPayload(badPayloadText, err)
         case other =>
           throw new AssertionError(
@@ -1138,7 +1144,7 @@ class PostgresWireContractTest extends Test:
       )
       val emptyIdInput = asStr(field(emptyIdObj, "input", "cfg"), "emptyIdentifier.input")
       val emptyIdWire = PgSchemaName.parse(emptyIdInput) match
-        case Left(PgConfigError.EmptyIdentifier(PgIdentifierField.Schema, inp)) =>
+        case Result.Failure(PgConfigError.EmptyIdentifier(PgIdentifierField.Schema, inp)) =>
           wireTag("emptyIdentifier", obj("field" -> unitVariant("schema"), "input" -> str(inp)))
         case other => throw new AssertionError(s"Expected EmptyIdentifier(Schema), got $other")
       assert(jsonEquals(emptyIdWire, field(cfgErrs, "emptyIdentifier", "cfg")))
@@ -1159,7 +1165,7 @@ class PostgresWireContractTest extends Test:
         "nonPositiveDuration.millis"
       )
       val nonPosDurWire = DurationMillis.parse(nonPosDurInput) match
-        case Left(PgConfigError.NonPositiveDuration(ms)) =>
+        case Result.Failure(PgConfigError.NonPositiveDuration(ms)) =>
           wireTag("nonPositiveDuration", obj("millis" -> longStr(ms)))
         case other => throw new AssertionError(s"Expected NonPositiveDuration, got $other")
       assert(jsonEquals(nonPosDurWire, field(cfgErrs, "nonPositiveDuration", "cfg")))
@@ -1175,7 +1181,7 @@ class PostgresWireContractTest extends Test:
       val minConn = asInt(field(minMaxObj, "minConnections", "cfg"), "minConnections")
       val maxConn = asInt(field(minMaxObj, "maxConnections", "cfg"), "maxConnections")
       val minMaxWire = PoolConfig.parse(minConnections = minConn, maxConnections = maxConn) match
-        case Left(PgConfigError.MinExceedsMaxConnections(mn, mx)) =>
+        case Result.Failure(PgConfigError.MinExceedsMaxConnections(mn, mx)) =>
           wireTag(
             "minExceedsMaxConnections",
             obj("minConnections" -> intVal(mn), "maxConnections" -> intVal(mx))
@@ -1197,7 +1203,7 @@ class PostgresWireContractTest extends Test:
           password = "p",
           database = "d"
         ) match
-        case Left(PgConnectionConfigError.EmptyField(PgConnectionField.Host, inp)) =>
+        case Result.Failure(PgConnectionConfigError.EmptyField(PgConnectionField.Host, inp)) =>
           wireTag("emptyField", obj("field" -> unitVariant("host"), "input" -> str(inp)))
         case other => throw new AssertionError(s"Expected EmptyField(Host), got $other")
       assert(jsonEquals(emptyHostWire, field(connErrs, "emptyField", "ce")))
@@ -1221,7 +1227,7 @@ class PostgresWireContractTest extends Test:
           password = "p",
           database = "d"
         ) match
-        case Left(PgConnectionConfigError.InvalidPort(p)) =>
+        case Result.Failure(PgConnectionConfigError.InvalidPort(p)) =>
           wireTag("invalidPort", obj("port" -> intVal(p)))
         case other => throw new AssertionError(s"Expected InvalidPort, got $other")
       assert(jsonEquals(badPortWire, field(connErrs, "invalidPort", "ce")))
@@ -1229,7 +1235,7 @@ class PostgresWireContractTest extends Test:
       // snapshotErrors
       val snapErrs = asObj(field(pg, "snapshotErrors", "pg"), "snapshotErrors")
       val zeroXidWire = PgXid8.parse("0") match
-        case Left(PgSnapshotError.ZeroXid8) => unitVariant("zeroXid")
+        case Result.Failure(PgSnapshotError.ZeroXid8) => unitVariant("zeroXid")
         case other => throw new AssertionError(s"Expected ZeroXid8, got $other")
       assert(jsonEquals(zeroXidWire, field(snapErrs, "zeroXid", "se")))
 
@@ -1240,7 +1246,7 @@ class PostgresWireContractTest extends Test:
       val badXmin = must(PgXid8.parse(asStr(field(xminGtObj, "xmin", "se"), "xmin")))
       val badXmax = must(PgXid8.parse(asStr(field(xminGtObj, "xmax", "se"), "xmax")))
       val xminGtWire = PgTxSnapshot.parse(badXmin, badXmax) match
-        case Left(PgSnapshotError.XminExceedsXmax(mn, mx)) =>
+        case Result.Failure(PgSnapshotError.XminExceedsXmax(mn, mx)) =>
           wireTag("xminExceedsXmax", obj("xmin" -> str(mn.asString), "xmax" -> str(mx.asString)))
         case other => throw new AssertionError(s"Expected XminExceedsXmax, got $other")
       assert(jsonEquals(xminGtWire, field(snapErrs, "xminExceedsXmax", "se")))
@@ -1259,7 +1265,7 @@ class PostgresWireContractTest extends Test:
         "invalidLength.input"
       )
       val badLenWire = SqlState.parse(badLenInput) match
-        case Left(SqlStateError.InvalidLength(inp, len)) =>
+        case Result.Failure(SqlStateError.InvalidLength(inp, len)) =>
           wireTag("invalidLength", obj("input" -> str(inp), "actualLength" -> intVal(len)))
         case other => throw new AssertionError(s"Expected SqlStateError.InvalidLength, got $other")
       assert(jsonEquals(badLenWire, field(sqlStateErrs, "invalidLength", "ss")))
@@ -1280,7 +1286,7 @@ class PostgresWireContractTest extends Test:
         "invalidCharacter.input"
       )
       val badCharWire = SqlState.parse(badCharInput) match
-        case Left(SqlStateError.InvalidCharacter(inp, ch)) =>
+        case Result.Failure(SqlStateError.InvalidCharacter(inp, ch)) =>
           wireTag("invalidCharacter", obj("input" -> str(inp), "ch" -> str(ch.toString)))
         case other =>
           throw new AssertionError(s"Expected SqlStateError.InvalidCharacter, got $other")

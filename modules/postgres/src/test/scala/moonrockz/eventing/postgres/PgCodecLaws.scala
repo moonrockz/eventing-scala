@@ -1,7 +1,7 @@
 package moonrockz.eventing.postgres
 
 import kyo.Chunk
-import kyo.Maybe
+import kyo.Result
 import kyo.Structure
 import kyo.test.*
 import kyo.test.prop.*
@@ -9,6 +9,12 @@ import moonrockz.eventing.EventMetadata
 import moonrockz.eventing.Payload
 
 class PgCodecLaws extends PropertyTest[Any]:
+  private def unwrap[E, A](result: Result[E, A]): A =
+    result match
+      case Result.Success(v)   => v
+      case Result.Failure(err) => throw new AssertionError(err.toString)
+      case Result.Panic(cause) => throw cause
+
   private def genIntRange(min: Int, max: Int): Gen[Int] =
     val span = max.toLong - min.toLong + 1L
     Gen.long.map { raw =>
@@ -41,16 +47,14 @@ class PgCodecLaws extends PropertyTest[Any]:
             Chunk(k2 -> Structure.Value.Str(k1Raw), k1 -> Structure.Value.Integer(num))
           )
         )
-        val e1 =
-          PgEncodedPayload.fromPayload(p1).fold(e => throw new AssertionError(e.toString), identity)
-        val e2 =
-          PgEncodedPayload.fromPayload(p2).fold(e => throw new AssertionError(e.toString), identity)
+        val e1 = unwrap(PgEncodedPayload.fromPayload(p1))
+        val e2 = unwrap(PgEncodedPayload.fromPayload(p2))
         assert(e1.kind == PgPayloadKind.Jsonb)
         assert(e1.dataJson == e2.dataJson)
         assert(e1.canonicalPayload == e2.canonicalPayload)
-        val decoded = PgCodec
-          .decodePgPayload(e1.kind.asString, e1.dataJson, e1.dataBinary, e1.contentType)
-          .fold(e => throw new AssertionError(e.toString), identity)
+        val decoded = unwrap(
+          PgCodec.decodePgPayload(e1.kind.asString, e1.dataJson, e1.dataBinary, e1.contentType)
+        )
         assert(decoded == e1.canonicalPayload)
       }
     }
@@ -60,14 +64,12 @@ class PgCodecLaws extends PropertyTest[Any]:
         val payload = Payload.Json(
           Structure.Value.Record(Chunk("msg" -> Structure.Value.Str(s"$prefix\u0000$suffix")))
         )
-        val enc = PgEncodedPayload
-          .fromPayload(payload)
-          .fold(e => throw new AssertionError(e.toString), identity)
+        val enc = unwrap(PgEncodedPayload.fromPayload(payload))
         assert(enc.kind == PgPayloadKind.JsonRaw)
         assert(enc.dataJson.isEmpty && enc.dataBinary.isDefined)
-        val decoded = PgCodec
-          .decodePgPayload(enc.kind.asString, enc.dataJson, enc.dataBinary, enc.contentType)
-          .fold(e => throw new AssertionError(e.toString), identity)
+        val decoded = unwrap(
+          PgCodec.decodePgPayload(enc.kind.asString, enc.dataJson, enc.dataBinary, enc.contentType)
+        )
         assert(decoded == enc.canonicalPayload)
       }
     }
@@ -76,13 +78,16 @@ class PgCodecLaws extends PropertyTest[Any]:
       forAll(genAsciiString, genAsciiString, Gen.boolean) { (k, v, injectNul) =>
         val value = if injectNul then s"$v\u0000x" else v
         val meta = EventMetadata(custom = Map(k -> value))
-        val enc = PgEncodedMetadata
-          .fromMetadata(meta)
-          .fold(e => throw new AssertionError(e.toString), identity)
+        val enc = unwrap(PgEncodedMetadata.fromMetadata(meta))
         assert(enc.metadataRaw.isDefined == injectNul)
-        val dec = PgCodec
-          .decodePgMetadata(enc.correlationId, enc.causationId, enc.metadataJson, enc.metadataRaw)
-          .fold(e => throw new AssertionError(e.toString), identity)
+        val dec = unwrap(
+          PgCodec.decodePgMetadata(
+            enc.correlationId,
+            enc.causationId,
+            enc.metadataJson,
+            enc.metadataRaw
+          )
+        )
         assert(dec == meta)
       }
     }

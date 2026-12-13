@@ -2,6 +2,7 @@ package moonrockz.eventing.indexeddb.core
 
 import kyo.Chunk
 import kyo.Maybe
+import kyo.Result
 import moonrockz.eventing.EventClock
 import scala.annotation.tailrec
 
@@ -88,16 +89,16 @@ private[core] object IdbNameValidation:
   def validateNonEmptyIdentifier(
       field: String,
       text: String
-  ): Either[IndexedDbConfigError, String] =
-    if text.isEmpty then Left(IndexedDbConfigError.EmptyName(field))
+  ): Result[IndexedDbConfigError, String] =
+    if text.isEmpty then Result.fail(IndexedDbConfigError.EmptyName(field))
     else
       @tailrec
-      def loop(idx: Int): Either[IndexedDbConfigError, String] =
-        if idx >= text.length then Right(text)
+      def loop(idx: Int): Result[IndexedDbConfigError, String] =
+        if idx >= text.length then Result.succeed(text)
         else
           val code = text.charAt(idx).toInt
           if code < 0x20 || code == 0x7f then
-            Left(IndexedDbConfigError.ControlCharacter(field, text))
+            Result.fail(IndexedDbConfigError.ControlCharacter(field, text))
           else loop(idx + 1)
       loop(0)
 end IdbNameValidation
@@ -107,7 +108,7 @@ opaque type IndexedDbName = String
 
 object IndexedDbName:
   /** Parses an IndexedDB database name. */
-  def parse(text: String): Either[IndexedDbConfigError, IndexedDbName] =
+  def parse(text: String): Result[IndexedDbConfigError, IndexedDbName] =
     IdbNameValidation.validateNonEmptyIdentifier("database", text)
 
   given Ordering[IndexedDbName] = Ordering.String
@@ -125,11 +126,11 @@ opaque type ObjectStoreName = String
 
 object ObjectStoreName:
   /** Parses a custom projection object store name. */
-  def parse(text: String): Either[IndexedDbConfigError, ObjectStoreName] =
+  def parse(text: String): Result[IndexedDbConfigError, ObjectStoreName] =
     IdbNameValidation.validateNonEmptyIdentifier("object_store", text).flatMap { valid =>
       if IdbSchemaConstants.isReservedStoreName(valid) then
-        Left(IndexedDbConfigError.ReservedStoreName(valid))
-      else Right(valid)
+        Result.fail(IndexedDbConfigError.ReservedStoreName(valid))
+      else Result.succeed(valid)
     }
 
   given Ordering[ObjectStoreName] = Ordering.String
@@ -150,9 +151,10 @@ object IndexedDbSchemaVersion:
   val first: IndexedDbSchemaVersion = 1L
 
   /** Parses an IndexedDB schema version in `1L..=9_007_199_254_740_991L`. */
-  def parse(value: Long): Either[IndexedDbConfigError, IndexedDbSchemaVersion] =
-    if value >= 1L && value <= IdbSchemaConstants.maxIndexedDbSchemaVersion then Right(value)
-    else Left(IndexedDbConfigError.InvalidSchemaVersion(value))
+  def parse(value: Long): Result[IndexedDbConfigError, IndexedDbSchemaVersion] =
+    if value >= 1L && value <= IdbSchemaConstants.maxIndexedDbSchemaVersion then
+      Result.succeed(value)
+    else Result.fail(IndexedDbConfigError.InvalidSchemaVersion(value))
 
   given Ordering[IndexedDbSchemaVersion] = Ordering.Long
 
@@ -166,7 +168,7 @@ opaque type BroadcastChannelName = String
 
 object BroadcastChannelName:
   /** Parses a `BroadcastChannel` name. */
-  def parse(text: String): Either[IndexedDbConfigError, BroadcastChannelName] =
+  def parse(text: String): Result[IndexedDbConfigError, BroadcastChannelName] =
     IdbNameValidation.validateNonEmptyIdentifier("broadcast_channel", text)
 
   given Ordering[BroadcastChannelName] = Ordering.String
@@ -209,14 +211,14 @@ object IndexedDbConfig:
       durability: IdbDurability = IdbDurability.Strict,
       projectionStores: Chunk[ProjectionStoreSpec] = Chunk.empty,
       broadcastChannel: Maybe[BroadcastChannelName] = Maybe.empty
-  ): Either[IndexedDbConfigError, IndexedDbConfig] =
+  ): Result[IndexedDbConfigError, IndexedDbConfig] =
     @tailrec
     def checkDuplicates(
         idx: Int,
         seen: Set[String]
-    ): Either[IndexedDbConfigError, IndexedDbConfig] =
+    ): Result[IndexedDbConfigError, IndexedDbConfig] =
       if idx >= projectionStores.length then
-        Right(
+        Result.succeed(
           new IndexedDbConfig(
             database = database,
             clock = clock,
@@ -228,7 +230,7 @@ object IndexedDbConfig:
         )
       else
         val key = projectionStores(idx).name.asString
-        if seen.contains(key) then Left(IndexedDbConfigError.DuplicateStoreName(key))
+        if seen.contains(key) then Result.fail(IndexedDbConfigError.DuplicateStoreName(key))
         else checkDuplicates(idx + 1, seen + key)
 
     checkDuplicates(0, Set.empty)

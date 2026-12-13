@@ -1,6 +1,7 @@
 package moonrockz.eventing
 
 import kyo.Maybe
+import kyo.Result
 import scala.annotation.tailrec
 
 /** Orders strings by UTF-16 length first, then by UTF-16 code units, matching the MoonBit source.
@@ -71,7 +72,7 @@ private[eventing] object IdentifierText:
       else (ch.toInt, index + 1)
     else (ch.toInt, index + 1)
 
-  def check(kind: IdentifierKind, text: String): Either[IdentifierError, String] =
+  def check(kind: IdentifierKind, text: String): Result[IdentifierError, String] =
     @tailrec
     def scan(
         index: Int,
@@ -92,15 +93,16 @@ private[eventing] object IdentifierText:
     val (hasNonWhitespace, first, last, hasControl) =
       scan(0, hasNonWhitespace = false, Maybe.empty, Maybe.empty, hasControl = false)
 
-    if !hasNonWhitespace then Left(IdentifierError(kind, text, IdentifierRule.Empty))
+    if !hasNonWhitespace then Result.fail(IdentifierError(kind, text, IdentifierRule.Empty))
     else if first.exists(isSourceWhitespace) || last.exists(isSourceWhitespace) then
-      Left(IdentifierError(kind, text, IdentifierRule.SurroundingWhitespace))
-    else if hasControl then Left(IdentifierError(kind, text, IdentifierRule.ControlCharacter))
+      Result.fail(IdentifierError(kind, text, IdentifierRule.SurroundingWhitespace))
+    else if hasControl then
+      Result.fail(IdentifierError(kind, text, IdentifierRule.ControlCharacter))
     else if text.length > maxLength then
-      Left(IdentifierError(kind, text, IdentifierRule.TooLong(maxLength, text.length)))
-    else Right(text)
+      Result.fail(IdentifierError(kind, text, IdentifierRule.TooLong(maxLength, text.length)))
+    else Result.succeed(text)
 
-  def checkContentType(text: String): Either[IdentifierError, String] =
+  def checkContentType(text: String): Result[IdentifierError, String] =
     check(IdentifierKind.ContentType, text).flatMap { valid =>
       @tailrec
       def scanParts(
@@ -108,11 +110,11 @@ private[eventing] object IdentifierText:
           slashCount: Int,
           beforeSlash: Int,
           afterSlash: Int
-      ): Either[IdentifierError, String] =
+      ): Result[IdentifierError, String] =
         if index >= valid.length then
-          if slashCount == 1 && beforeSlash > 0 && afterSlash > 0 then Right(valid)
+          if slashCount == 1 && beforeSlash > 0 && afterSlash > 0 then Result.succeed(valid)
           else
-            Left(
+            Result.fail(
               IdentifierError(
                 IdentifierKind.ContentType,
                 text,
@@ -122,7 +124,7 @@ private[eventing] object IdentifierText:
         else
           val (cp, nextIdx) = nextCodePoint(valid, index)
           if isSourceWhitespace(cp) then
-            Left(
+            Result.fail(
               IdentifierError(
                 IdentifierKind.ContentType,
                 text,
@@ -146,7 +148,7 @@ object StreamId:
     * Rejects empty or whitespace-only text, leading or trailing whitespace, ASCII control
     * characters, and text longer than 256 UTF-16 code units.
     */
-  def parse(text: String): Either[IdentifierError, StreamId] =
+  def parse(text: String): Result[IdentifierError, StreamId] =
     IdentifierText.check(IdentifierKind.StreamId, text)
 
   extension (id: StreamId)
@@ -166,7 +168,7 @@ object StreamType:
     * Rejects empty or whitespace-only text, leading or trailing whitespace, ASCII control
     * characters, and text longer than 256 UTF-16 code units.
     */
-  def parse(text: String): Either[IdentifierError, StreamType] =
+  def parse(text: String): Result[IdentifierError, StreamType] =
     IdentifierText.check(IdentifierKind.StreamType, text)
 
   extension (streamType: StreamType)
@@ -186,7 +188,7 @@ object EventId:
     * Rejects empty or whitespace-only text, leading or trailing whitespace, ASCII control
     * characters, and text longer than 256 UTF-16 code units.
     */
-  def parse(text: String): Either[IdentifierError, EventId] =
+  def parse(text: String): Result[IdentifierError, EventId] =
     IdentifierText.check(IdentifierKind.EventId, text)
 
   extension (id: EventId)
@@ -206,7 +208,7 @@ object EventType:
     * Rejects empty or whitespace-only text, leading or trailing whitespace, ASCII control
     * characters, and text longer than 256 UTF-16 code units.
     */
-  def parse(text: String): Either[IdentifierError, EventType] =
+  def parse(text: String): Result[IdentifierError, EventType] =
     IdentifierText.check(IdentifierKind.EventType, text)
 
   extension (eventType: EventType)
@@ -226,7 +228,7 @@ object CorrelationId:
     * Rejects empty or whitespace-only text, leading or trailing whitespace, ASCII control
     * characters, and text longer than 256 UTF-16 code units.
     */
-  def parse(text: String): Either[IdentifierError, CorrelationId] =
+  def parse(text: String): Result[IdentifierError, CorrelationId] =
     IdentifierText.check(IdentifierKind.CorrelationId, text)
 
   extension (id: CorrelationId)
@@ -246,7 +248,7 @@ object CausationId:
     * Rejects empty or whitespace-only text, leading or trailing whitespace, ASCII control
     * characters, and text longer than 256 UTF-16 code units.
     */
-  def parse(text: String): Either[IdentifierError, CausationId] =
+  def parse(text: String): Result[IdentifierError, CausationId] =
     IdentifierText.check(IdentifierKind.CausationId, text)
 
   extension (id: CausationId)
@@ -266,7 +268,7 @@ object ProjectionName:
     * Rejects empty or whitespace-only text, leading or trailing whitespace, ASCII control
     * characters, and text longer than 256 UTF-16 code units.
     */
-  def parse(text: String): Either[IdentifierError, ProjectionName] =
+  def parse(text: String): Result[IdentifierError, ProjectionName] =
     IdentifierText.check(IdentifierKind.ProjectionName, text)
 
   extension (name: ProjectionName)
@@ -286,7 +288,7 @@ object ContentType:
     * Applies the identifier rules first, then requires a non-empty `type/subtype` structure with
     * one `/` and no whitespace.
     */
-  def parse(text: String): Either[IdentifierError, ContentType] =
+  def parse(text: String): Result[IdentifierError, ContentType] =
     IdentifierText.checkContentType(text)
 
   extension (contentType: ContentType)

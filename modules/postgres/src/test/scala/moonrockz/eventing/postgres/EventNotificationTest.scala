@@ -1,6 +1,7 @@
 package moonrockz.eventing.postgres
 
 import kyo.Maybe
+import kyo.Result
 import kyo.test.*
 import moonrockz.eventing.BatchSize
 import moonrockz.eventing.GlobalPosition
@@ -8,8 +9,11 @@ import moonrockz.eventing.StreamId
 import moonrockz.eventing.StreamType
 
 class EventNotificationTest extends Test:
-  private def unwrap[E, A](either: Either[E, A]): A =
-    either.fold(e => throw new AssertionError(e.toString), identity)
+  private def unwrap[E, A](result: Result[E, A]): A =
+    result match
+      case Result.Success(v)   => v
+      case Result.Failure(err) => throw new AssertionError(err.toString)
+      case Result.Panic(cause) => throw cause
 
   "EventNotification" - {
     "round-trips with present, absent, and null stream_type and parses PostgreSQL jsonb::text formatting" in {
@@ -19,7 +23,7 @@ class EventNotificationTest extends Test:
         lastGlobalPosition = unwrap(GlobalPosition.parse(Long.MaxValue)),
         eventCount = unwrap(BatchSize.parse(Int.MaxValue))
       )
-      assert(EventNotification.parseJson(withType.toJsonString) == Right(withType))
+      assert(EventNotification.parseJson(withType.toJsonString) == Result.Success(withType))
 
       val withoutType = EventNotification(
         streamId = unwrap(StreamId.parse("account-42")),
@@ -27,7 +31,7 @@ class EventNotificationTest extends Test:
         lastGlobalPosition = unwrap(GlobalPosition.parse(1L)),
         eventCount = unwrap(BatchSize.parse(1))
       )
-      assert(EventNotification.parseJson(withoutType.toJsonString) == Right(withoutType))
+      assert(EventNotification.parseJson(withoutType.toJsonString) == Result.Success(withoutType))
 
       // PostgreSQL jsonb::text reorders keys and inserts spaces; missing stream_type is accepted.
       val pgJsonbText =
@@ -39,7 +43,9 @@ class EventNotificationTest extends Test:
       assert(parsedPg.eventCount == unwrap(BatchSize.parse(3)))
 
       val omittedType = """{"stream_id":"acc-9","last_seq_id":5,"event_count":2}"""
-      assert(EventNotification.parseJson(omittedType).map(_.streamType) == Right(Maybe.empty))
+      assert(
+        EventNotification.parseJson(omittedType).map(_.streamType) == Result.Success(Maybe.empty)
+      )
     }
 
     "rejects leading-zero numbers (01), decimals, overflows, missing fields, and invalid domains" in {
@@ -47,44 +53,46 @@ class EventNotificationTest extends Test:
       assert(
         EventNotification
           .parseJson("""{"stream_id":"a","last_seq_id":01,"event_count":1}""")
-          .left
+          .failure
           .exists(_.isInstanceOf[EventNotificationError.InvalidJson])
       )
       assert(
         EventNotification
           .parseJson("""{"stream_id":"a","last_seq_id":1,"event_count":01}""")
-          .left
+          .failure
           .exists(_.isInstanceOf[EventNotificationError.InvalidJson])
       )
       assert(
-        EventNotification.parseJson("[1,2,3]") == Left(EventNotificationError.ExpectedJsonObject)
+        EventNotification.parseJson("[1,2,3]") == Result.Failure(
+          EventNotificationError.ExpectedJsonObject
+        )
       )
       assert(
-        EventNotification.parseJson("""{"last_seq_id":1,"event_count":1}""") == Left(
+        EventNotification.parseJson("""{"last_seq_id":1,"event_count":1}""") == Result.Failure(
           EventNotificationError.MissingField("stream_id")
         )
       )
       assert(
-        EventNotification.parseJson("""{"stream_id":"a","event_count":1}""") == Left(
+        EventNotification.parseJson("""{"stream_id":"a","event_count":1}""") == Result.Failure(
           EventNotificationError.MissingField("last_seq_id")
         )
       )
       assert(
-        EventNotification.parseJson("""{"stream_id":"a","last_seq_id":1}""") == Left(
+        EventNotification.parseJson("""{"stream_id":"a","last_seq_id":1}""") == Result.Failure(
           EventNotificationError.MissingField("event_count")
         )
       )
       assert(
         EventNotification.parseJson(
           """{"stream_id":"a","last_seq_id":0,"event_count":1}"""
-        ) == Left(
+        ) == Result.Failure(
           EventNotificationError.InvalidGlobalPosition(0L)
         )
       )
       assert(
         EventNotification.parseJson(
           """{"stream_id":"a","last_seq_id":1,"event_count":0}"""
-        ) == Left(
+        ) == Result.Failure(
           EventNotificationError.InvalidEventCount(0)
         )
       )
@@ -92,83 +100,85 @@ class EventNotificationTest extends Test:
       assert(
         EventNotification
           .parseJson("""{"stream_id":"a","last_seq_id":9223372036854775808,"event_count":1}""")
-          .isLeft
+          .isFailure
       )
       assert(
         EventNotification
           .parseJson("""{"stream_id":"a","last_seq_id":1,"event_count":2147483648}""")
-          .isLeft
+          .isFailure
       )
       assert(
         EventNotification
           .parseJson("""{"stream_id":"a","last_seq_id":1.5,"event_count":1}""")
-          .isLeft
+          .isFailure
       )
       // BigNum-backed decimals / scientific notation above 2^53 must be rejected.
       assert(
         EventNotification
           .parseJson("""{"stream_id":"a","last_seq_id":9007199254740993.0,"event_count":1}""") ==
-          Left(EventNotificationError.InvalidFieldType("last_seq_id", "64-bit integer"))
+          Result.Failure(EventNotificationError.InvalidFieldType("last_seq_id", "64-bit integer"))
       )
       assert(
         EventNotification
           .parseJson("""{"stream_id":"a","last_seq_id":9223372036854775807.0,"event_count":1}""") ==
-          Left(EventNotificationError.InvalidFieldType("last_seq_id", "64-bit integer"))
+          Result.Failure(EventNotificationError.InvalidFieldType("last_seq_id", "64-bit integer"))
       )
       assert(
         EventNotification
           .parseJson("""{"stream_id":"a","last_seq_id":9007199254740993e0,"event_count":1}""") ==
-          Left(EventNotificationError.InvalidFieldType("last_seq_id", "64-bit integer"))
+          Result.Failure(EventNotificationError.InvalidFieldType("last_seq_id", "64-bit integer"))
       )
       // Negative numbers, duplicate keys, trailing garbage, control chars, and invalid domain strings.
       assert(
         EventNotification.parseJson("""{"stream_id":"a","last_seq_id":-1,"event_count":1}""") ==
-          Left(EventNotificationError.InvalidGlobalPosition(-1L))
+          Result.Failure(EventNotificationError.InvalidGlobalPosition(-1L))
       )
       assert(
         EventNotification.parseJson("""{"stream_id":"a","last_seq_id":1,"event_count":-1}""") ==
-          Left(EventNotificationError.InvalidEventCount(-1))
+          Result.Failure(EventNotificationError.InvalidEventCount(-1))
       )
       assert(
         EventNotification.parseJson(
           """{"stream_id":"a","last_seq_id":1,"event_count":-2147483649}"""
-        ) == Left(EventNotificationError.InvalidFieldType("event_count", "32-bit integer"))
+        ) == Result.Failure(
+          EventNotificationError.InvalidFieldType("event_count", "32-bit integer")
+        )
       )
       assert(
         EventNotification
           .parseJson("""{"stream_id":"a","stream_id":"b","last_seq_id":1,"event_count":1}""")
-          .left
+          .failure
           .exists(_.isInstanceOf[EventNotificationError.InvalidJson])
       )
       assert(
         EventNotification
           .parseJson("""{"stream_id":"a","last_seq_id":1,"event_count":1} trailing""")
-          .left
+          .failure
           .exists(_.isInstanceOf[EventNotificationError.InvalidJson])
       )
       assert(
         EventNotification
           .parseJson("{\"stream_id\":\"a\u0001b\",\"last_seq_id\":1,\"event_count\":1}")
-          .left
+          .failure
           .exists(_.isInstanceOf[EventNotificationError.InvalidJson])
       )
       assert(
         EventNotification
           .parseJson("""{"stream_id":"   ","last_seq_id":1,"event_count":1}""")
-          .left
+          .failure
           .exists(_.isInstanceOf[EventNotificationError.InvalidStreamId])
       )
       assert(
         EventNotification
           .parseJson("""{"stream_id":"a","stream_type":"   ","last_seq_id":1,"event_count":1}""")
-          .left
+          .failure
           .exists(_.isInstanceOf[EventNotificationError.InvalidStreamType])
       )
       assert(
         EventNotification
           .parseJson(
             """{"stream_id":"a","stream_type":42,"last_seq_id":1,"event_count":1}"""
-          ) == Left(
+          ) == Result.Failure(
           EventNotificationError.InvalidFieldType("stream_type", "string or null")
         )
       )
@@ -181,7 +191,7 @@ class EventNotificationTest extends Test:
         eventCount = unwrap(BatchSize.parse(2))
       )
       assert(escaped.toJsonString.contains("\\\""))
-      assert(EventNotification.parseJson(escaped.toJsonString) == Right(escaped))
+      assert(EventNotification.parseJson(escaped.toJsonString) == Result.Success(escaped))
     }
 
     "formats search_path entries consistently with kyo.PostgresConfig" in {

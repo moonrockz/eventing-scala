@@ -112,7 +112,7 @@ class EventsTest extends Test[Any]:
           assert(mapped.data == "decoded-event")
           true
 
-      assert(result == Right(true))
+      assert(result == Result.Success(true))
     }
 
     "round-trips Payload.Json through kyo.Json and keeps exact integer and big number precision" in {
@@ -170,7 +170,7 @@ class EventsTest extends Test[Any]:
           val widened: StoredEvent[SampleEvent] = specific
           widened.data == SampleEvent.Opened("Ada")
 
-      assert(result == Right(true))
+      assert(result == Result.Success(true))
     }
   }
 end EventsTest

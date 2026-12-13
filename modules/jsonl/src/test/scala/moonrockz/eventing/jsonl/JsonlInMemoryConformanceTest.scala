@@ -1,5 +1,7 @@
 package moonrockz.eventing.jsonl
 
+import JsonlTestSupport.*
+
 import kyo.*
 import moonrockz.eventing.*
 import moonrockz.eventing.conformance.ConformanceAssert
@@ -21,8 +23,8 @@ class JsonlInMemoryConformanceTest extends EventStoreConformanceSuite:
     ConformanceHarness {
       for
         fs <- InMemoryFileSystem.init
-        clock <- FakeClock.init(Timestamp.parse(1_700_000_000_000L).toOption.get)
-        rootDir = JsonlRootDir.parse(s"/in-memory-conformance/${layout.asString}").toOption.get
+        clock <- FakeClock.init(Timestamp.parse(1_700_000_000_000L).mustOk)
+        rootDir = JsonlRootDir.parse(s"/in-memory-conformance/${layout.asString}").mustOk
         config = JsonlConfig.directory(rootDir, clock.clock, layout)
         store <- Abort
           .run[JsonlOpenError](JsonlStore.open(fs, config))
