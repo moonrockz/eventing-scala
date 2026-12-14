@@ -24,6 +24,9 @@ Pure functional Event Sourcing, `Decider`, `View`, `Reactor`, and `EventStore` p
 | `eventing-indexeddb-core` | `moonrockz.eventing.indexeddb.core` | JVM, JS, Native | Pure cross-target IndexedDB storage engine, lossless 8-byte `Int64` keys, and `InMemoryIdbBackend` |
 | `eventing-indexeddb` | `moonrockz.eventing.indexeddb` | Scala.js | Browser IndexedDB stores, sequential inline projections, and `BroadcastChannel` notifications |
 
+The source build also includes `eventing-git-core` (JVM, JS and Native) and
+`eventing-git` (JVM). See [offline journals and archives](guides/storage-adapters.html).
+
 ## Start Here
 
 - [Getting Started](guides/getting-started.html) — Add dependencies and run your first `Decider` with `InMemoryEventStore`.

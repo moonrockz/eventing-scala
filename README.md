@@ -16,6 +16,9 @@ Wave A (`event-primitives`, `decider-view-reactor`, `event-codec-upcasting`), Wa
 `eventing-testkit`, `eventing-conformance`, `eventing-memory`, `eventing-jsonl`,
 `eventing-sqlite`, `eventing-postgres`, `eventing-indexeddb-core`, and `eventing-indexeddb`.
 
+[The Git journal](modules/git/README.md) queues stream batches offline and publishes
+them explicitly. Its portable archive verifier checks retained detail and report coverage.
+
 ## How this repository is built
 
 People and AI agents change this repository through a software factory with the conventions of
@@ -42,6 +45,8 @@ issues, shared skills and review agents, mise tasks, git hooks and one CI gate (
 | `modules/sqlite` | `eventing-sqlite` | Embedded SQLite `EventStore`, `CheckpointStore`, `SnapshotStore`, and transactional inline projection hooks (`SqliteDatabase`, `SqliteTransaction`, `SqliteInlineProjection`, `SqliteSqlGuard`) backed by `kyo-sql-sqlite` (zero JDBC). JVM, Scala.js (Node.js) and Scala Native |
 | `modules/postgres` | `eventing-postgres` | Production PostgreSQL `EventStore`, `CheckpointStore`, `SnapshotStore`, Marten-inspired `append_events` schema bootstrap, dedicated `LISTEN`/`NOTIFY` (`PgNotificationListener`), MVCC gap-aware catch-up (`GapAwareCatchUp`), advisory lock leader coordination (`PgLeaderCoordinator`), and transactional inline projections (`PgTx`, `PgInlineProjection`, `PgSqlGuard`) backed by `kyo-sql-postgres` (zero JDBC). JVM, Scala.js (Node.js) and Scala Native |
 | `modules/postgres-it` | `eventing-postgres-it` | Unaggregated real-PostgreSQL conformance, integration, and Gherkin acceptance suites executed via `mise run test:docker` (`project/PostgresDockerPlugin.scala`) against ephemeral `postgres:16-alpine` or `EVENTING_PG_URL` |
+| `modules/git-core` | `eventing-git-core` | Stream journals, cursors and verifiable archives on JVM, Scala.js and Scala Native |
+| `modules/git` | `eventing-git` | Git process host on JVM. Tests require Git on PATH |
 | `modules/indexeddb-core` | `eventing-indexeddb-core` | Pure cross-target IndexedDB storage engine (`IndexedDbConfig`, `IdbKeys`, `IdbJsonCodec`, wire record DTOs, `IdbTxStep`, `InMemoryIdbBackend`, `IndexedDbEngine`, sequential inline projections, and `CommitListenerRegistry`). JVM, Scala.js and Scala Native |
 | `modules/indexeddb` | `eventing-indexeddb` | Scala.js browser IndexedDB `EventStore`, `CheckpointStore`, `SnapshotStore`, sequential transactional inline projections, and `BroadcastChannel` pub/sub (`IndexedDbStore`, `BrowserIdbBackend`, `BroadcastNotifier`, `IdbEnvironment`) verified against `fake-indexeddb` and real headless Chromium |
 | `modules/indexeddb-browser-harness` | `eventing-indexeddb-browser-harness` | Private unaggregated Scala.js ES module browser E2E harness executed via `mise run test:indexeddb:browser` (`project/IndexedDbBrowserPlugin.scala`) against real headless Chromium via Playwright |
@@ -88,7 +93,7 @@ mise run check:docs              # build and verify Scaladoc 3 site, compiled sn
 mise run release:version         # print next suggested version from git-cliff
 mise run release:prepare -- X.Y.Z # prepare release/vX.Y.Z locally (version.sbt, getting-started.md, CHANGELOG.md)
 mise run release:validate        # validate version.sbt, finished changelog highlights, and getting-started.md
-mise run release:status          # verify GitHub Release and all 25 Maven Central POMs
+mise run release:status          # verify GitHub Release and the Maven Central POMs for that version
 mise tasks                       # the full list
 ```
 

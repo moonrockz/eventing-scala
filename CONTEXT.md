@@ -99,6 +99,15 @@ shows. When the store loads a Snapshot, it folds only the events after that Stre
 Snapshot is only for performance. It is never the source of truth.
 _Avoid_: Cache, Backup
 
+**Journal** is a set of streams with separate orders. An offline receipt confirms local
+acceptance of a batch. Publication confirms its placement on a dedicated Git branch.
+
+**Prefix** identifies the events through a Stream Version by count and digest. A journal
+cursor stores one published prefix per stream at a complete batch boundary.
+
+**Stream archive** binds a report summary and its schema to a complete stream prefix and
+a retained source. It supports queries and verification. A writer still needs events or a Snapshot.
+
 ## Names in Scala and in the source
 
 The Scala API uses camelCase names for the same parts: `initialState` for `initial_state` and

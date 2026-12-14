@@ -180,6 +180,10 @@ lazy val root = (project in file("."))
     postgres.jvm,
     postgres.js,
     postgres.native,
+    gitCore.jvm,
+    gitCore.js,
+    gitCore.native,
+    gitJournal,
     indexeddbCore.jvm,
     indexeddbCore.js,
     indexeddbCore.native,
@@ -205,6 +209,8 @@ lazy val root = (project in file("."))
         (jsonl.js / Compile / compile).value,
         (sqlite.js / Compile / compile).value,
         (postgres.js / Compile / compile).value,
+        (gitCore.js / Compile / compile).value,
+        (gitJournal / Compile / compile).value,
         (indexeddbCore.js / Compile / compile).value,
         (indexeddb / Compile / compile).value
       )
@@ -218,6 +224,8 @@ lazy val root = (project in file("."))
           (jsonl.js / Compile / fullClasspath).value ++
           (sqlite.js / Compile / fullClasspath).value ++
           (postgres.js / Compile / fullClasspath).value ++
+          (gitCore.js / Compile / fullClasspath).value ++
+          (gitJournal / Compile / fullClasspath).value ++
           (indexeddbCore.js / Compile / fullClasspath).value ++
           (indexeddb / Compile / fullClasspath).value
       ).map(a => conv.toPath(a.data).toFile).distinct
@@ -229,6 +237,8 @@ lazy val root = (project in file("."))
         (jsonl.js / Compile / classDirectory).value,
         (sqlite.js / Compile / classDirectory).value,
         (postgres.js / Compile / classDirectory).value,
+        (gitCore.js / Compile / classDirectory).value,
+        (gitJournal / Compile / classDirectory).value,
         (indexeddbCore.js / Compile / classDirectory).value,
         (indexeddb / Compile / classDirectory).value
       )
@@ -271,6 +281,35 @@ lazy val core = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .jvmSettings(kyoTestJvmSettings)
   .jsSettings(kyoTestJsSettings)
   .nativeSettings(kyoTestNativeSettings)
+
+// Portable format and archive verification on all three targets.
+lazy val gitCore = crossProject(JVMPlatform, JSPlatform, NativePlatform)
+  .crossType(CrossType.Pure)
+  .in(file("modules/git-core"))
+  .dependsOn(core)
+  .settings(
+    name := "eventing-git-core",
+    description := "Immutable stream journals and verifiable archives.",
+    scalacOptions ++= commonScalacOptions,
+    isolatedScaladocSettings,
+    libraryDependencies += kyo("kyo-schema-json"),
+    kyoDependencyCheckSettings
+  )
+  .jvmSettings(kyoTestJvmSettings)
+  .jsSettings(kyoTestJsSettings)
+  .nativeSettings(kyoTestNativeSettings)
+
+// JVM only. The host needs ProcessBuilder and a local Git executable.
+lazy val gitJournal = (project in file("modules/git"))
+  .dependsOn(gitCore.jvm)
+  .settings(
+    name := "eventing-git",
+    description := "Offline stream journal with explicit publication to a dedicated Git branch.",
+    scalacOptions ++= commonScalacOptions,
+    isolatedScaladocSettings,
+    kyoDependencyCheckSettings,
+    kyoTestJvmSettings
+  )
 
 // Pure BDD Decider specification kit and deterministic test doubles (JVM, Scala.js, Scala Native).
 lazy val testkit = crossProject(JVMPlatform, JSPlatform, NativePlatform)

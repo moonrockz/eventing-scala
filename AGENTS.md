@@ -81,7 +81,7 @@ Every non-trivial feature, public API change or ported capability moves through 
 | `mise run build` / `mise run test` | Compile every module with tests / run every test suite |
 | `mise run release:prepare -- X.Y.Z` | Prepare `release/vX.Y.Z` (`version.sbt`, `getting-started.md`, `CHANGELOG.md`) |
 | `mise run release:validate -- X.Y.Z` | Validate release version, finished changelog highlights, and docs alignment |
-| `mise run release:status` | Verify GitHub Release and all 25 Maven Central POMs |
+| `mise run release:status` | Verify GitHub Release and the Maven Central POMs for that version |
 | `mise run openspec:setup` | Check the schema snapshot and regenerate the `openspec-*` skills |
 | `mise exec -- mission-control web .` | Open this repository in the Mission Control web UI |
 

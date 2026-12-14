@@ -96,14 +96,25 @@ object ReleasePlugin extends AutoPlugin:
     "eventing-jsonl",
     "eventing-sqlite",
     "eventing-postgres",
-    "eventing-indexeddb-core"
+    "eventing-indexeddb-core",
+    "eventing-git-core"
   )
 
   val PlatformSuffixes: Seq[String] = Seq("_3", "_sjs1_3", "_native0.5_3")
 
   val PublishedArtifacts: Seq[PublishedArtifact] =
     ThreeTargetModules.flatMap(m => PlatformSuffixes.map(s => PublishedArtifact(m, s))) :+
-      PublishedArtifact("eventing-indexeddb", "_sjs1_3")
+      PublishedArtifact("eventing-indexeddb", "_sjs1_3") :+
+      PublishedArtifact("eventing-git", "_3")
+
+  // These two releases predate both Git modules. Staging always checks the current build.
+  private def artifactsForStatus(version: ReleaseVersion): Seq[PublishedArtifact] =
+    version.tag match
+      case "v0.5.0" | "v0.6.0" =>
+        PublishedArtifacts.filterNot(a =>
+          Set("eventing-git", "eventing-git-core").contains(a.moduleName)
+        )
+      case _ => PublishedArtifacts
 
   val ExpectedArtifactIds: Set[String] = PublishedArtifacts.map(_.artifactId).toSet
 
@@ -1176,6 +1187,7 @@ object ReleasePlugin extends AutoPlugin:
                 )
               else Right(())
             _ = log.info(s"GitHub release ${ver.tag}: $releaseJson")
+            artifacts = artifactsForStatus(ver)
             missing <-
               val client = HttpClient
                 .newBuilder()
@@ -1184,7 +1196,7 @@ object ReleasePlugin extends AutoPlugin:
                 .build()
               try
                 val groupPath = OrganizationGroupId.replace('.', '/')
-                val failures = PublishedArtifacts.toList.flatMap { art =>
+                val failures = artifacts.toList.flatMap { art =>
                   val pomUrl =
                     s"$MavenCentralBaseUrl/$groupPath/${art.artifactId}/${ver.formatted}/${art.artifactId}-${ver.formatted}.pom"
                   val req = HttpRequest
@@ -1213,7 +1225,7 @@ object ReleasePlugin extends AutoPlugin:
                 }
                 if failures.isEmpty then Right(()) else Left(failures)
               finally client.close()
-          yield s"All ${PublishedArtifacts.size} artifacts for ${ver.formatted} are live on Maven Central."
+          yield s"All ${artifacts.size} artifacts for ${ver.formatted} are live on Maven Central."
       }
 
     statusResult match
@@ -1440,8 +1452,15 @@ object ReleasePlugin extends AutoPlugin:
           "every project uses the prepare process for the release command"
         ),
         check(
-          PublishedArtifacts.size == 25,
-          s"expected 25 artifacts, got ${PublishedArtifacts.size}"
+          List("0.5.0", "0.6.0").forall(v =>
+            ReleaseVersion.parse(v).exists(r => artifactsForStatus(r).size == 25)
+          ) &&
+            ReleaseVersion.parse("1.0.0").exists(r => artifactsForStatus(r) == PublishedArtifacts),
+          "release status checks the published inventory for pre-journal versions"
+        ),
+        check(
+          PublishedArtifacts.size == 29,
+          s"expected 29 artifacts, got ${PublishedArtifacts.size}"
         ),
         check(SemVer.parse("0.0.0").exists(_.isScaffold), "SemVer accepts 0.0.0 as scaffold"),
         check(ReleaseVersion.parse("0.0.0").isLeft, "ReleaseVersion rejects 0.0.0"),
@@ -1570,14 +1589,14 @@ object ReleasePlugin extends AutoPlugin:
         ),
         check(
           passTree.exists(r =>
-            r.artifactCount == 25 && r.verifiedFileCount == 400 && r.verifiedSignatureCount == 100
+            r.artifactCount == 29 && r.verifiedFileCount == 464 && r.verifiedSignatureCount == 116
           ),
           s"complete synthetic staging tree passes (got $passTree)"
         ),
         check(
           scaffoldAllowedTree.exists(r =>
-            r.version.isScaffold && r.artifactCount == 25 && r.verifiedFileCount == 400 &&
-              r.verifiedSignatureCount == 100
+            r.version.isScaffold && r.artifactCount == 29 && r.verifiedFileCount == 464 &&
+              r.verifiedSignatureCount == 116
           ),
           s"staging verify accepts 0.0.0 with --allow-scaffold=true (got $scaffoldAllowedTree)"
         ),
