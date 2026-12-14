@@ -34,7 +34,7 @@ difference and the reason.
 | Delivery convergence check | Git-only branch convergence check against `origin/main` | `mise run factory:converge` |
 | Git hooks | Run the checks before a commit and before a push | `lefthook.yml` |
 | CI | Runs the checks for a pull request and for `main`. `ci-ok` is the gate for a merge | `.github/workflows/ci.yml` |
-| Releases | Prepares releases (`sbt-release`), validates, signs, and publishes all 25 artifacts to Maven Central and GitHub Releases (`dry_run=true` default, never `0.0.0`) | `.github/workflows/release.yml`, `project/ReleasePlugin.scala`, `cliff.toml`, [.agents/skills/release-manager/SKILL.md](.agents/skills/release-manager/SKILL.md) |
+| Releases | Prepares releases (`sbt-release`), validates, signs, and publishes all 29 artifacts to Maven Central and GitHub Releases (`dry_run=true` default, never `0.0.0`) | `.github/workflows/release.yml`, `project/ReleasePlugin.scala`, `cliff.toml`, [.agents/skills/release-manager/SKILL.md](.agents/skills/release-manager/SKILL.md) |
 
 ## Stages of a change
 

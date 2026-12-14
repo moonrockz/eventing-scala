@@ -11,21 +11,21 @@ import scala.jdk.CollectionConverters.*
 import scala.sys.process.{Process, ProcessLogger}
 
 /** Pure Scala sbt plugin generating and verifying the unified Scaladoc 3 static documentation site
-  * (`buildDocsSite` and `checkDocsSite`) across all nine published modules (`CODING_STANDARDS.md`
-  * section 5).
+  * (`buildDocsSite` and `checkDocsSite`) across all public modules (`CODING_STANDARDS.md` section
+  * 5).
   *
   * Generates:
   *   - Static landing page and Markdown guides from `docs/` (`-siteroot docs`) with Scala 3
   *     `-snippet-compiler:compile` typechecking every prose Scala code fence.
-  *   - Unified API reference under `api/` (`-Yapi-subdirectory`) from the Scala.js TASTy outputs of
-  *     all nine published modules (`eventing-core`, `eventing-testkit`, `eventing-conformance`,
-  *     `eventing-memory`, `eventing-jsonl`, `eventing-sqlite`, `eventing-postgres`,
-  *     `eventing-indexeddb-core`, `eventing-indexeddb`).
+  *   - Unified API reference under `api/` (`-Yapi-subdirectory`) from Scala.js TASTy and JVM TASTy
+  *     for the Git host (`eventing-git`, `eventing-git-core`, `eventing-core`, `eventing-testkit`,
+  *     `eventing-conformance`, `eventing-memory`, `eventing-jsonl`, `eventing-sqlite`,
+  *     `eventing-postgres`, `eventing-indexeddb-core`, `eventing-indexeddb`).
   *
   * Verifies (`checkDocsSite` / `verifySite`):
   *   - Required entry pages (`index.html`, `api/index.html`, `scripts/searchData.js`, and all guide
   *     pages).
-  *   - All nine published package namespaces and representative API HTML files under `api/`.
+  *   - All public package namespaces and representative API HTML files under `api/`.
   *   - Zero root-relative `/` paths (incompatible with GitHub Pages subpath hosting), zero broken
   *     internal relative `href` / `src` links, zero path-traversal or symlink escapes, and zero
   *     broken local `#fragment` anchors across every generated `.html` file.
@@ -68,6 +68,8 @@ object DocsSitePlugin extends AutoPlugin:
     "api/moonrockz/eventing/sqlite/SqliteEventStore.html",
     "api/moonrockz/eventing/postgres/PgEventStore.html",
     "api/moonrockz/eventing/indexeddb/core/IndexedDbEngine.html",
+    "api/moonrockz/eventing/git/Archive.html",
+    "api/moonrockz/eventing/git/Journal.html",
     "api/moonrockz/eventing/indexeddb/IndexedDbStore.html"
   )
 

@@ -153,7 +153,7 @@ jobs:
       - uses: ./.github/actions/setup-gpg
         with:
           mode: ephemeral
-      - name: Stage and verify all 25 signed artifacts
+      - name: Stage and verify all 29 signed artifacts
         env:
           RELEASE_VERSION: ${{ inputs.version }}
         run: >-
@@ -202,7 +202,7 @@ jobs:
           mode: import
           pgp-secret: ${{ secrets.PGP_SECRET }}
           pgp-passphrase: ${{ secrets.PGP_PASSPHRASE }}
-      - name: Stage, verify, and publish all 25 artifacts to Maven Central Portal
+      - name: Stage, verify, and publish all 29 artifacts to Maven Central Portal
         env:
           RELEASE_VERSION: ${{ inputs.version }}
           SONATYPE_USERNAME: ${{ secrets.SONATYPE_USERNAME }}

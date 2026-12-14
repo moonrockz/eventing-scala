@@ -30,6 +30,22 @@ To move the pin, open a change that updates `openspec/port.yaml` and this table,
 that changed between the two commits, updates the status of each affected capability, and passes
 `mise run port:status`.
 
+## Supplemental pin for Git and archives
+
+[PR #34](https://github.com/moonrockz/eventing/pull/34) at
+`8fd25bd9738cc1baf9ef35e81ac81bad10081394` supplies only these two capabilities.
+[The supplemental map](openspec/port-git.yaml) includes every source capability for
+Mission Control. The other additions since v0.5.0 are the existing shared contracts
+(Scala consumer verification only) and edits to two out-of-scope TypeScript specs.
+Neither changes the baseline. Run `mise run port:status` to check both maps and
+`mise exec -- mission-control-tools port check --manifest openspec/port-git.yaml --source <clone>`
+to check the supplemental revision against the source.
+
+| Source capability | Requirements | Modules | Status |
+| --- | --- | --- | --- |
+| `git-journal` | 5 | `eventing-git-core`, `eventing-git` (JVM host) | ported |
+| `stream-archives` | 3 | `eventing-git-core` | ported |
+
 ## Capability map
 
 Status values: `not started`, `in progress` (an OpenSpec change exists), `ported` (archived into

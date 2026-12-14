@@ -4,7 +4,7 @@ title: Storage Adapters
 
 # Storage Adapters
 
-Every storage adapter implements the exact same [[moonrockz.eventing.EventStore]], [[moonrockz.eventing.CheckpointStore]], and [[moonrockz.eventing.SnapshotStore]] contracts and passes the shared `eventing-conformance` suite.
+The stores in the table implement the same [[moonrockz.eventing.EventStore]], [[moonrockz.eventing.CheckpointStore]], and [[moonrockz.eventing.SnapshotStore]] contracts and pass the shared `eventing-conformance` suite.
 
 ## Choosing an Adapter
 
@@ -15,6 +15,23 @@ Every storage adapter implements the exact same [[moonrockz.eventing.EventStore]
 | `eventing-sqlite` | `kyo-sql-sqlite` (zero JDBC) | JVM, JS (Node.js), Native | Yes (`BEGIN IMMEDIATE`) | Desktop/edge apps, single-node durable services |
 | `eventing-postgres` | `kyo-sql-postgres` (zero JDBC) | JVM, JS (Node.js), Native | Yes (same PostgreSQL tx) | Multi-node production services with `LISTEN`/`NOTIFY` & leases |
 | `eventing-indexeddb` | Browser `IDBFactory` + `BroadcastChannel` | Scala.js (Browser) | Yes (same `readwrite` tx) | Offline-first browser apps, multi-tab sync |
+
+## Offline journals and archives
+
+Use [[moonrockz.eventing.git.Journal]] when clones need to record batches offline.
+It orders events per stream. For a global position, choose an EventStore above.
+The JVM host needs Git on PATH and a dedicated branch on a trusted origin.
+
+Call `append` to queue a complete proposal locally. Use `preview` for local work and
+`published` for the last verified view. Call `sync` explicitly to exchange batches.
+On a conflict, inspect both bases before permitting replay. Save a published cursor
+only after consuming a complete scan. Rebuild on divergence.
+
+[[moonrockz.eventing.git.Archive]] binds a report to a complete prefix.
+Verify the trusted publication, schema, retained events and reports before evicting
+a local copy. Keep authoritative history for recovery. See the
+[Git journal guide](https://github.com/moonrockz/eventing-scala/blob/main/modules/git/README.md)
+for replay, retention and rollback.
 
 ## `eventing-memory`
 
