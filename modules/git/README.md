@@ -42,7 +42,9 @@ Handle the parse result before calling the effectful workflow. `append` returns
 `Queued` or the existing `Published` receipt. Stop after `append` to work offline.
 `pending` includes conflicts. `published` reads the last verified revision locally.
 `prepare` and `sync` contact origin. A prepared push alone leaves local receipts unchanged.
-After a lost reply, call `sync` again and retry the original batch for its final placement.
+Interrupting a push stops the local Git process and its transport. The remote may already
+have accepted the batch. After interruption or a lost reply, call `sync` again and retry
+the original batch for its final placement.
 
 - `Confirmed` covers the captured selection. Check the returned queue for later arrivals.
 - `Deferred` means the attempt limit was reached. The default is three, configurable from

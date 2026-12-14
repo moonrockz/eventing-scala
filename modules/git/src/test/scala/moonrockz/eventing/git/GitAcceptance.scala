@@ -2,7 +2,7 @@ package moonrockz.eventing.git
 
 import java.nio.file.{Files, Path}
 import java.nio.charset.StandardCharsets.UTF_8
-import kyo.{Abort, Async, Chunk, Maybe, Result, Scope, Sync, <}
+import kyo.{Abort, Async, Chunk, Fiber, Maybe, Result, Scope, Sync, millis, <}
 import kyo.test.*
 import moonrockz.eventing.{StreamId, EventId, SchemaVersion, StreamVersion}
 import scala.jdk.CollectionConverters.*
@@ -92,6 +92,12 @@ class GitAcceptance extends Test[Async]:
         result <- Abort.run[GitError](body(world))
         _ <- Abort.get(result.mapFailure(e => new AssertionError(e.toString)))
       yield ()
+    }
+
+  private def awaitCondition(condition: => Boolean, left: Int = 500): Boolean < Async =
+    Sync.defer(condition).map { ready =>
+      if ready || left == 0 then ready
+      else Async.sleep(10.millis).map(_ => awaitCondition(condition, left - 1))
     }
 
   private def commit(view: Revision): String =
@@ -402,6 +408,46 @@ class GitAcceptance extends Test[Async]:
             )
           )
           assert(view == trusted.revision && queue == Vector(b))
+    }
+
+    "terminates a blocked push and its transport on interruption without losing the queue" in clones {
+      w =>
+        val b = batch("A", "cancel")
+        val marker = w.westDir.resolve("blocked")
+        Scope.run {
+          for
+            _ <- w.west.append(b)
+            prepared <- w.west.prepare()
+            // Git invokes the receive command in a shell. Record both PIDs before blocking.
+            _ <- Sync.defer(
+              git(
+                w.westDir,
+                "config",
+                "remote.origin.receivepack",
+                """echo "$PPID $$" > blocked && exec sleep 60 #"""
+              )
+            )
+            fiber <- Fiber.init(prepared.push)
+            ready <- awaitCondition(Files.exists(marker) && Files.readString(marker).endsWith("\n"))
+            _ = assert(ready)
+            processes <- Sync.defer(
+              Files
+                .readString(marker)
+                .trim
+                .split(" ")
+                .toVector
+                .map(pid => ProcessHandle.of(pid.toLong).orElseThrow())
+            )
+            _ <- Scope.ensure(
+              Sync.defer(processes.reverse.foreach(p => if p.isAlive then p.destroyForcibly()))
+            )
+            interrupted <- fiber.interrupt
+            stopped <- awaitCondition(processes.forall(p => !p.isAlive))
+            pending <- w.west.pending
+          yield
+            assert(interrupted && stopped)
+            assert(pending == Vector(b))
+        }
     }
 
     "keeps only the previous queue when a ref update is interrupted" in clones { w =>

@@ -2,10 +2,11 @@ package moonrockz.eventing.git
 
 import java.nio.file.Path
 import java.nio.charset.StandardCharsets.UTF_8
-import kyo.{Abort, Async, Result, Sync, <}
+import kyo.{Abort, Async, Result, Scope, Sync, <}
 import scala.concurrent.{Future, blocking}
 import scala.concurrent.ExecutionContext.Implicits.global
 import scala.jdk.CollectionConverters.*
+import scala.jdk.FutureConverters.*
 import scala.util.control.NonFatal
 import GitError.*
 
@@ -60,12 +61,7 @@ private[git] final class Git(directory: Path, branch: Branch):
   val remote = "refs/heads/" + branch.value
   private val local = "refs/eventing/journals/" + Digest.text(remote).hex
 
-  private def execute(
-      args: Seq[String],
-      input: String,
-      limit: Int
-  ): Result[GitError, (Int, String)] =
-    val cmd = args.headOption.getOrElse("git")
+  private def start(args: Seq[String]): Result[GitError, Process] =
     try
       val pb = new ProcessBuilder(
         (Seq(
@@ -90,22 +86,46 @@ private[git] final class Git(directory: Path, branch: Branch):
       for role <- List("AUTHOR", "COMMITTER") do
         env.put(s"GIT_${role}_NAME", "Eventing Journal")
         env.put(s"GIT_${role}_EMAIL", "journal@localhost")
-      val p = pb.start()
-      try
-        val stdin = p.getOutputStream
-        try stdin.write(input.getBytes(UTF_8))
-        finally stdin.close()
-        val stdout = p.getInputStream
-        val bytes = try stdout.readNBytes(limit + 1)
-        finally stdout.close()
-        if bytes.length > limit then Result.fail(InvalidObject("output length"))
-        else
-          val code = p.waitFor()
-          val text = new String(bytes, UTF_8)
-          if !java.util.Arrays.equals(bytes, text.getBytes(UTF_8)) then
-            Result.fail(InvalidObject("UTF-8"))
-          else Result.succeed((code, text))
-      finally if p.isAlive then p.destroyForcibly()
+      Result.succeed(pb.start())
+    catch case NonFatal(_) => Result.fail(CommandFailed(args.headOption.getOrElse("git"), -1))
+
+  // Git can be waiting on a transport which also holds its pipes open. Stop the
+  // children first, then reap Git without waiting on the worker doing pipe I/O.
+  private def release(started: Result[GitError, Process]): Unit < Async = started match
+    case Result.Success(p) =>
+      Sync
+        .defer {
+          if p.isAlive then
+            try
+              val children = p.descendants()
+              try children.iterator().asScala.toVector.reverse.foreach(_.destroyForcibly())
+              finally children.close()
+            finally p.toHandle.destroyForcibly()
+          p.onExit().asScala
+        }
+        .map(done => Async.fromFuture(done).unit)
+    case _ => ()
+
+  private def exchange(
+      p: Process,
+      cmd: String,
+      input: String,
+      limit: Int
+  ): Result[GitError, (Int, String)] =
+    try
+      val stdin = p.getOutputStream
+      try stdin.write(input.getBytes(UTF_8))
+      finally stdin.close()
+      val stdout = p.getInputStream
+      val bytes = try stdout.readNBytes(limit + 1)
+      finally stdout.close()
+      if bytes.length > limit then Result.fail(InvalidObject("output length"))
+      else
+        val code = p.waitFor()
+        val text = new String(bytes, UTF_8)
+        if !java.util.Arrays.equals(bytes, text.getBytes(UTF_8)) then
+          Result.fail(InvalidObject("UTF-8"))
+        else Result.succeed((code, text))
     catch
       case _: InterruptedException =>
         Thread.currentThread().interrupt()
@@ -113,9 +133,17 @@ private[git] final class Git(directory: Path, branch: Branch):
       case NonFatal(_) => Result.fail(CommandFailed(cmd, -1))
 
   def run(args: Seq[String], input: String = "", limit: Int = 524288): Op[(Int, String)] =
-    Sync
-      .defer(Future(blocking(execute(args, input, limit))))
-      .map(f => Async.fromFuture(f).map(r => Abort.get(r)))
+    Scope.run {
+      for
+        started <- Scope.acquireRelease(Sync.defer(start(args)))(release)
+        process <- Abort.get(started)
+        worker <- Sync.defer(
+          Future(blocking(exchange(process, args.headOption.getOrElse("git"), input, limit)))
+        )
+        result <- Async.fromFuture(worker)
+        output <- Abort.get(result)
+      yield output
+    }
 
   def command(args: String*)(input: String = ""): Op[String] =
     run(args, input).map {
