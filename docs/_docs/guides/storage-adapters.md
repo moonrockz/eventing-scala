@@ -20,7 +20,10 @@ The stores in the table implement the same [[moonrockz.eventing.EventStore]], [[
 
 Use [[moonrockz.eventing.git.Journal]] when clones need to record batches offline.
 It orders events per stream. For a global position, choose an EventStore above.
-The JVM host needs Git on PATH and a dedicated branch on a trusted origin.
+The Git adapter runs on the JVM, Scala Native and Scala.js with Node.js on Linux and macOS.
+Install Git on PATH and reserve a dedicated branch on a trusted origin.
+Use `Journal.open(kyo.Path("."), branch)` on each target. Browser applications can
+use the portable archive and journal types in `eventing-git-core`.
 
 Call `append` to queue a complete proposal locally. Use `preview` for local work and
 `published` for the last verified view. Call `sync` explicitly to exchange batches.

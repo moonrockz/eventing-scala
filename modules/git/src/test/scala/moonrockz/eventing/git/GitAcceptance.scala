@@ -1,12 +1,10 @@
 package moonrockz.eventing.git
 
-import java.nio.file.{Files, Path}
 import java.nio.charset.StandardCharsets.UTF_8
 import kyo.{Abort, Async, Chunk, Fiber, Maybe, Result, Scope, Sync, millis, <}
 import kyo.test.*
 import moonrockz.eventing.{StreamId, EventId, SchemaVersion, StreamVersion}
-import scala.jdk.CollectionConverters.*
-import scala.util.Using
+import GitFixture.*
 
 class GitAcceptance extends Test[Async]:
   private def value[E, A](r: Result[E, A]): A = r match
@@ -32,28 +30,7 @@ class GitAcceptance extends Test[Async]:
       )
     )
 
-  private def git(dir: Path, args: String*): String =
-    val pb = new ProcessBuilder(
-      (Seq(
-        "git",
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@localhost",
-        "-c",
-        "core.hooksPath=/dev/null",
-        "-c",
-        "commit.gpgSign=false"
-      ) ++ args).asJava
-    )
-    pb.environment().keySet().removeIf(_.startsWith("GIT_"))
-    val process = pb.directory(dir.toFile).redirectErrorStream(true).start()
-    process.getOutputStream.close()
-    val output = Using.resource(process.getInputStream)(in => new String(in.readAllBytes(), UTF_8))
-    if process.waitFor() != 0 then throw new AssertionError(output)
-    output.trim
-
-  private final class World(val root: Path):
+  private final class World(val root: JournalPath):
     val remote = root.resolve("origin.git")
     val westDir = root.resolve("west")
     val eastDir = root.resolve("east")
@@ -69,8 +46,8 @@ class GitAcceptance extends Test[Async]:
     def product: (String, Vector[Byte], String) =
       (
         git(eastDir, "rev-parse", "HEAD"),
-        Files.readAllBytes(eastDir.resolve(".git/index")).toVector,
-        Files.readString(eastDir.resolve("product.txt"))
+        readAllBytes(eastDir.resolve(".git/index")).toVector,
+        readString(eastDir.resolve("product.txt"))
       )
     def replace(tree: String, parent: Option[String]): Unit =
       val args =
@@ -82,12 +59,8 @@ class GitAcceptance extends Test[Async]:
   private def clones(body: World => Op[Unit]): Unit < (Async & Abort[Throwable]) =
     Scope.run {
       for
-        world <- Sync.defer(new World(Files.createTempDirectory("journal")))
-        _ <- Scope.ensure(Sync.defer {
-          Using.resource(Files.walk(world.root)) { paths =>
-            paths.iterator().asScala.toVector.reverse.foreach(p => Files.deleteIfExists(p))
-          }
-        })
+        world <- Sync.defer(new World(temp()))
+        _ <- Scope.ensure(Sync.defer(remove(world.root)))
         _ <- Sync.defer(world.init())
         result <- Abort.run[GitError](body(world))
         _ <- Abort.get(result.mapFailure(e => new AssertionError(e.toString)))
@@ -153,6 +126,15 @@ class GitAcceptance extends Test[Async]:
       assert(plan.remainingConflicts(Vector.empty).isEmpty)
     }
 
+    "reports a missing clone as a typed command failure" in clones { w =>
+      val missing = new Journal(w.root.resolve("does-not-exist"), branch)
+      Abort.run[GitError](missing.pending).map { result =>
+        assert(result match
+          case Result.Failure(GitError.CommandFailed("rev-parse", _)) => true
+          case _                                                      => false)
+      }
+    }
+
     "rejects a same-length substitution even if the previous commit is its parent" in clones { w =>
       val b = batch("A", "original")
       for
@@ -183,8 +165,8 @@ class GitAcceptance extends Test[Async]:
           val manifest = editor.resolve("manifest.json")
           val digest = first.revision.history.tail(b.stream).digest.hex
           val pair = s"""["A","$digest"]"""
-          Files.writeString(manifest, Files.readString(manifest).replace(pair, pair + "," + pair))
-          Files.writeString(editor.resolve("extra.json"), "{}")
+          writeString(manifest, readString(manifest).replace(pair, pair + "," + pair))
+          writeString(editor.resolve("extra.json"), "{}")
           git(editor, "add", "manifest.json", "extra.json")
           git(editor, "commit", "-m", "duplicate stream")
           git(editor, "push", "origin", "events")
@@ -200,13 +182,13 @@ class GitAcceptance extends Test[Async]:
       w =>
         val b = batch("team/../A", "west")
         val file = w.eastDir.resolve("product.txt")
-        Files.writeString(file, "staged")
+        writeString(file, "staged")
         git(w.eastDir, "add", "product.txt")
-        Files.writeString(file, "working")
+        writeString(file, "working")
         val before = w.product
         for
           q <- w.west.append(b)
-          retry <- w.west.append(b)
+          retry <- Journal.open(kyo.Path(w.westDir.toString), branch).append(b)
           preview <- w.west.preview(b.stream)
           offline <- w.west.published
           prepared <- w.west.prepare()
@@ -387,13 +369,13 @@ class GitAcceptance extends Test[Async]:
                 val blob = git(dir, "rev-parse", s"$id:manifest.json")
                 git(dir, "update-index", "--add", "--cacheinfo", s"$mode,$blob,$change")
               case "broken" =>
-                Files.writeString(dir.resolve(name), "{")
+                writeString(dir.resolve(name), "{")
                 git(dir, "add", name)
               case _ =>
                 val bad = if change == "format" then
                   manifest.replace("\"format\":1", "\"format\":2")
                 else manifest.replace(trusted.revision.history.tail(a.stream).digest.hex, "0" * 64)
-                Files.writeString(dir.resolve("manifest.json"), bad)
+                writeString(dir.resolve("manifest.json"), bad)
                 git(dir, "add", "manifest.json")
             git(dir, "commit", "-m", change)
             git(dir, "push", "origin", "events")
@@ -428,21 +410,21 @@ class GitAcceptance extends Test[Async]:
               )
             )
             fiber <- Fiber.init(prepared.push)
-            ready <- awaitCondition(Files.exists(marker) && Files.readString(marker).endsWith("\n"))
+            ready <- awaitCondition(exists(marker) && readString(marker).endsWith("\n"))
             _ = assert(ready)
             processes <- Sync.defer(
-              Files
-                .readString(marker)
-                .trim
+              readString(marker).trim
                 .split(" ")
                 .toVector
-                .map(pid => ProcessHandle.of(pid.toLong).orElseThrow())
+                .map(_.toLong)
             )
             _ <- Scope.ensure(
-              Sync.defer(processes.reverse.foreach(p => if p.isAlive then p.destroyForcibly()))
+              Sync.defer(
+                processes.reverse.foreach(p => if TestProcess.alive(p) then TestProcess.stop(p))
+              )
             )
             interrupted <- fiber.interrupt
-            stopped <- awaitCondition(processes.forall(p => !p.isAlive))
+            stopped <- awaitCondition(processes.forall(p => !TestProcess.alive(p)))
             pending <- w.west.pending
           yield
             assert(interrupted && stopped)
@@ -458,9 +440,9 @@ class GitAcceptance extends Test[Async]:
         ref <- Sync.defer(
           git(w.westDir, "for-each-ref", "--format=%(refname)", "refs/eventing/journals")
         )
-        lock <- Sync.defer(Files.createFile(w.westDir.resolve(".git/" + ref + ".lock")))
+        lock <- Sync.defer(createFile(w.westDir.resolve(".git/" + ref + ".lock")))
         failed <- Abort.run[GitError](w.west.append(b))
-        _ <- Sync.defer(Files.delete(lock))
+        _ <- Sync.defer(delete(lock))
         pending <- w.west.pending
         _ <- w.west.append(b)
         recovered <- w.west.pending

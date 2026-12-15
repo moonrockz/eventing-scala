@@ -183,7 +183,9 @@ lazy val root = (project in file("."))
     gitCore.jvm,
     gitCore.js,
     gitCore.native,
-    gitJournal,
+    gitJournal.jvm,
+    gitJournal.js,
+    gitJournal.native,
     indexeddbCore.jvm,
     indexeddbCore.js,
     indexeddbCore.native,
@@ -210,7 +212,7 @@ lazy val root = (project in file("."))
         (sqlite.js / Compile / compile).value,
         (postgres.js / Compile / compile).value,
         (gitCore.js / Compile / compile).value,
-        (gitJournal / Compile / compile).value,
+        (gitJournal.js / Compile / compile).value,
         (indexeddbCore.js / Compile / compile).value,
         (indexeddb / Compile / compile).value
       )
@@ -225,7 +227,7 @@ lazy val root = (project in file("."))
           (sqlite.js / Compile / fullClasspath).value ++
           (postgres.js / Compile / fullClasspath).value ++
           (gitCore.js / Compile / fullClasspath).value ++
-          (gitJournal / Compile / fullClasspath).value ++
+          (gitJournal.js / Compile / fullClasspath).value ++
           (indexeddbCore.js / Compile / fullClasspath).value ++
           (indexeddb / Compile / fullClasspath).value
       ).map(a => conv.toPath(a.data).toFile).distinct
@@ -238,7 +240,7 @@ lazy val root = (project in file("."))
         (sqlite.js / Compile / classDirectory).value,
         (postgres.js / Compile / classDirectory).value,
         (gitCore.js / Compile / classDirectory).value,
-        (gitJournal / Compile / classDirectory).value,
+        (gitJournal.js / Compile / classDirectory).value,
         (indexeddbCore.js / Compile / classDirectory).value,
         (indexeddb / Compile / classDirectory).value
       )
@@ -299,16 +301,37 @@ lazy val gitCore = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .jsSettings(kyoTestJsSettings)
   .nativeSettings(kyoTestNativeSettings)
 
-// JVM only. The host needs ProcessBuilder and a local Git executable.
-lazy val gitJournal = (project in file("modules/git"))
-  .dependsOn(gitCore.jvm)
+// Git on PATH. Scala.js uses Node.js child processes. Native uses POSIX process groups.
+lazy val gitJournal = crossProject(JVMPlatform, JSPlatform, NativePlatform)
+  .crossType(CrossType.Pure)
+  .in(file("modules/git"))
+  .dependsOn(gitCore)
   .settings(
     name := "eventing-git",
     description := "Offline stream journal with explicit publication to a dedicated Git branch.",
     scalacOptions ++= commonScalacOptions,
     isolatedScaladocSettings,
-    kyoDependencyCheckSettings,
-    kyoTestJvmSettings
+    libraryDependencies += kyo("kyo-system"),
+    kyoDependencyCheckSettings
+  )
+  .jvmSettings(
+    kyoTestJvmSettings,
+    Compile / unmanagedSourceDirectories += baseDirectory.value.getParentFile / "src" / "main" / "scala-jvm",
+    Test / unmanagedSourceDirectories += baseDirectory.value.getParentFile / "src" / "test" / "scala-jvm",
+    Test / unmanagedSourceDirectories += baseDirectory.value.getParentFile / "src" / "test" / "scala-jvm-native"
+  )
+  .jsSettings(
+    kyoTestJsSettings,
+    Compile / unmanagedSourceDirectories += baseDirectory.value.getParentFile / "src" / "main" / "scala-js",
+    Test / unmanagedSourceDirectories += baseDirectory.value.getParentFile / "src" / "test" / "scala-js-native",
+    Test / unmanagedSourceDirectories += baseDirectory.value.getParentFile / "src" / "test" / "scala-js"
+  )
+  .nativeSettings(
+    kyoTestNativeSettings,
+    Compile / unmanagedSourceDirectories += baseDirectory.value.getParentFile / "src" / "main" / "scala-native",
+    Test / unmanagedSourceDirectories += baseDirectory.value.getParentFile / "src" / "test" / "scala-js-native",
+    Test / unmanagedSourceDirectories += baseDirectory.value.getParentFile / "src" / "test" / "scala-native",
+    Test / unmanagedSourceDirectories += baseDirectory.value.getParentFile / "src" / "test" / "scala-jvm-native"
   )
 
 // Pure BDD Decider specification kit and deterministic test doubles (JVM, Scala.js, Scala Native).

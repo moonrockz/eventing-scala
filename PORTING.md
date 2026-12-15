@@ -43,7 +43,7 @@ to check the supplemental revision against the source.
 
 | Source capability | Requirements | Modules | Status |
 | --- | --- | --- | --- |
-| `git-journal` | 5 | `eventing-git-core`, `eventing-git` (JVM host) | ported |
+| `git-journal` | 5 | `eventing-git-core`, `eventing-git` (JVM, Node.js, Native) | ported |
 | `stream-archives` | 3 | `eventing-git-core` | ported |
 
 ## Capability map

@@ -97,15 +97,15 @@ object ReleasePlugin extends AutoPlugin:
     "eventing-sqlite",
     "eventing-postgres",
     "eventing-indexeddb-core",
-    "eventing-git-core"
+    "eventing-git-core",
+    "eventing-git"
   )
 
   val PlatformSuffixes: Seq[String] = Seq("_3", "_sjs1_3", "_native0.5_3")
 
   val PublishedArtifacts: Seq[PublishedArtifact] =
     ThreeTargetModules.flatMap(m => PlatformSuffixes.map(s => PublishedArtifact(m, s))) :+
-      PublishedArtifact("eventing-indexeddb", "_sjs1_3") :+
-      PublishedArtifact("eventing-git", "_3")
+      PublishedArtifact("eventing-indexeddb", "_sjs1_3")
 
   // These two releases predate both Git modules. Staging always checks the current build.
   private def artifactsForStatus(version: ReleaseVersion): Seq[PublishedArtifact] =
@@ -1459,8 +1459,8 @@ object ReleasePlugin extends AutoPlugin:
           "release status checks the published inventory for pre-journal versions"
         ),
         check(
-          PublishedArtifacts.size == 29,
-          s"expected 29 artifacts, got ${PublishedArtifacts.size}"
+          PublishedArtifacts.size == 31,
+          s"expected 31 artifacts, got ${PublishedArtifacts.size}"
         ),
         check(SemVer.parse("0.0.0").exists(_.isScaffold), "SemVer accepts 0.0.0 as scaffold"),
         check(ReleaseVersion.parse("0.0.0").isLeft, "ReleaseVersion rejects 0.0.0"),
@@ -1589,14 +1589,14 @@ object ReleasePlugin extends AutoPlugin:
         ),
         check(
           passTree.exists(r =>
-            r.artifactCount == 29 && r.verifiedFileCount == 464 && r.verifiedSignatureCount == 116
+            r.artifactCount == 31 && r.verifiedFileCount == 496 && r.verifiedSignatureCount == 124
           ),
           s"complete synthetic staging tree passes (got $passTree)"
         ),
         check(
           scaffoldAllowedTree.exists(r =>
-            r.version.isScaffold && r.artifactCount == 29 && r.verifiedFileCount == 464 &&
-              r.verifiedSignatureCount == 116
+            r.version.isScaffold && r.artifactCount == 31 && r.verifiedFileCount == 496 &&
+              r.verifiedSignatureCount == 124
           ),
           s"staging verify accepts 0.0.0 with --allow-scaffold=true (got $scaffoldAllowedTree)"
         ),

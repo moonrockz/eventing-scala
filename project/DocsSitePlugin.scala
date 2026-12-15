@@ -17,8 +17,8 @@ import scala.sys.process.{Process, ProcessLogger}
   * Generates:
   *   - Static landing page and Markdown guides from `docs/` (`-siteroot docs`) with Scala 3
   *     `-snippet-compiler:compile` typechecking every prose Scala code fence.
-  *   - Unified API reference under `api/` (`-Yapi-subdirectory`) from Scala.js TASTy and JVM TASTy
-  *     for the Git host (`eventing-git`, `eventing-git-core`, `eventing-core`, `eventing-testkit`,
+  *   - Unified API reference under `api/` (`-Yapi-subdirectory`) from Scala.js TASTy across all
+  *     modules (`eventing-git`, `eventing-git-core`, `eventing-core`, `eventing-testkit`,
   *     `eventing-conformance`, `eventing-memory`, `eventing-jsonl`, `eventing-sqlite`,
   *     `eventing-postgres`, `eventing-indexeddb-core`, `eventing-indexeddb`).
   *

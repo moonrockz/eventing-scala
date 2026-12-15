@@ -1,13 +1,7 @@
 package moonrockz.eventing.git
 
-import java.nio.file.Path
 import java.nio.charset.StandardCharsets.UTF_8
-import kyo.{Abort, Async, Result, Scope, Sync, <}
-import scala.concurrent.{Future, blocking}
-import scala.concurrent.ExecutionContext.Implicits.global
-import scala.jdk.CollectionConverters.*
-import scala.jdk.FutureConverters.*
-import scala.util.control.NonFatal
+import kyo.{Abort, Async, Result, <}
 import GitError.*
 
 /** Infrastructure errors omit Git stderr because it can contain private remote URLs. */
@@ -48,6 +42,40 @@ private[git] object Oid:
   extension (id: Oid) def hex: String = id
 
 private[git] object Git:
+  def directoryName(path: kyo.Path): String =
+    val name = path.toString
+    if name.isEmpty then "." else name
+
+  def argv(args: Seq[String]): Seq[String] =
+    Seq(
+      "git",
+      "-c",
+      "core.hooksPath=/dev/null",
+      "-c",
+      "commit.gpgSign=false",
+      "-c",
+      "push.gpgSign=false",
+      "-c",
+      "remote.origin.mirror=false"
+    ) ++ args
+
+  def environment(inherited: Map[String, String]): Map[String, String] =
+    inherited.filterNot((key, _) => key.regionMatches(true, 0, "GIT_", 0, 4)) ++ Map(
+      "GIT_TERMINAL_PROMPT" -> "0",
+      "GIT_NO_REPLACE_OBJECTS" -> "1",
+      "GIT_NO_LAZY_FETCH" -> "1",
+      "GIT_AUTHOR_NAME" -> "Eventing Journal",
+      "GIT_AUTHOR_EMAIL" -> "journal@localhost",
+      "GIT_COMMITTER_NAME" -> "Eventing Journal",
+      "GIT_COMMITTER_EMAIL" -> "journal@localhost"
+    )
+
+  def decode(code: Int, bytes: Array[Byte]): Result[GitError, (Int, String)] =
+    val text = new String(bytes, UTF_8)
+    if !java.util.Arrays.equals(bytes, text.getBytes(UTF_8)) then
+      Result.fail(InvalidObject("UTF-8"))
+    else Result.succeed((code, text))
+
   def pure[A](value: A): Op[A] = value
   def ensure(ok: Boolean, error: GitError): Op[Unit] = if ok then () else Abort.fail(error)
   def checked[A](r: Result[JournalError, A]): Op[A] = Abort.get(r.mapFailure(GitError.Journal(_)))
@@ -56,94 +84,14 @@ private[git] object Git:
 
 /** All repository access goes through Git plumbing. Never read the product index or check out data.
   */
-private[git] final class Git(directory: Path, branch: Branch):
+private[git] final class Git(directory: JournalPath, branch: Branch):
   import Git.*
   val remote = "refs/heads/" + branch.value
   private val local = "refs/eventing/journals/" + Digest.text(remote).hex
 
-  private def start(args: Seq[String]): Result[GitError, Process] =
-    try
-      val pb = new ProcessBuilder(
-        (Seq(
-          "git",
-          "-c",
-          "core.hooksPath=/dev/null",
-          "-c",
-          "commit.gpgSign=false",
-          "-c",
-          "push.gpgSign=false",
-          "-c",
-          "remote.origin.mirror=false"
-        ) ++ args).asJava
-      )
-      pb.directory(directory.toFile)
-      pb.redirectError(ProcessBuilder.Redirect.DISCARD)
-      val env = pb.environment()
-      env.keySet().removeIf(key => key.regionMatches(true, 0, "GIT_", 0, 4))
-      env.put("GIT_TERMINAL_PROMPT", "0")
-      env.put("GIT_NO_REPLACE_OBJECTS", "1")
-      env.put("GIT_NO_LAZY_FETCH", "1")
-      for role <- List("AUTHOR", "COMMITTER") do
-        env.put(s"GIT_${role}_NAME", "Eventing Journal")
-        env.put(s"GIT_${role}_EMAIL", "journal@localhost")
-      Result.succeed(pb.start())
-    catch case NonFatal(_) => Result.fail(CommandFailed(args.headOption.getOrElse("git"), -1))
-
-  // Git can be waiting on a transport which also holds its pipes open. Stop the
-  // children first, then reap Git without waiting on the worker doing pipe I/O.
-  private def release(started: Result[GitError, Process]): Unit < Async = started match
-    case Result.Success(p) =>
-      Sync
-        .defer {
-          if p.isAlive then
-            try
-              val children = p.descendants()
-              try children.iterator().asScala.toVector.reverse.foreach(_.destroyForcibly())
-              finally children.close()
-            finally p.toHandle.destroyForcibly()
-          p.onExit().asScala
-        }
-        .map(done => Async.fromFuture(done).unit)
-    case _ => ()
-
-  private def exchange(
-      p: Process,
-      cmd: String,
-      input: String,
-      limit: Int
-  ): Result[GitError, (Int, String)] =
-    try
-      val stdin = p.getOutputStream
-      try stdin.write(input.getBytes(UTF_8))
-      finally stdin.close()
-      val stdout = p.getInputStream
-      val bytes = try stdout.readNBytes(limit + 1)
-      finally stdout.close()
-      if bytes.length > limit then Result.fail(InvalidObject("output length"))
-      else
-        val code = p.waitFor()
-        val text = new String(bytes, UTF_8)
-        if !java.util.Arrays.equals(bytes, text.getBytes(UTF_8)) then
-          Result.fail(InvalidObject("UTF-8"))
-        else Result.succeed((code, text))
-    catch
-      case _: InterruptedException =>
-        Thread.currentThread().interrupt()
-        Result.fail(CommandFailed(cmd, -1))
-      case NonFatal(_) => Result.fail(CommandFailed(cmd, -1))
-
+  private val process = new GitProcess(directory)
   def run(args: Seq[String], input: String = "", limit: Int = 524288): Op[(Int, String)] =
-    Scope.run {
-      for
-        started <- Scope.acquireRelease(Sync.defer(start(args)))(release)
-        process <- Abort.get(started)
-        worker <- Sync.defer(
-          Future(blocking(exchange(process, args.headOption.getOrElse("git"), input, limit)))
-        )
-        result <- Async.fromFuture(worker)
-        output <- Abort.get(result)
-      yield output
-    }
+    process.run(args, input, limit)
 
   def command(args: String*)(input: String = ""): Op[String] =
     run(args, input).map {

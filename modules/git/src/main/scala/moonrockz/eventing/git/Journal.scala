@@ -1,6 +1,5 @@
 package moonrockz.eventing.git
 
-import java.nio.file.Path
 import kyo.{Abort, Async, Maybe, Result, <}
 import moonrockz.eventing.StreamId
 import Git.*
@@ -54,8 +53,13 @@ final case class SyncResult(revision: Revision, pending: Vector[Batch], outcome:
 
 private final case class Local(observed: Option[Oid], published: Revision, pending: Vector[Batch])
 
+object Journal:
+  /** Use the same path API on the JVM, Scala Native and Node.js. No repository I/O occurs here. */
+  def open(directory: kyo.Path, branch: Branch): Journal =
+    new Journal(GitProcess.path(directory), branch)
+
 /** Offline journal for a trusted Git repository and one dedicated branch on origin. */
-final class Journal(directory: Path, branch: Branch):
+final class Journal(directory: JournalPath, branch: Branch):
   private val git = new Git(directory, branch)
 
   private def snapshot: Op[Local] = git.head.map {
