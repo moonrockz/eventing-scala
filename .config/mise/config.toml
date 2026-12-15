@@ -151,15 +151,15 @@ run = [
 
 [tasks."test:jvm"]
 description = "Run every test suite on the JVM"
-run = 'sbt "coreJVM/testFull; testkitJVM/testFull; conformanceJVM/testFull; memoryJVM/testFull; jsonlJVM/testFull; sqliteJVM/testFull; postgresJVM/testFull; indexeddbCoreJVM/testFull; gitCoreJVM/testFull; gitJournal/testFull; contractsJVM/testFull; docsExamplesJVM/testFull"'
+run = 'sbt "coreJVM/testFull; testkitJVM/testFull; conformanceJVM/testFull; memoryJVM/testFull; jsonlJVM/testFull; sqliteJVM/testFull; postgresJVM/testFull; indexeddbCoreJVM/testFull; gitCoreJVM/testFull; gitJournalJVM/testFull; contractsJVM/testFull; docsExamplesJVM/testFull"'
 
 [tasks."test:js"]
 description = "Run every test suite on Scala.js (needs Node.js)"
-run = 'sbt "coreJS/testFull; testkitJS/testFull; conformanceJS/testFull; memoryJS/testFull; jsonlJS/testFull; sqliteJS/testFull; postgresJS/testFull; indexeddbCoreJS/testFull; indexeddb/testFull; gitCoreJS/testFull; contractsJS/testFull; docsExamplesJS/testFull"'
+run = 'sbt "coreJS/testFull; testkitJS/testFull; conformanceJS/testFull; memoryJS/testFull; jsonlJS/testFull; sqliteJS/testFull; postgresJS/testFull; indexeddbCoreJS/testFull; indexeddb/testFull; gitCoreJS/testFull; gitJournalJS/testFull; contractsJS/testFull; docsExamplesJS/testFull"'
 
 [tasks."test:native"]
 description = "Run every test suite on Scala Native (needs clang)"
-run = 'sbt "coreNative/testFull; testkitNative/testFull; conformanceNative/testFull; memoryNative/testFull; jsonlNative/testFull; sqliteNative/testFull; postgresNative/testFull; indexeddbCoreNative/testFull; gitCoreNative/testFull; contractsNative/testFull; docsExamplesNative/testFull"'
+run = 'sbt "coreNative/testFull; testkitNative/testFull; conformanceNative/testFull; memoryNative/testFull; jsonlNative/testFull; sqliteNative/testFull; postgresNative/testFull; indexeddbCoreNative/testFull; gitCoreNative/testFull; gitJournalNative/testFull; contractsNative/testFull; docsExamplesNative/testFull"'
 
 [tasks."build:docs"]
 description = "Build the unified Scaladoc 3 documentation site into target/docs-site"
@@ -182,7 +182,7 @@ description = "Validate version.sbt, CHANGELOG.md highlights, and getting-starte
 run = 'sbt "releaseValidate"'
 
 [tasks."release:stage-verify"]
-description = "Verify all 29 Maven Central staged artifacts, POMs, JMH exclusions, and GPG signatures"
+description = "Verify all 31 Maven Central staged artifacts, POMs, JMH exclusions, and GPG signatures"
 run = 'sbt "releaseStageVerify"'
 
 [tasks."release:notes"]

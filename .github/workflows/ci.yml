@@ -132,7 +132,7 @@ jobs:
       - uses: ./.github/actions/setup-gpg
         with:
           mode: ephemeral
-      - name: Stage and verify all 29 signed artifacts
+      - name: Stage and verify all 31 signed artifacts
         run: >-
           env -u PGP_PASSPHRASE sbt
           "cleanSonaStaging; publishSigned; releaseStageVerify --allow-scaffold=true --verify-gpg=true"

@@ -1,8 +1,12 @@
 # Offline stream journal
 
-Use `eventing-git` on the JVM with Git on PATH and a trusted clone. Use
-`eventing-git-core` on JVM, Scala.js or Scala Native for portable values, planning,
-verification and format 1 codecs. These modules are available from this source build.
+Use `eventing-git` on the JVM, Scala Native or Scala.js with Node.js on Linux and macOS.
+Install Git on PATH and use a trusted clone. Node.js uses the built-in child process
+module. Link Scala.js as CommonJS or ES modules. The Native host uses POSIX process
+groups and nonblocking local sockets.
+
+Use `eventing-git-core` for portable values, planning, verification and format 1
+codecs. This module also works in browsers. Both modules are available from source.
 A journal orders each stream separately. Use an EventStore for a global log.
 
 ## From local acceptance to publication
@@ -12,11 +16,11 @@ hyphens or underscores, starting with a letter. Authorize writers and protect th
 at the remote. A digest detects changed content. Your host decides which writers to trust.
 Use a separate clone for a different origin. Linked worktrees share one pending ref.
 
-The following JVM example starts a new stream. Keep the original batch for retries.
+The following example starts a new stream. Keep the original batch for retries.
 For an existing stream, use the last tail from `preview` as the base.
 
 ```scala
-import java.nio.file.Path
+import kyo.Path
 import kyo.{Abort, Async, Chunk, <}
 import moonrockz.eventing.{EventId, StreamId}
 import moonrockz.eventing.git.*
@@ -29,7 +33,7 @@ val proposal = for
   second <- EventId.parse("w2")
   batch  <- Batch.create(key, stream, Prefix.empty,
               Vector(Event(first, Chunk[Byte](1)), Event(second, Chunk[Byte](0, -1))))
-yield (new Journal(Path.of("."), branch), batch)
+yield (Journal.open(Path("."), branch), batch)
 
 def publish(journal: Journal, batch: Batch): SyncResult < (Async & Abort[GitError]) =
   for
@@ -37,6 +41,10 @@ def publish(journal: Journal, batch: Batch): SyncResult < (Async & Abort[GitErro
     result  <- journal.sync()
   yield result
 ```
+
+On JVM and Native, `new Journal(java.nio.file.Path.of("."), branch)` also works.
+Both entry points use the same local queue and branch format. A Native or Node.js
+writer can continue from an existing JVM journal without a data migration.
 
 Handle the parse result before calling the effectful workflow. `append` returns
 `Queued` or the existing `Published` receipt. Stop after `append` to work offline.
@@ -80,7 +88,7 @@ advanced the parent first, refresh the revision and seal again. Exact retries ar
 
 Run the [two-clone examples](src/test/scala/moonrockz/eventing/git/GitAcceptance.scala)
 and the [eviction and restore examples](../git-core/src/test/scala/moonrockz/eventing/git/ArchiveAcceptance.scala)
-with `mise run test:jvm`.
+with `mise run test:jvm`, `mise run test:js` or `mise run test:native`.
 
 ## Limits and rollback
 
