@@ -23,9 +23,8 @@ Pure functional Event Sourcing, `Decider`, `View`, `Reactor`, and `EventStore` p
 | `eventing-postgres` | `moonrockz.eventing.postgres` | JVM, JS, Native | Production PostgreSQL stores, `LISTEN`/`NOTIFY`, MVCC gap-aware catch-up, leader leases, inline projections |
 | `eventing-indexeddb-core` | `moonrockz.eventing.indexeddb.core` | JVM, JS, Native | Pure cross-target IndexedDB storage engine, lossless 8-byte `Int64` keys, and `InMemoryIdbBackend` |
 | `eventing-indexeddb` | `moonrockz.eventing.indexeddb` | Scala.js | Browser IndexedDB stores, sequential inline projections, and `BroadcastChannel` notifications |
-
-The source build also includes `eventing-git-core` (JVM, JS and Native) and
-`eventing-git` (JVM, Node.js and Native). See [offline journals and archives](guides/storage-adapters.html).
+| `eventing-git-core` | `moonrockz.eventing.git` | JVM, JS, Native | Per-stream cursors, replay planning and archive verification |
+| `eventing-git` | `moonrockz.eventing.git` | JVM, JS (Node.js), Native | Offline journals with explicit publication to a dedicated Git branch |
 
 ## Start Here
 
@@ -33,6 +32,6 @@ The source build also includes `eventing-git-core` (JVM, JS and Native) and
 - [Primitives & Errors](guides/primitives-and-errors.html) — Smart constructors, `ExpectedVersion`, and Kyo `Abort[E]`.
 - [Decider, View & Reactor](guides/decider-view-reactor.html) — Pure functional domain logic and runners.
 - [Codecs & Upcasting](guides/codecs-and-upcasting.html) — Explicit wire codecs and read-time schema evolution.
-- [Storage Adapters](guides/storage-adapters.html) — Memory, JSONL, SQLite, PostgreSQL, and IndexedDB.
+- [Storage Adapters](guides/storage-adapters.html) — Memory, JSONL, SQLite, PostgreSQL, IndexedDB, and offline Git journals.
 - [Testing & Conformance](guides/testing-and-conformance.html) — BDD specifications, property laws, and conformance testing.
 - [Cross-Runtime Contracts](guides/cross-runtime-contracts.html) — Interoperability with `moonrockz/eventing` (`contracts/` `v0.1.0`).
