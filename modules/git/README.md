@@ -6,7 +6,9 @@ module. Link Scala.js as CommonJS or ES modules. The Native host uses POSIX proc
 groups and nonblocking local sockets.
 
 Use `eventing-git-core` for portable values, planning, verification and format 1
-codecs. This module also works in browsers. Both modules are available from source.
+codecs. This module also works in browsers. See the
+[sbt dependency examples](../../docs/_docs/guides/getting-started.md#adding-dependencies).
+
 A journal orders each stream separately. Use an EventStore for a global log.
 
 ## From local acceptance to publication

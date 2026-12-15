@@ -11,7 +11,7 @@ title: Getting Started
 Add `eventing-core` and only the storage adapters or test kits that your module needs:
 
 ```scala sc:nocompile
-val eventingVersion = "0.6.0"
+val eventingVersion = "0.7.0"
 
 libraryDependencies ++= Seq(
   "io.github.moonrockz" %% "eventing-core"    % eventingVersion,
@@ -21,6 +21,16 @@ libraryDependencies ++= Seq(
 ```
 
 For cross-projects (`sbt-crossproject`), use `%%%` in sbt 1 or `%%` in sbt 2.
+
+For an [offline journal](storage-adapters.html), add the Git adapter. It includes
+`eventing-git-core` and requires Git on PATH. Scala.js applications need Node.js.
+
+```scala sc:nocompile
+libraryDependencies += "io.github.moonrockz" %% "eventing-git" % eventingVersion
+```
+
+For browser applications or archive verification without Git, depend on
+`eventing-git-core` alone.
 
 ## Your First Decider
 

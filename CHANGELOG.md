@@ -7,6 +7,30 @@ is 0.x, a minor release can contain breaking changes.
 <!-- git-cliff: end of header -->
 
 
+## [0.7.0] - 2026-12-15
+
+Record events offline and share them through a dedicated Git branch. Each stream
+has its own order. Applications that need a global position can keep using
+`EventStore`.
+
+- **Offline journals** — With `eventing-git`, append batches locally, preview pending
+  changes, then call `sync` to publish and fetch. Inspect conflicts before replaying
+  a batch.
+- **Verifiable archives** — Use `eventing-git-core` to verify format 1 archives
+  against a trusted publication before evicting or restoring local history. Scala
+  and MoonBit can read each other's archives.
+
+Both modules target the JVM, Scala.js and Scala Native. The Git adapter requires
+Git on PATH and uses Node.js on Scala.js. Browser applications can use
+`eventing-git-core` on its own.
+
+### Features
+
+- *(git)* Port offline journals and verifiable stream archives ([#25](https://github.com/moonrockz/eventing-scala/pull/25)) by @DamianReeves
+- *(git)* Support Scala Native and Scala.js on Node.js ([#26](https://github.com/moonrockz/eventing-scala/pull/26)) by @DamianReeves
+
+**Full changelog**: https://github.com/moonrockz/eventing-scala/compare/v0.6.0...v0.7.0
+
 ## [0.6.0] - 2026-12-13
 
 Fallible APIs return `kyo.Result`. Update call sites that build identifiers, decide
