@@ -7,11 +7,22 @@ Define the Scala 3 documentation site for `moonrockz/eventing-scala`, combining 
 ## Requirements
 
 ### Requirement: Unified Scaladoc 3 static site covering all nine published modules
-The repository SHALL provide a Scaladoc 3 static site root under `docs/` (`sidebar.yml`, landing page, and user guides) and a Scala sbt plugin (`project/DocsSitePlugin.scala`, `buildDocsSite` / `mise run build:docs`) that generates a unified static site in `target/docs-site/` containing guides, search metadata, and API documentation for all nine published modules.
+
+WHEN a maintainer runs `mise run build:docs`, the build SHALL render the landing page and guides from the shared Markdown under `docs/` with Laika and assemble them with the unified Scaladoc 3 API reference and search metadata in `target/docs-site/`. The build SHALL retain the existing snippet, example, API, highlighting, link and fragment checks.
+
+#### Scenario: A reader opens a guide and follows an API link
+
+- **WHEN** the site is built for a project subpath
+- **THEN** the Laika landing page and guide pages link to the generated Scaladoc API under `api/`, all public module namespaces remain present, and `scripts/searchData.js` is nonempty. Getting Started has highlighted Scala and working Decider and Given API links.
+
+#### Scenario: A broken site cannot pass
+
+- **WHEN** a required guide is absent or an internal link or fragment is broken in the final site
+- **THEN** the docs gate fails and identifies the missing page or broken target.
 
 #### Scenario: Unified site build generates landing page, guides, search index, and all nine module APIs
 - **WHEN** `mise run build:docs` executes
-- **THEN** `target/docs-site/` contains `index.html`, `api/index.html`, `scripts/searchData.js`, all configured guide pages, and generated HTML API documentation for all nine published module packages
+- **THEN** `target/docs-site/` contains `index.html`, `api/index.html`, `scripts/searchData.js`, all configured guide pages, and generated HTML API documentation for all eleven published modules, including both Git modules
 
 ### Requirement: Compiler- and runtime-verified Scala 3 documentation examples
 The system SHALL compile every Scala code snippet in `docs/_docs/` via Scaladoc 3 (`-snippet-compiler:compile`) during `buildDocsSite` and SHALL provide a private cross-target `modules/docs-examples` (`eventing-docs-examples`, `publish / skip := true`) `kyo-test` module compiling with `-Werror -Wunused:all` and executing end-to-end examples across JVM, Scala.js, and Scala Native.
