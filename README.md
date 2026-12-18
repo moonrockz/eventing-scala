@@ -101,7 +101,16 @@ sbt 2 reads all its arguments as one command: use `sbt "compile; test"`.
 
 ## Build the documentation
 
-Run `mise run check:docs` and open `target/docs-site/index.html`. Edit guides in
+Run `mise run check:docs` to build and verify the site. To preview it locally, run
+
+```sh
+mise exec -- jwebserver -b 127.0.0.1 -p 8000 -d "$PWD/target/docs-site"
+```
+
+Open <http://127.0.0.1:8000/> and follow the Scala API link from any guide.
+Press Ctrl+C to stop the server.
+
+Edit guides in
 `docs/_docs/` and keep `docs/sidebar.yml` in sync. Use Scala fences for checked
 examples and Scaladoc links such as `[[moonrockz.eventing.Decider]]`.
 Scaladoc compiles the snippets and resolves API links. Laika renders the same

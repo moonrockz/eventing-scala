@@ -138,6 +138,8 @@ object DocsSitePlugin extends AutoPlugin:
     normalized.contains("unresolved link") ||
     normalized.contains("broken link")
 
+  private def apiDirectory(relative: Path): String = "../" * (relative.getNameCount - 1) + "api/"
+
   /** Reuse Scaladoc's resolved links, including opaque type fragments and companion objects. Only
     * the staged copy loses Scaladoc metadata. The compiler reads the original Markdown.
     */
@@ -170,9 +172,9 @@ object DocsSitePlugin extends AutoPlugin:
       )
       val output = staging.toPath.resolve(relative)
       Files.createDirectories(output.getParent)
-      Files.writeString(output, linked)
+      val api = apiDirectory(relative) + "index.html"
+      Files.writeString(output, linked + s"\n\n[Browse and search the Scala API]($api).\n")
     }
-    IO.append(staging / "index.md", "\n[Browse and search the Scala API](api/index.html).\n")
     // The API lives outside the Laika tree. The assembled site checker validates its anchors.
     IO.write(
       staging / "directory.conf",
@@ -592,8 +594,16 @@ object DocsSitePlugin extends AutoPlugin:
       if !targets.contains(href) then errors += s"$start: missing API link $href"
     if !html.contains("""<span class="keyword">import</span>""") then
       errors += s"$start: missing highlighted Scala example"
-    for entry <- requiredEntryFiles if entry == "index.html" || entry.startsWith("guides/") do
-      val page = contents.getOrElse(root.resolve(entry), "")
+    for
+      (file, page) <- contents
+      if file == root.resolve("index.html") || file.startsWith(root.resolve("guides"))
+    do
+      val relative = root.relativize(file)
+      val entry = relative.toString
+      val api = apiDirectory(relative)
+      val links = extractLinks(page)
+      if !links.contains("href" -> api) && !links.contains("href" -> (api + "index.html")) then
+        errors += s"$entry: missing API index link"
       if !page.contains("helium/site/laika-helium.css") then
         errors += s"$entry: missing Laika stylesheet"
       if page.contains("[[moonrockz.") || page.contains("sc:nocompile") || page.contains(
