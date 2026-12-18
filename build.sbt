@@ -157,7 +157,11 @@ lazy val fetchDependenciesSettings = Seq(
   }
 )
 
+lazy val prepareGuides =
+  taskKey[Unit]("Compile snippets and stage Markdown with resolved API links")
+
 lazy val root = (project in file("."))
+  .enablePlugins(LaikaPlugin)
   .aggregate(
     core.jvm,
     core.js,
@@ -202,7 +206,11 @@ lazy val root = (project in file("."))
     publish / skip := true,
     kyoDependencyCheckSettings,
     fetchDependenciesSettings,
-    buildDocsSite := Def.uncached {
+    Laika / sourceDirectories := Seq(baseDirectory.value / "target" / "laika-input"),
+    Laika / target := baseDirectory.value / "target" / "laika",
+    laikaExtensions ++= Seq(laika.format.Markdown.GitHubFlavor, laika.config.SyntaxHighlighting),
+    laikaSite := laikaSite.dependsOn(prepareGuides).value,
+    prepareGuides := Def.uncached {
       val _ = (
         (core.js / Compile / compile).value,
         (testkit.js / Compile / compile).value,
@@ -245,16 +253,24 @@ lazy val root = (project in file("."))
         (indexeddb / Compile / classDirectory).value
       )
       val base = (ThisBuild / baseDirectory).value
-      DocsSitePlugin.generateSite(
+      val checked = DocsSitePlugin.generateSite(
         baseDir = base,
         siteRoot = base / "docs",
-        outputDir = base / "target" / "docs-site",
+        outputDir = base / "target" / "scaladoc-site",
         projectVersion = version.value,
         scaladocToolClasspath = toolCp,
         apiCompileClasspath = apiCp,
         tastyProductDirs = tastyDirs,
         log = streams.value.log
       )
+      DocsSitePlugin.verifySiteOrFail(checked, streams.value.log, assembled = false)
+      DocsSitePlugin
+        .prepareGuides(base / "docs" / "_docs", checked, base / "target" / "laika-input")
+    },
+    buildDocsSite := Def.uncached {
+      val _ = laikaSite.value
+      val out = baseDirectory.value / "target"
+      DocsSitePlugin.assemble(out / "scaladoc-site", (laikaSite / target).value, out / "docs-site")
     },
     checkDocsSite := Def.uncached {
       val outDir = buildDocsSite.value

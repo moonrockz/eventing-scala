@@ -10,7 +10,7 @@ import scala.annotation.tailrec
 import scala.jdk.CollectionConverters.*
 import scala.sys.process.{Process, ProcessLogger}
 
-/** Pure Scala sbt plugin generating and verifying the unified Scaladoc 3 static documentation site
+/** Pure Scala sbt plugin generating and verifying the Laika and Scaladoc 3 documentation site
   * (`buildDocsSite` and `checkDocsSite`) across all public modules (`CODING_STANDARDS.md` section
   * 5).
   *
@@ -35,9 +35,9 @@ object DocsSitePlugin extends AutoPlugin:
 
   object autoImport:
     val buildDocsSite =
-      taskKey[File]("Build the unified Scaladoc 3 documentation site into target/docs-site")
+      taskKey[File]("Build the Laika and Scaladoc documentation site into target/docs-site")
     val checkDocsSite =
-      taskKey[Unit]("Build and verify the unified Scaladoc 3 documentation site and all links")
+      taskKey[Unit]("Build and verify the Laika and Scaladoc documentation site and all links")
   end autoImport
 
   override lazy val globalSettings: Seq[Setting[?]] = Seq(
@@ -137,6 +137,60 @@ object DocsSitePlugin extends AutoPlugin:
     normalized.contains("could not find link") ||
     normalized.contains("unresolved link") ||
     normalized.contains("broken link")
+
+  private def apiDirectory(relative: Path): String = "../" * (relative.getNameCount - 1) + "api/"
+
+  /** Reuse Scaladoc's resolved links, including opaque type fragments and companion objects. Only
+    * the staged copy loses Scaladoc metadata. The compiler reads the original Markdown.
+    */
+  def prepareGuides(source: File, checked: File, staging: File): Unit =
+    deleteRecursively(staging.toPath)
+    IO.createDirectory(staging)
+    val apiAnchor = """href="([^"]+)">(moonrockz[.][^<]+)</a>""".r
+    val reference = """\[\[(moonrockz[.][^\]]+)\]\]""".r
+    val guideLink = """\]\(([-a-zA-Z0-9/]+)\.html\)""".r
+    collectFilesWithSuffix(source.toPath, ".md").foreach { path =>
+      val relative = source.toPath.relativize(path)
+      val rendered = checked.toPath.resolve(relative.toString.stripSuffix(".md") + ".html")
+      val targets = apiAnchor
+        .findAllMatchIn(Files.readString(rendered))
+        .map(m => m.group(2) -> m.group(1))
+        .toMap
+      val markdown = Files
+        .readString(path)
+        .replace("\r\n", "\n")
+        .replaceFirst("(?s)^---\n.*?\n---\n", "")
+        .replace("```scala sc:nocompile", "```scala")
+      val guides = guideLink.replaceAllIn(markdown, "]($1.md)")
+      val linked = reference.replaceAllIn(
+        guides,
+        m =>
+          val symbol = m.group(1)
+          val href =
+            targets.getOrElse(symbol, sys.error(s"$relative: unresolved API reference $symbol"))
+          scala.util.matching.Regex.quoteReplacement(s"[$symbol]($href)")
+      )
+      val output = staging.toPath.resolve(relative)
+      Files.createDirectories(output.getParent)
+      val api = apiDirectory(relative) + "index.html"
+      Files.writeString(output, linked + s"\n\n[Browse and search the Scala API]($api).\n")
+    }
+    // The API lives outside the Laika tree. The assembled site checker validates its anchors.
+    IO.write(
+      staging / "directory.conf",
+      """laika.titleDocuments.inputName = "index"
+        |laika.links.validation.excluded = ["/api"]
+        |""".stripMargin
+    )
+
+  /** Rebuild from the checked API and replace every guide with its Laika equivalent. */
+  def assemble(checked: File, laikaDir: File, site: File): File =
+    deleteRecursively(site.toPath)
+    IO.copyDirectory(checked, site)
+    IO.delete(site / "guides")
+    IO.delete(site / "index.html")
+    IO.copyDirectory(laikaDir, site, overwrite = true)
+    site
 
   /** Invokes Scala 3 Scaladoc (`dotty.tools.scaladoc.Main`) to generate the unified static site and
     * multi-module API documentation.
@@ -331,6 +385,10 @@ object DocsSitePlugin extends AutoPlugin:
         |          }
         |          const parser = new DOMParser();
         |          const parsedDocument = parser.parseFromString(data, "text/html");
+        |          if (!parsedDocument.querySelector("#main")) {
+        |            window.location.assign(href);
+        |            return;
+        |          }
         |          const state = savePageState(parsedDocument);
         |          window.history.pushState(state, "", href);
         |          loadPageState(document, state);
@@ -525,10 +583,39 @@ object DocsSitePlugin extends AutoPlugin:
                 }
             }
 
-  /** Verifies a generated Scaladoc 3 site directory for required entry pages, all nine published
-    * module APIs, non-empty search metadata, and zero broken internal links or local anchors.
+  /** Check for lost links and source directives that a link-crawler cannot see. */
+  private def guideErrors(root: Path, contents: Map[Path, String]): Vector[String] =
+    val errors = Vector.newBuilder[String]
+    val start = "guides/getting-started.html"
+    val html = contents.getOrElse(root.resolve(start), "")
+    val targets = extractLinks(html).collect { case ("href", target) => target }.toSet
+    for symbol <- Seq("Decider", "testing/Given$") do
+      val href = s"../api/moonrockz/eventing/$symbol.html"
+      if !targets.contains(href) then errors += s"$start: missing API link $href"
+    if !html.contains("""<span class="keyword">import</span>""") then
+      errors += s"$start: missing highlighted Scala example"
+    for
+      (file, page) <- contents
+      if file == root.resolve("index.html") || file.startsWith(root.resolve("guides"))
+    do
+      val relative = root.relativize(file)
+      val entry = relative.toString
+      val api = apiDirectory(relative)
+      val links = extractLinks(page)
+      if !links.contains("href" -> api) && !links.contains("href" -> (api + "index.html")) then
+        errors += s"$entry: missing API index link"
+      if !page.contains("helium/site/laika-helium.css") then
+        errors += s"$entry: missing Laika stylesheet"
+      if page.contains("[[moonrockz.") || page.contains("sc:nocompile") || page.contains(
+          "---\ntitle:"
+        )
+      then errors += s"$entry: unresolved guide markup"
+    errors.result()
+
+  /** Verifies a generated site directory for required entry pages, all published module APIs,
+    * non-empty search metadata, and zero broken internal links or local anchors.
     */
-  def verifySite(siteDir: File): Either[Vector[String], String] =
+  def verifySite(siteDir: File, assembled: Boolean = true): Either[Vector[String], String] =
     val rootPath = siteDir.toPath.toAbsolutePath.normalize()
 
     if !Files.isDirectory(rootPath) then
@@ -611,7 +698,9 @@ object DocsSitePlugin extends AutoPlugin:
         fileLinkErrors ++ fileHighlightErrors
       }
 
-      val allErrors = requiredErrors ++ htmlPresenceErrors ++ scriptErrors ++ linkErrors
+      val guideChecks = if assembled then guideErrors(rootPath, htmlContents) else Vector.empty
+      val allErrors =
+        requiredErrors ++ htmlPresenceErrors ++ scriptErrors ++ linkErrors ++ guideChecks
       if allErrors.nonEmpty then Left(allErrors)
       else
         Right(
@@ -627,6 +716,8 @@ object DocsSitePlugin extends AutoPlugin:
     if !Files.isRegularFile(uxPath) then errors += "missing required docs script: scripts/ux.js"
     else
       val uxContent = Files.readString(uxPath, StandardCharsets.UTF_8)
+      if !uxContent.contains("""!parsedDocument.querySelector("#main")""") then
+        errors += "scripts/ux.js is missing the full navigation fallback for Laika pages"
       if uxContent.contains("$.get(") then
         errors += "scripts/ux.js contains unpatched jQuery `$.get(` call (jQuery is not loaded; breaks all internal navigation)"
       if uxContent.contains("!e.target.tagName ===") then
@@ -685,8 +776,8 @@ object DocsSitePlugin extends AutoPlugin:
   /** Verifies `siteDir`, logging the pass summary or logging up to 50 errors and aborting the sbt
     * task/command.
     */
-  def verifySiteOrFail(siteDir: File, log: Logger): Unit =
-    verifySite(siteDir) match
+  def verifySiteOrFail(siteDir: File, log: Logger, assembled: Boolean = true): Unit =
+    verifySite(siteDir, assembled) match
       case Right(summary) =>
         log.info(summary)
       case Left(errs) =>
