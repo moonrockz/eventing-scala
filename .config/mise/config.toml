@@ -162,11 +162,11 @@ description = "Run every test suite on Scala Native (needs clang)"
 run = 'sbt "coreNative/testFull; testkitNative/testFull; conformanceNative/testFull; memoryNative/testFull; jsonlNative/testFull; sqliteNative/testFull; postgresNative/testFull; indexeddbCoreNative/testFull; gitCoreNative/testFull; gitJournalNative/testFull; contractsNative/testFull; docsExamplesNative/testFull"'
 
 [tasks."build:docs"]
-description = "Build the unified Scaladoc 3 documentation site into target/docs-site"
+description = "Build the Laika guides and Scaladoc 3 API site into target/docs-site"
 run = 'sbt "buildDocsSite"'
 
 [tasks."check:docs"]
-description = "Build and verify the unified Scaladoc 3 documentation site, snippets, and all internal links"
+description = "Build and verify the Laika guides and Scaladoc 3 API site, snippets, and all internal links"
 run = 'sbt "checkDocsSite"'
 
 [tasks."release:version"]

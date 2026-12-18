@@ -114,3 +114,7 @@ None — all capabilities in the `v0.5.0` capability map are assigned to Waves A
   apply is listed with the reason.
 - A capability is `ported` only when each of its source requirements maps to a target requirement or
   to a recorded difference.
+
+## Documentation builds
+
+Use `mise run build:docs` for the combined Laika guides and Scaladoc API. Run `mise run check:docs` to verify the compiler output and assembled site. The published root remains `target/docs-site/`.

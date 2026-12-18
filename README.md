@@ -52,7 +52,7 @@ issues, shared skills and review agents, mise tasks, git hooks and one CI gate (
 | `modules/indexeddb-browser-harness` | `eventing-indexeddb-browser-harness` | Private unaggregated Scala.js ES module browser E2E harness executed via `mise run test:indexeddb:browser` (`project/IndexedDbBrowserPlugin.scala`) against real headless Chromium via Playwright |
 | `modules/contracts` | `eventing-contracts-verify` | Private cross-target verification suite executing pinned `contracts/` `v0.1.0` golden vectors (`core/v1`, `wire/v1`, `postgres/v1`) across JVM, Scala.js, and Scala Native |
 | `modules/docs-examples` | `eventing-docs-examples` | Private cross-target runnable documentation example suites verified across JVM, Scala.js, and Scala Native |
-| `docs/` | | Scaladoc 3 static documentation site root (`sidebar.yml` and Markdown guides with compiler-checked Scala 3 snippets), built with `mise run build:docs` and verified by `mise run check:docs` (`project/DocsSitePlugin.scala`) |
+| `docs/` | | Laika guide sources and Scaladoc 3 site root (`sidebar.yml` and Markdown guides with compiler-checked Scala 3 snippets), built with `mise run build:docs` and verified by `mise run check:docs` (`project/DocsSitePlugin.scala`) |
 | `contracts/` | | Pinned offline copy of `moonrockz/eventing` shared cross-runtime contracts (`v0.1.0`), verified by `mise run validate:contracts` |
 | `openspec/` | | Requirements, change proposals and the `moonrockz-design` schema |
 | `.agents/skills/` | | Canonical agent skills; `.claude/skills/` and `.cursor/skills/` hold managed Mission Control wrappers (`.config/factory.lock.json`) plus symlinks for local/OpenSpec skills |
@@ -88,8 +88,8 @@ mise run openspec:validate
 mise run factory:check           # verify managed Mission Control skills, scala3-sbt-kyo profile, and lock
 mise run port:status             # verify openspec/port.yaml parity manifest and target specs offline
 mise run validate:contracts      # verify contracts/ VERSION, MANIFEST.sha256, and strict JSON
-mise run build:docs              # build unified Scaladoc 3 site + 9-module API reference into target/docs-site/
-mise run check:docs              # build and verify Scaladoc 3 site, compiled snippets, and internal links
+mise run build:docs              # build Laika guides and a unified Scaladoc API reference into target/docs-site/
+mise run check:docs              # build and verify Laika guides, Scaladoc APIs, compiled snippets, and internal links
 mise run release:version         # print next suggested version from git-cliff
 mise run release:prepare -- X.Y.Z # prepare release/vX.Y.Z locally (version.sbt, getting-started.md, CHANGELOG.md)
 mise run release:validate        # validate version.sbt, finished changelog highlights, and getting-started.md
@@ -98,6 +98,19 @@ mise tasks                       # the full list
 ```
 
 sbt 2 reads all its arguments as one command: use `sbt "compile; test"`.
+
+## Build the documentation
+
+Run `mise run check:docs` and open `target/docs-site/index.html`. Edit guides in
+`docs/_docs/` and keep `docs/sidebar.yml` in sync. Use Scala fences for checked
+examples and Scaladoc links such as `[[moonrockz.eventing.Decider]]`.
+Scaladoc compiles the snippets and resolves API links. Laika renders the same
+Markdown for readers. The build checks both the compiler output and the
+assembled site, including links back to every published module.
+
+To check an existing output directory, run
+`mise exec -- sbt "verifyDocsSiteDir target/docs-site"`. Run `mise run test`
+for the executable examples on the JVM, Scala.js and Scala Native.
 
 ## License
 
